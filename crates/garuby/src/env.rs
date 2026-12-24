@@ -1,6 +1,6 @@
 //! `ENV`: a plain Object whose methods are Ruby (env.rb), loaded at the first call.  Only two stubs
 //! exist at start.  The table is a copy of the process environment taken then; `ENV[]=` does not
-//! change the process's own environment (std's `set_var` needs an escape hatch from the language's checks; garuby starts no child process).
+//! change the process's own environment (std's `set_var` is `unsafe`: other threads may read it).  A child gets `table`.
 
 use crate::insn::intern;
 use crate::value::{ClassId, Kind, Value};
@@ -68,4 +68,18 @@ fn load(vm: &mut Vm, top: usize) -> Result {
     vm.set_ivar(env, intern("@h"), h)?;
     crate::require::load_source(vm, "<internal:env>", include_bytes!("env.rb"), top)?;
     Ok(Value::NIL)
+}
+
+/// The environment as the program sees it: None: it is the process's own (`ENV` was not used).
+pub(crate) fn table(vm: &Vm) -> Option<Vec<(Vec<u8>, Vec<u8>)>> {
+    let env = vm.classes[ClassId::OBJECT.0 as usize].constants.get(&intern("ENV")).copied()?;
+    let h = vm.hash(vm.get_ivar(env, intern("@h")))?;
+    Some(h.pairs().filter_map(|(k, v)| Some((vm.string_bytes(k)?.to_vec(), vm.string_bytes(v)?.to_vec()))).collect())
+}
+
+pub(crate) fn var(vm: &Vm, name: &str) -> Option<Vec<u8>> {
+    match table(vm) {
+        Some(t) => t.into_iter().find(|(k, _)| k == name.as_bytes()).map(|(_, v)| v),
+        None => std::env::var_os(name).map(|v| v.as_bytes().to_vec()),
+    }
 }

@@ -33,7 +33,6 @@ use crate::heap::{ArrayBuf, BindingData, ClassRefs, Config as HeapConfig, Except
 use crate::insn::{BLOCK_GIVEN, BinaryOp, CheckMatchType, DefinedType, FuncId, NOT, Sym, intern};
 use crate::value::{BUILTIN_CLASSES, BUILTIN_MODULES, ClassId, Kind, Value};
 use std::collections::HashMap;
-use std::io::Write;
 
 #[path = "sclass_gc.rs"]
 mod sclass_gc;
@@ -317,7 +316,7 @@ const HOLDER_SHIFT: u32 = 8;
 const _: () = assert!((ENTRY | IS_HOME | PUSHED | BUILTIN | BMETHOD | NATIVE) < 1 << HOLDER_SHIFT);
 /// The globals `set_global_checked` and `check_special_global` treat by name (and `$!`).
 const SPECIAL_GLOBALS: &[&str] = &[
-    "$stdout", "$stderr",
+    "$stdout", "$stderr", "$_",
     "$&", "$`", "$'", "$+", "$1", "$2", "$3", "$4", "$5", "$6", "$7", "$8", "$9", "$@", "$$", "$?", "$FILENAME", "$LOAD_PATH", "$:", "$-I", "$LOADED_FEATURES", "$\"", "$/", "$-0", "$,",
     "$\\", "$;", "$-F", "$0", "$PROGRAM_NAME", "$~", "$*", "$-a", "$-l", "$-p", "$<", "$-W", "$-i", "$VERBOSE", "$.",
 ];
@@ -840,8 +839,15 @@ pub struct Vm<'p> {
     int_events: u32,
     /// By number: the program set what the signal does.
     trapped: [bool; crate::interrupt::NSIG],
-    /// Processes of backquotes that an exception left: their ends are to be taken (structs.rs).
-    pub(crate) children: Vec<std::process::Child>,
+    /// `STDIN`, `STDOUT`, `STDERR` as the program started with them (roots).
+    pub(crate) std_streams: [Value; 3],
+    /// `plain_io` said yes of this class (while `serial` is this).
+    pub(crate) plain_io: (u64, ClassId),
+    pub(crate) stdout_sym: Sym,
+    /// What the program waits for (blop.rs), once it does.
+    pub(crate) blop: Option<Box<crate::blop::Blop>>,
+    /// `$_`, by the frame's home (as `matches`; what ended is dropped now and then).
+    last_lines: crate::insn::FxMap<u64, Value>,
     /// The checks that found a signal, and the side exits for one.
     int_served: u64,
     int_exits: u64,
@@ -900,7 +906,6 @@ pub struct Vm<'p> {
     /// `Binding` (binding.rs).
     pub(crate) binding_class: ClassId,
     pub(crate) warn_cats: [bool; 4],
-    pub(crate) out: Box<dyn Write>,
     /// Has `private_constant` been called?  Until then `A::B` checks nothing.
     pub(crate) any_private_consts: bool,
     /// Time, Dir and Random are made (at the first reference, `lazy_names`).
@@ -928,7 +933,7 @@ pub struct Vm<'p> {
 
 impl<'p> Vm<'p> {
     /// A VM without code: `add_unit` adds the prelude's and the script's.
-    pub fn new(compile: CompileState, out: Box<dyn Write>, heap: HeapConfig) -> Self {
+    pub fn new(compile: CompileState, heap: HeapConfig) -> Self {
         let mut vm = Vm {
             units: Vec::new(),
             codes: Vec::new(),
@@ -972,7 +977,11 @@ impl<'p> Vm<'p> {
             int_stress: 0,
             int_events: 0,
             trapped: [false; crate::interrupt::NSIG],
-            children: Vec::new(),
+            std_streams: [Value::NIL; 3],
+            plain_io: (0, NO_CLASS),
+            stdout_sym: intern("$stdout"),
+            blop: None,
+            last_lines: Default::default(),
             int_served: 0,
             int_exits: 0,
             methods: Default::default(),
@@ -1005,7 +1014,6 @@ impl<'p> Vm<'p> {
             warning: ClassId::OBJECT,
             binding_class: ClassId::OBJECT,
             warn_cats: [false; 4],
-            out,
             any_private_consts: false,
             lazy_made: false,
             encoding: None,
@@ -1151,8 +1159,14 @@ impl<'p> Vm<'p> {
                 break;
             }
         }
-        let end = self.finish(r);
-        self.out.flush().ok();
+        let mut end = self.finish(r);
+        // As CRuby: the exception is told of, and then the IOs write what they have.
+        if let Err(e) = &mut end
+            && std::mem::take(&mut e.reported)
+        {
+            eprintln!("{}", e.text(&self.script_name()));
+        }
+        self.flush_all();
         crate::signal_os::disconnect();
         // No code suspended in a fiber outlives this borrow of the Vm (docs/unsafe.md 2.1).
         self.fibers.reset();
@@ -1192,7 +1206,6 @@ impl<'p> Vm<'p> {
                 if named {
                     late = Some(text);
                 } else {
-                    self.flush_out();
                     eprintln!("{text}");
                 }
             }
@@ -1210,7 +1223,6 @@ impl<'p> Vm<'p> {
         }
         self.pop_root();
         if let Some(t) = late {
-            self.flush_out();
             eprintln!("{t}");
         }
         end.map_or(Ok(Value::NIL), Err)
@@ -1459,7 +1471,7 @@ impl<'p> Vm<'p> {
             }
         }
         let consts = self.jit.const_keys.len();
-        for v in self.globals.values_mut().chain(self.ec.roots.iter_mut()).chain(self.jit.const_vals.0[..consts].iter_mut()) {
+        for v in self.globals.values_mut().chain(self.std_streams.iter_mut()).chain(self.last_lines.values_mut()).chain(self.ec.roots.iter_mut()).chain(self.jit.const_vals.0[..consts].iter_mut()) {
             c.forward(v);
         }
         for (v, &o) in self.bmethods.iter_mut().zip(&self.bmethod_owners) {
@@ -2029,11 +2041,15 @@ impl<'p> Vm<'p> {
             self.consts_changed(None, false);
             return Ok(self.const_from(c, name));
         }
+        if self.class_name(c) == "File" && name.name() == "Stat" {
+            crate::builtins::load_fileext(self, top)?;
+            return Ok(self.const_from(c, name));
+        }
         if self.class_name(c) == "Errno" {
             let n = name.name();
             return Ok(crate::builtins::errno_class_named(self, &n).map(Value::class));
         }
-        if self.class_name(c) == "IO" && IO_RB_CONSTS.contains(&name.name().as_str()) {
+        if self.class_name(c) == "IO" && IO_RB_CONSTS.contains(&name.name().as_str()) || self.class_name(c) == "Process" && PROCESS_CONSTS.contains(&name.name().as_str()) {
             crate::stdio::load_io(self, top)?;
             return Ok(self.const_from(c, name));
         }
@@ -2075,6 +2091,11 @@ impl<'p> Vm<'p> {
             return Ok(false);
         }
         match name.name().as_str() {
+            "FileTest" => crate::builtins::load_fileext(self, top)?,
+            "ARGF" => {
+                crate::stdio::load_io(self, top)?;
+                crate::require::load_source(self, "<internal:argf>", include_bytes!("argf.rb"), top).map(|_| ())?
+            }
             "ObjectSpace" => crate::require::load_source(self, "<internal:objspace>", include_bytes!("objspace.rb"), top).map(|_| ())?,
             // CRuby has RbConfig at boot (rubygems loads it); here the first reference requires it.
             "RbConfig" => crate::require::require(self, "rbconfig", None, top).map(|_| ())?,
@@ -2094,8 +2115,10 @@ impl<'p> Vm<'p> {
         match self.class_name(c) {
             _ if c == ClassId::OBJECT => self.lazy_pending(name),
             "Thread" => matches!(name.name().as_str(), "Mutex" | "ConditionVariable" | "Queue" | "SizedQueue") && self.lazy_pending(name),
+            "Process" if PROCESS_CONSTS.contains(&name.name().as_str()) => !crate::stdio::io_rb_loaded(self),
             "Process" => name.name().starts_with("CLOCK_") && name.name() != "CLOCK_MONOTONIC" && !self.classes[c.0 as usize].constants.contains_key(&name),
             "IO" if IO_RB_CONSTS.contains(&name.name().as_str()) => !crate::stdio::io_rb_loaded(self),
+            "File" if name.name() == "Stat" => !self.classes[c.0 as usize].constants.contains_key(&name),
             "File" | "IO" => !self.file_const_loaded && FILE_CONSTS.contains(&name.name().as_str()) && !(self.class_name(c) == "IO" && name.name() == "Constants"),
             _ => false,
         }
@@ -2107,7 +2130,7 @@ impl<'p> Vm<'p> {
     pub(crate) fn lazy_pending(&self, name: Sym) -> bool {
         let made = |n: Sym| self.classes[ClassId::OBJECT.0 as usize].constants.contains_key(&n);
         match name.name().as_str() {
-            "Math" | "ObjectSpace" | "RbConfig" | "TOPLEVEL_BINDING" => !made(name),
+            "Math" | "ObjectSpace" | "FileTest" | "ARGF" | "RbConfig" | "TOPLEVEL_BINDING" => !made(name),
             "SystemExit" | "SignalException" | "Interrupt" | "Signal" => !self.ext_loaded,
             "Mutex" | "ConditionVariable" | "Queue" | "SizedQueue" | "ClosedQueueError" | "ThreadError" => !made(intern("Mutex")),
             _ => false,
@@ -2559,7 +2582,7 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     pub(crate) fn load_late_for(&mut self, mid: Sym, top: usize) -> Result<()> {
-        if !self.late_loaded && matches!(mid.name().as_str(), "collect_concat" | "cycle" | "zip" | "sum" | "__enum_sum" | "with_object" | "each_with_index" | "values_at" | "product" | "at_exit" | "nonzero?" | "to_int" | "`" | "clone" | "__round_kw" | "__step_generic") {
+        if !self.late_loaded && matches!(mid.name().as_str(), "collect_concat" | "cycle" | "zip" | "sum" | "__enum_sum" | "with_object" | "each_with_index" | "values_at" | "product" | "at_exit" | "nonzero?" | "to_int" | "clone" | "__round_kw" | "__step_generic") {
             crate::structs::load_late(self, top)?;
         }
         if !self.pack_loaded && matches!(mid.name().as_str(), "unpack" | "unpack1") {
@@ -3740,9 +3763,6 @@ impl<'p> Vm<'p> {
         }
     }
 
-    /// Writes out what `$stdout` has buffered (before something goes to stderr).
-    pub(crate) fn flush_out(&mut self) { self.out.flush().ok(); }
-
     /// `$!`: the exception of the innermost `rescue` clause running, or nil.
     pub(crate) fn errinfo(&self) -> Value { self.ec.errinfo }
 
@@ -3782,6 +3802,23 @@ impl<'p> Vm<'p> {
             home = outer;
         }
         if home == self.ec.root_home && self.ec.root_match != 0 { self.ec.root_match } else { home }
+    }
+
+    /// `$_` of the method running (of the program's, for one of the core).
+    pub(crate) fn last_line(&self) -> Value { self.last_lines.get(&self.line_home()).copied().unwrap_or(Value::NIL) }
+
+    pub(crate) fn set_last_line(&mut self, v: Value) {
+        let home = self.line_home();
+        if self.last_lines.len() > 64 {
+            let live: std::collections::HashSet<u64> = self.fibers.contexts().chain([&self.ec]).flat_map(|ec| ec.frames.iter().map(|f| f.home).chain(ec.blocks.iter().map(|b| b.home)).chain([ec.root_match, ec.root_home])).collect();
+            self.last_lines.retain(|h, _| live.contains(h));
+        }
+        self.last_lines.insert(home, v);
+    }
+
+    fn line_home(&self) -> u64 {
+        let f = self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0 && !self.files[self.codes[f.func.0 as usize].file as usize].starts_with("<internal:"));
+        f.map_or(0, |f| self.frame_match_home(f))
     }
 
     fn frame_match_home(&self, f: &Frame) -> u64 {
@@ -3909,6 +3946,10 @@ impl<'p> Vm<'p> {
         let v = self.check_special_global(&tn, &name.name(), v, top)?;
         if tn.as_str() == "$~" {
             self.set_last_match(v);
+            return Ok(());
+        }
+        if tn.as_str() == "$_" {
+            self.set_last_line(v);
             return Ok(());
         }
         // Stored first, as CRuby: the warning's own `print` sees `$\`.
@@ -5377,11 +5418,24 @@ impl<'p> Vm<'p> {
         let frames = &self.ec.frames[..self.ec.frames.len() - skip_top as usize];
         let mut at = (crate::compile::SCRIPT, 0);
         let mut places = Vec::with_capacity(frames.len());
+        // As CRuby since 3.4: a method of the core that is written in Ruby is where it was called, and what it calls is not
+        // shown (until a block of the program).
+        let mut inside = false;
         for (i, f) in frames.iter().enumerate() {
+            let internal = f.flags & BUILTIN == 0 && self.files[self.codes[f.func.0 as usize].file as usize].starts_with("<internal:");
+            if f.flags & BUILTIN == 0 && !internal {
+                inside = false;
+            } else {
+                let hidden = inside || internal && self.codes[f.func.0 as usize].block_level > 0;
+                inside |= internal;
+                if hidden {
+                    continue;
+                }
+            }
             if f.flags & BUILTIN != 0 && (f.home == HIDDEN || f.method == (ClassId::CLASS, crate::insn::NEW) && i > 0 && self.is_opt_new(&frames[i - 1], f)) {
                 continue;
             }
-            let func = if f.flags & BUILTIN == 0 {
+            let func = if f.flags & BUILTIN == 0 && !internal {
                 let code = &self.codes[f.func.0 as usize];
                 at = (code.file, code.lines[(f.pc as usize).saturating_sub(1)]);
                 Some(f.func)
@@ -6918,5 +6972,7 @@ mod tests {
 
 /// The names fileconst.rb defines (and `Constants` itself).
 /// Constants of IO that io.rb makes (the first reference loads it).
-const IO_RB_CONSTS: &[&str] = &["TimeoutError", "WaitReadable", "WaitWritable", "EAGAINWaitReadable", "EAGAINWaitWritable", "EWOULDBLOCKWaitReadable", "EWOULDBLOCKWaitWritable"];
+const IO_RB_CONSTS: &[&str] = &["TimeoutError", "WaitReadable", "WaitWritable", "EAGAINWaitReadable", "EAGAINWaitWritable", "EWOULDBLOCKWaitReadable", "EWOULDBLOCKWaitWritable", "EINPROGRESSWaitReadable", "EINPROGRESSWaitWritable"];
+/// Those of process.rb, which is loaded with io.rb.
+const PROCESS_CONSTS: &[&str] = &["Status", "WNOHANG", "WUNTRACED", "Waiter"];
 const FILE_CONSTS: &[&str] = &["READABLE", "WRITABLE", "PRIORITY", "Constants", "RDONLY", "WRONLY", "RDWR", "APPEND", "CREAT", "EXCL", "NONBLOCK", "TRUNC", "NOCTTY", "BINARY", "SHARE_DELETE", "SYNC", "DSYNC", "NOFOLLOW", "DIRECTORY", "TMPFILE", "NOATIME", "LOCK_SH", "LOCK_EX", "LOCK_NB", "LOCK_UN", "NULL", "FNM_SYSCASE", "FNM_NOESCAPE", "FNM_PATHNAME", "FNM_DOTMATCH", "FNM_CASEFOLD", "FNM_EXTGLOB", "FNM_SHORTNAME", "SEEK_SET", "SEEK_CUR", "SEEK_END", "SEEK_DATA", "SEEK_HOLE"];

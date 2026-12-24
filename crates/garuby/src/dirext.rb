@@ -1,87 +1,191 @@
-# Dir.mkdir (Dir.rmdir is the next one).  Loaded at the first call of a class method of Dir (Dir.method_missing).
+# Dir (docs/io.md 8).  Loaded at the first call of a class method of Dir (Dir.method_missing in builtins.rs).
 class Dir
   include Enumerable
 
-  def self.__chk(r, path, func)
-    raise (Errno.__class_of(r) || SystemCallError).new(path, func) if r.is_a?(Integer)
-    r
+  class << self
+    def __fail(errno, what, func)
+      raise (Errno.__class_of(errno) || SystemCallError).new(what, func)
+    end
+
+    # The names in the directory, but "." and "..".
+    def __names(path, encoding = nil)
+      r = __dir_children(path)
+      __fail(r, path, "dir_initialize") if r.is_a?(Integer)
+      r.each { |x| x.force_encoding(encoding) } if encoding
+      r
+    end
+
+    def children(path, encoding: nil) = __names(IO.__path(path), encoding)
+    def entries(path, encoding: nil) = [".", ".."] + __names(IO.__path(path), encoding)
+
+    def each_child(path, encoding: nil, &blk)
+      return to_enum(:each_child, path) unless blk
+      __names(IO.__path(path), encoding).each(&blk)
+      nil
+    end
+
+    def foreach(path, encoding: nil, &blk)
+      return to_enum(:foreach, path) unless blk
+      entries(path, encoding: encoding).each(&blk)
+      nil
+    end
+
+    def open(path, **opts)
+      d = new(path, **opts)
+      return d unless block_given?
+      begin
+        yield d
+      ensure
+        d.close
+      end
+    end
+
+    def home(user = nil) = __file_expand_path(user.nil? || IO.__str(user).empty? ? "~" : "~#{user}", nil, true)
+
+    def __one(path, func)
+      path = IO.__path(path)
+      r = yield(path)
+      r ? __fail(r, path, func) : 0
+    end
+    private :__one
+
+    def mkdir(path, mode = 0o777)
+      mode = IO.__int(mode)
+      __one(path, "dir_s_mkdir") { |x| __dir_mkdir(x, mode) }
+    end
+    def rmdir(path) = __one(path, "dir_s_rmdir") { |x| __dir_rmdir(x) }
+    alias unlink rmdir
+    alias delete rmdir
+
+    def glob(pattern, flags = 0, base: nil, sort: true)
+      raise ArgumentError, "expected true or false as sort: #{sort.inspect}" unless sort == true || sort == false
+      flags = IO.__int(flags)
+      base = base.is_a?(Dir) ? base.path : IO.__path(base) unless base.nil?
+      base = nil if base && base.empty?
+      patterns = pattern.is_a?(Array) || !pattern.is_a?(String) && pattern.respond_to?(:to_ary, true) ? pattern.to_ary : [pattern]
+      r = []
+      patterns.each do |pat|
+        raise ArgumentError, "nul-separated glob pattern is deprecated" if pat.is_a?(String) && pat.include?("\0")
+        r.concat(__dir_glob(IO.__path(pat), flags, base, sort))
+      end
+      return r unless block_given?
+      r.each { |x| yield x }
+      nil
+    end
+
+    def [](*patterns, base: nil, sort: true) = glob(patterns, 0, base: base, sort: sort)
+
+    def pwd
+      r = __dir_pwd
+      raise (Errno.__class_of(r) || SystemCallError).new("getcwd") if r.is_a?(Integer)
+      r
+    end
+    alias getwd pwd
+
+    # With a block: chdir, yield the path, chdir back (the value is the block's).
+    def chdir(path = ENV["HOME"] || ENV["LOGDIR"] || raise(ArgumentError, "HOME/LOGDIR not set"))
+      path = IO.__path(path)
+      warn("conflicting chdir during another chdir block", uplevel: 0) if (@inside ||= 0) > 0 && !block_given?
+      old = block_given? ? pwd : nil
+      r = __dir_chdir(path)
+      __fail(r, path, "chdir_path") if r
+      return 0 unless block_given?
+      @inside += 1
+      begin
+        yield path
+      ensure
+        @inside -= 1
+        r = __dir_chdir(old)
+        __fail(r, old, "chdir_path") if r
+      end
+    end
+
+    def exist?(path) = File.directory?(path)
+
+    def empty?(path)
+      path = IO.__path(path)
+      r = __dir_children(path)
+      return r.empty? unless r.is_a?(Integer)
+      r == 20 ? false : __fail(r, path, "rb_dir_s_empty_p")
+    end
   end
 
-  def self.entries(path, **) = [".", ".."] + children(path)
-
-  def self.each_child(path, **, &blk)
-    return to_enum(:each_child, path) unless blk
-    children(path).each(&blk)
-    nil
-  end
-
-  def self.foreach(path, **, &blk)
-    return to_enum(:foreach, path) unless blk
-    entries(path).each(&blk)
-    nil
-  end
-
-  def self.open(path, **opts)
-    d = new(path, **opts)
-    return d unless block_given?
+  def initialize(path, encoding: nil)
+    @path = IO.__path(path).dup
+    @encoding = encoding
     begin
-      yield d
-    ensure
-      d.close
+      @io = File.new(@path, 0o200000)
+    rescue SystemCallError => e
+      Dir.__fail(e.errno, @path, "dir_initialize")
     end
-  end
-
-  def self.home(user = nil) = user ? raise(ArgumentError, "user #{user} doesn't exist") : (ENV["HOME"] || raise(ArgumentError, "couldn't find HOME environment -- expanding '~'"))
-  def self.unlink(path) = rmdir(path)
-  def self.delete(path) = rmdir(path)
-
-  def self.glob(pattern, flags = 0, base: nil, sort: true)
-    base = File.path(base) if base && !base.is_a?(String)
-    base = nil if base && base.empty?
-    patterns = pattern.is_a?(Array) ? pattern : [pattern]
-    r = []
-    patterns.each do |pat|
-      pat = pat.to_path if !pat.is_a?(String) && pat.respond_to?(:to_path)
-      pat = pat.to_str unless pat.is_a?(String)
-      r.concat(__dir_glob(pat, flags, base))
-    end
-    return r unless block_given?
-    r.each { |x| yield x }
-    nil
-  end
-
-  def self.[](*patterns, base: nil, sort: true) = glob(patterns, 0, base: base)
-
-  def initialize(path, **)
-    @path = File.path(path)
-    r = Dir.__chk(__dir_children(@path), @path, "dir_initialize")
-    @entries = [".", ".."] + r
     @pos = 0
-    @closed = false
   end
 
-  def __open = (raise IOError, "closed directory" if @closed)
+  private def __open = @io.nil? || @io.closed? ? raise(IOError, @io.nil? ? "uninitialized Dir" : "closed directory") : @io
+
+  # What is there now.
+  private def __now
+    __open
+    Dir.__names("/proc/self/fd/#{@io.fileno}", @encoding)
+  end
+
+  private def __entries = (__open; @entries ||= [".", ".."] + __now)
+
   def path = @path
   alias to_path path
-  def inspect = "#<Dir:#{@path}>"
-  def children = (__open; @entries[2..])
-  def read = (__open; e = @entries[@pos]; @pos += 1 if e; e)
+  def inspect = @path ? "#<#{self.class}:#{@path}>" : super
+  def instance_variables = []
+  # (after them `read` has nothing, as in CRuby)
+  def children
+    rewind
+    r = __entries
+    @pos = r.size
+    r - [".", ".."]
+  end
+  def fileno = __open.fileno
+
+  def read
+    __open
+    e = __entries[@pos]
+    @pos += 1 if e
+    e
+  end
+
   def tell = (__open; @pos)
   alias pos tell
-  def pos=(n)
+
+  def seek(n)
     __open
-    @pos = n
+    @pos = IO.__int(n)
+    self
   end
-  def seek(n) = (__open; @pos = n; self)
-  def rewind = (__open; @pos = 0; self)
-  def close = (@closed = true; nil)
-  def fileno = (__open; raise NotImplementedError, "Dir#fileno is not implemented")
-  def chdir(&blk) = Dir.chdir(@path, &blk)
+
+  def pos=(n)
+    seek(n)
+    n
+  end
+
+  def rewind
+    __open
+    @entries = nil
+    @pos = 0
+    self
+  end
+
+  def close
+    @io.close
+    @entries = nil
+  end
+
+  def chdir(&blk)
+    __open
+    Dir.chdir(@path, &blk)
+  end
 
   def each
     return to_enum(:each) unless block_given?
     __open
-    @pos = 0
+    rewind
     while (e = read)
       yield e
     end
@@ -91,59 +195,7 @@ class Dir
   def each_child
     return to_enum(:each_child) unless block_given?
     __open
-    @pos = 0
     children.each { |c| yield c }
     self
-  end
-  def self.mkdir(path, mode = 0o777)
-    path = File.path(path)
-    r = __dir_mkdir(path, mode)
-    raise (Errno.__class_of(r) || SystemCallError).new(path, "dir_s_mkdir") if r
-    0
-  end
-
-  # The encoding: option is ignored.
-  def self.children(path, **)
-    path = File.path(path)
-    r = __dir_children(path)
-    raise (Errno.__class_of(r) || SystemCallError).new(path, "dir_initialize") if r.is_a?(Integer)
-    r
-  end
-
-  def self.pwd
-    r = __dir_pwd
-    raise (Errno.__class_of(r) || SystemCallError).new("getcwd") if r.is_a?(Integer)
-    r
-  end
-
-  def self.getwd = pwd
-
-  # With a block: chdir, yield the path, chdir back (the value is the block's).
-  def self.chdir(path = ENV["HOME"])
-    path = File.path(path)
-    old = block_given? ? pwd : nil
-    r = __dir_chdir(path)
-    raise (Errno.__class_of(r) || SystemCallError).new(path, "chdir_path") if r
-    return 0 unless block_given?
-    begin
-      yield path
-    ensure
-      __dir_chdir(old)
-    end
-  end
-
-  def self.exist?(path) = File.directory?(path)
-
-  def self.empty?(path)
-    path = File.path(path)
-    raise Errno::ENOENT.new(path, "rb_dir_s_empty_p") unless File.exist?(path)
-    File.directory?(path) && children(path).empty?
-  end
-
-  def self.rmdir(path)
-    path = File.path(path)
-    r = __dir_rmdir(path)
-    raise (Errno.__class_of(r) || SystemCallError).new(path, "dir_s_rmdir") if r
-    0
   end
 end

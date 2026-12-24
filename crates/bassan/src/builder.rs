@@ -12,7 +12,7 @@
 //! instruction that raised.
 
 use crate::{ArgList, Block, BlockData, Edge, Func, Inst, Term, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// A mutable variable of the source program (or a compiler temporary that crosses blocks).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -81,12 +81,14 @@ pub struct Builder<I: Inst> {
     next_value: u32,
     cur: Block,
     line: u32,
+    named_vars: HashSet<Var>,
+    named: Vec<(Value, Var)>,
 }
 
 impl<I: Inst> Builder<I> {
     /// Starts a function with `nparams` arguments, positioned in its (sealed) entry block.
     pub fn new(name: &str, nparams: usize) -> Self {
-        let mut b = Builder { name: name.to_string(), blocks: vec![BBlock::new()], pool: Vec::new(), next_value: 0, cur: Block(0), line: 0 };
+        let mut b = Builder { name: name.to_string(), blocks: vec![BBlock::new()], pool: Vec::new(), next_value: 0, cur: Block(0), line: 0, named_vars: HashSet::new(), named: Vec::new() };
         for _ in 0..nparams {
             let v = b.new_value();
             b.blocks[0].params.push(v);
@@ -166,7 +168,19 @@ impl<I: Inst> Builder<I> {
         ArgList { start, len: vals.len() as u32 }
     }
 
-    pub fn def_var(&mut self, var: Var, v: Value) { self.blocks[self.cur.index()].defs.insert(var, v); }
+    pub fn def_var(&mut self, var: Var, v: Value) {
+        self.note(var, v);
+        self.blocks[self.cur.index()].defs.insert(var, v);
+    }
+
+    /// `var` is one of the program's: `Func::named` tells its values.
+    pub fn name_var(&mut self, var: Var) { self.named_vars.insert(var); }
+
+    fn note(&mut self, var: Var, v: Value) {
+        if self.named_vars.contains(&var) {
+            self.named.push((v, var));
+        }
+    }
 
     pub fn use_var(&mut self, var: Var) -> Value { self.read(var, self.cur) }
 
@@ -214,6 +228,7 @@ impl<I: Inst> Builder<I> {
         let blk = &self.blocks[b.index()];
         let v = if !blk.sealed {
             let (v, idx) = self.new_param(b);
+            self.note(var, v);
             self.blocks[b.index()].incomplete.push((var, idx));
             v
         } else if blk.preds.len() == 1 {
@@ -224,6 +239,7 @@ impl<I: Inst> Builder<I> {
             self.new_value() // unreachable block: any value will do, `finish` drops the block
         } else {
             let (v, idx) = self.new_param(b);
+            self.note(var, v);
             self.blocks[b.index()].defs.insert(var, v); // breaks the cycle of a loop
             self.add_param_operands(b, var, idx);
             v
@@ -378,6 +394,8 @@ impl<I: Inst> Builder<I> {
             };
             blocks.push(BlockData { params, insts, term, lines: blk.lines });
         }
-        Func { name: self.name, blocks, pool, num_values: nv }
+        // (one that no reachable block defines has no number)
+        let named = self.named.iter().map(|&(v, var)| (vmap[resolve(&alias, v).index()], var.0)).filter(|&(v, _)| v != u32::MAX).map(|(v, var)| (Value(v), var)).collect();
+        Func { name: self.name, blocks, pool, num_values: nv, named }
     }
 }

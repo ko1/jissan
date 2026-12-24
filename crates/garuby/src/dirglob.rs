@@ -1,347 +1,588 @@
-//! `File.fnmatch` and `Dir.glob` (docs/io.md): pure Rust over bytes; dirext.rb and fileext.rb call
-//! them through `__fnmatch` and `__dir_glob`.
+//! `File.fnmatch` and `Dir.glob` (docs/io.md 8), after CRuby's dir.c: `*` goes back to the last one only, so no pattern
+//! takes exponential time, and what a `?` or `[` stands for is a character.  dirext.rb and fileext.rb call them.
 
+use crate::enc::Enc;
 use crate::value::{ClassId, Value};
 use crate::vm::{Result, Vm, err};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 
 pub const NOESCAPE: i64 = 1;
 pub const PATHNAME: i64 = 2;
 pub const DOTMATCH: i64 = 4;
 pub const CASEFOLD: i64 = 8;
 pub const EXTGLOB: i64 = 16;
+/// (ours) `Dir.glob(sort: false)`; `.` was given already (CRuby's FNM_GLOB_SKIPDOT).
+const NOSORT: i64 = 1 << 20;
+const SKIPDOT: i64 = 1 << 21;
 
-fn fold(c: u8, flags: i64) -> u8 { if flags & CASEFOLD != 0 { c.to_ascii_lowercase() } else { c } }
+/// The character at the start of `s`: its number, in upper case; its bytes.
+fn upper(enc: Enc, s: &[u8]) -> Option<u64> {
+    let (c, _) = enc.char_at(s)?;
+    let c = c as u64;
+    Some(if (97..=122).contains(&c) { c - 32 } else { c })
+}
 
-/// `[...]` at `p[0] == '['`: Some((matched, length of the class)) or None if it is not closed (then `[` is a plain byte).
-fn class(p: &[u8], c: u8, flags: i64) -> Option<(bool, usize)> {
-    let mut i = 1;
-    let neg = matches!(p.get(i), Some(b'!' | b'^'));
-    if neg {
-        i += 1;
+fn width(enc: Enc, s: &[u8]) -> usize { if s.is_empty() { 0 } else { enc.step(s).max(1) } }
+
+/// `p` past a backslash that quotes.
+fn unescape(p: &[u8], flags: i64) -> &[u8] { if flags & NOESCAPE == 0 && p.first() == Some(&b'\\') { &p[1..] } else { p } }
+
+/// The rest of the pattern after the `[..]` whose inside is `p`, if the character at `s` is one of it.
+fn bracket<'p>(mut p: &'p [u8], s: &[u8], flags: i64, enc: Enc) -> Option<&'p [u8]> {
+    let nocase = flags & CASEFOLD != 0;
+    let (mut ok, mut not) = (false, false);
+    if matches!(p.first()?, b'!' | b'^') {
+        not = true;
+        p = &p[1..];
     }
-    let mut hit = false;
-    let mut first = true;
+    if p.first() == Some(&b']') {
+        ok = s.first() == Some(&b']');
+        p = &p[1..];
+    }
+    let quote = |t: &'p [u8]| if flags & NOESCAPE == 0 && t.first() == Some(&b'\\') { &t[1..] } else { t };
+    while *p.first()? != b']' {
+        let t1 = quote(p);
+        let r = width(enc, t1);
+        if r == 0 {
+            return None;
+        }
+        p = &t1[r..];
+        if p.is_empty() {
+            return None;
+        }
+        let num = |t: &[u8]| if nocase { upper(enc, t) } else { enc.char_at(t).map(|c| c.0 as u64) };
+        if p[0] == b'-' && p.get(1).is_none_or(|&c| c != b']') {
+            let t2 = quote(&p[1..]);
+            let r2 = width(enc, t2);
+            if r2 == 0 {
+                return None;
+            }
+            p = &t2[r2..];
+            if ok {
+                continue;
+            }
+            if s.starts_with(&t1[..r]) || s.starts_with(&t2[..r2]) {
+                ok = true;
+                continue;
+            }
+            let c = num(s);
+            ok = c.is_some() && num(t1) <= c && c <= num(t2);
+        } else if !ok {
+            ok = s.starts_with(&t1[..r]) || nocase && num(s).is_some() && num(s) == num(t1);
+        }
+    }
+    (ok != not).then(|| &p[1..])
+}
+
+/// One part of a path (or, without `PATHNAME`, all of it): the rest of the pattern and of the string where it ended.
+fn part<'p, 's>(mut p: &'p [u8], mut s: &'s [u8], flags: i64, enc: Enc) -> (bool, &'p [u8], &'s [u8]) {
+    let pathname = flags & PATHNAME != 0;
+    let end = |x: &[u8]| x.is_empty() || pathname && x[0] == b'/';
+    let mut back: Option<(&'p [u8], &'s [u8])> = None;
+    if flags & DOTMATCH == 0 && s.first() == Some(&b'.') && unescape(p, flags).first() != Some(&b'.') {
+        return (false, p, s);
+    }
     loop {
-        let &b = p.get(i)?;
-        if b == b']' && !first {
-            return Some((hit != neg, i + 1));
+        let went = match p.first() {
+            Some(b'*') => {
+                while p.first() == Some(&b'*') {
+                    p = &p[1..];
+                }
+                if end(unescape(p, flags)) {
+                    return (true, unescape(p, flags), s);
+                }
+                if end(s) {
+                    return (false, p, s);
+                }
+                back = Some((p, s));
+                continue;
+            }
+            Some(b'?') => {
+                if end(s) {
+                    return (false, p, s);
+                }
+                p = &p[1..];
+                s = &s[width(enc, s)..];
+                true
+            }
+            Some(b'[') => {
+                if end(s) {
+                    return (false, p, s);
+                }
+                match bracket(&p[1..], s, flags, enc) {
+                    Some(t) => {
+                        p = t;
+                        s = &s[width(enc, s)..];
+                        true
+                    }
+                    None => false,
+                }
+            }
+            _ => {
+                p = unescape(p, flags);
+                if end(s) {
+                    return (end(p), p, s);
+                }
+                match if end(p) { None } else { enc.precise_len(p) } {
+                    Some(r) if s.starts_with(&p[..r]) => {
+                        p = &p[r..];
+                        s = &s[r..];
+                        true
+                    }
+                    Some(r) if flags & CASEFOLD != 0 && upper(enc, p).is_some() && upper(enc, p) == upper(enc, s) => {
+                        p = &p[r..];
+                        s = &s[width(enc, s)..];
+                        true
+                    }
+                    _ => false,
+                }
+            }
+        };
+        if !went {
+            // The last `*` takes a character more.
+            let Some((bp, bs)) = back else { return (false, p, s) };
+            let bs = &bs[width(enc, bs)..];
+            back = Some((bp, bs));
+            (p, s) = (bp, bs);
         }
-        first = false;
-        let mut lo = b;
-        i += 1;
-        if lo == b'\\' && flags & NOESCAPE == 0 {
-            lo = *p.get(i)?;
-            i += 1;
+    }
+}
+
+fn matches(pat: &[u8], string: &[u8], flags: i64, enc: Enc) -> bool {
+    if flags & PATHNAME == 0 {
+        return part(pat, string, flags, enc).0;
+    }
+    let (mut p, mut s) = (pat, string);
+    let mut back: Option<(&[u8], &[u8])> = None;
+    let slash = |x: &[u8]| x.iter().position(|&c| c == b'/').unwrap_or(x.len());
+    loop {
+        if p.starts_with(b"**/") {
+            while p.starts_with(b"**/") {
+                p = &p[3..];
+            }
+            back = Some((p, s));
         }
-        let mut hi = lo;
-        if p.get(i) == Some(&b'-') && p.get(i + 1).is_some_and(|&x| x != b']') {
-            hi = p[i + 1];
-            i += 2;
-            if hi == b'\\' && flags & NOESCAPE == 0 {
-                hi = *p.get(i)?;
-                i += 1;
+        let (ok, rp, rs) = part(p, s, flags, enc);
+        if ok {
+            (p, s) = (rp, &rs[slash(rs)..]);
+            if !p.is_empty() && !s.is_empty() {
+                (p, s) = (&p[1..], &s[1..]);
+                continue;
+            }
+            if p.is_empty() && s.is_empty() {
+                return true;
             }
         }
-        let (cl, lo, hi) = (fold(c, flags), fold(lo, flags), fold(hi, flags));
-        if lo <= cl && cl <= hi {
-            hit = true;
+        // The last `**/` takes a directory more.
+        match back {
+            Some((bp, bs)) if flags & DOTMATCH != 0 || bs.first() != Some(&b'.') => {
+                let i = slash(bs);
+                if i == bs.len() {
+                    return false;
+                }
+                back = Some((bp, &bs[i + 1..]));
+                (p, s) = (bp, &bs[i + 1..]);
+            }
+            _ => return false,
         }
     }
 }
 
 /// `File.fnmatch(pat, s, flags)`.
-pub fn fnmatch(pat: &[u8], s: &[u8], flags: i64) -> bool {
-    if flags & EXTGLOB != 0 {
-        return expand_braces(pat).iter().any(|p| fnmatch(p, s, flags & !EXTGLOB));
+pub fn fnmatch(pat: &[u8], s: &[u8], flags: i64, enc: Enc) -> bool {
+    if flags & EXTGLOB == 0 {
+        return matches(pat, s, flags, enc);
     }
-    m(pat, s, flags, true)
+    let mut hit = false;
+    braces(pat, flags, enc, &mut |p| {
+        hit = hit || matches(p, s, flags, enc);
+        !hit
+    });
+    hit
 }
 
-fn m(p: &[u8], s: &[u8], flags: i64, seg_start: bool) -> bool {
-    let pathname = flags & PATHNAME != 0;
-    // `**/` matches zero or more directories.
-    if pathname && seg_start && p.starts_with(b"**/") {
-        let rest = &p[3..];
-        if m(rest, s, flags, true) {
-            return true;
-        }
-        let mut i = 0;
-        // Skip one directory of `s` (not a hidden one, unless DOTMATCH) and try again.
-        if s.first() == Some(&b'.') && flags & DOTMATCH == 0 {
-            return false;
-        }
-        while i < s.len() && s[i] != b'/' {
-            i += 1;
-        }
-        return i < s.len() && m(p, &s[i + 1..], flags, true);
-    }
-    let Some(&pc) = p.first() else { return s.is_empty() };
-    // A leading period is matched only by an explicit one.
-    if seg_start && s.first() == Some(&b'.') && flags & DOTMATCH == 0 && pc != b'.' && !(pc == b'\\' && p.get(1) == Some(&b'.') && flags & NOESCAPE == 0) {
-        return false;
-    }
-    match pc {
-        b'*' => {
-            let mut rest = p;
-            while rest.first() == Some(&b'*') {
-                rest = &rest[1..];
-            }
-            let mut i = 0;
-            loop {
-                if m(rest, &s[i..], flags, false) {
-                    return true;
-                }
-                if i >= s.len() || (pathname && s[i] == b'/') {
-                    return false;
-                }
-                i += 1;
-            }
-        }
-        b'?' => !s.is_empty() && !(pathname && s[0] == b'/') && m(&p[1..], &s[1..], flags, false),
-        b'[' => {
-            let Some(&c) = s.first() else { return false };
-            if pathname && c == b'/' {
-                return false;
-            }
-            match class(p, c, flags) {
-                Some((true, n)) => m(&p[n..], &s[1..], flags, false),
-                Some((false, _)) => false,
-                None => c == b'[' && m(&p[1..], &s[1..], flags, false),
-            }
-        }
-        b'\\' if flags & NOESCAPE == 0 && p.len() > 1 => !s.is_empty() && fold(s[0], flags) == fold(p[1], flags) && m(&p[2..], &s[1..], flags, false),
-        _ => {
-            let Some(&c) = s.first() else { return false };
-            fold(c, flags) == fold(pc, flags) && m(&p[1..], &s[1..], flags, pathname && c == b'/')
-        }
-    }
-}
-
-/// `{a,b}` expanded (nested too; a backslash escapes).
-pub fn expand_braces(p: &[u8]) -> Vec<Vec<u8>> {
-    let mut depth = 0;
-    let mut start = None;
+/// Each of what `{a,b}` in `p` stands for (nested too), until `f` says false.  A brace without the other: nothing.
+fn braces(p: &[u8], flags: i64, enc: Enc, f: &mut dyn FnMut(&[u8]) -> bool) -> bool {
+    let escape = flags & NOESCAPE == 0;
+    let (mut left, mut right, mut nest) = (None, None, 0);
     let mut i = 0;
     while i < p.len() {
         match p[i] {
-            b'\\' => i += 1,
             b'{' => {
-                if depth == 0 {
-                    start = Some(i);
+                if nest == 0 {
+                    left = Some(i);
                 }
-                depth += 1;
+                nest += 1;
             }
-            b'}' if depth > 0 => {
-                depth -= 1;
-                if depth == 0 {
-                    let st = start.unwrap();
-                    let (head, body, tail) = (&p[..st], &p[st + 1..i], &p[i + 1..]);
-                    let mut parts = Vec::new();
-                    let (mut d, mut last, mut j) = (0, 0, 0);
-                    while j < body.len() {
-                        match body[j] {
-                            b'\\' => j += 1,
-                            b'{' => d += 1,
-                            b'}' => d -= 1,
-                            b',' if d == 0 => {
-                                parts.push(&body[last..j]);
-                                last = j + 1;
-                            }
-                            _ => {}
-                        }
-                        j += 1;
-                    }
-                    parts.push(&body[last..]);
-                    let mut out = Vec::new();
-                    for part in parts {
-                        let mut s = head.to_vec();
-                        s.extend_from_slice(part);
-                        s.extend_from_slice(tail);
-                        out.extend(expand_braces(&s));
-                    }
-                    return out;
+            b'}' if left.is_some() => {
+                nest -= 1;
+                if nest == 0 {
+                    right = Some(i);
+                    break;
                 }
             }
+            b'\\' if escape => i += 1,
             _ => {}
         }
-        i += 1;
-    }
-    vec![p.to_vec()]
-}
-
-fn magic(seg: &[u8]) -> bool { seg.iter().any(|c| matches!(c, b'*' | b'?' | b'[' | b'\\')) }
-
-fn unescape(seg: &[u8]) -> Vec<u8> {
-    let mut o = Vec::new();
-    let mut i = 0;
-    while i < seg.len() {
-        if seg[i] == b'\\' && i + 1 < seg.len() {
-            i += 1;
+        if i < p.len() {
+            i += width(enc, &p[i..]);
         }
-        o.push(seg[i]);
-        i += 1;
     }
-    o
+    match (left, right) {
+        (None, _) => f(p),
+        (Some(l), Some(r)) => {
+            let mut at = l;
+            while at < r {
+                let from = at + 1;
+                (at, nest) = (from, 0);
+                while at < r && !(p[at] == b',' && nest == 0) {
+                    match p[at] {
+                        b'{' => nest += 1,
+                        b'}' => nest -= 1,
+                        b'\\' if escape => at += 1,
+                        _ => {}
+                    }
+                    if at < r {
+                        at += width(enc, &p[at..]);
+                    }
+                }
+                let at_end = at.min(r);
+                if !braces(&[&p[..l], &p[from..at_end], &p[r + 1..]].concat(), flags, enc, f) {
+                    return false;
+                }
+            }
+            true
+        }
+        _ => true,
+    }
 }
 
-fn join(prefix: &[u8], name: &[u8]) -> Vec<u8> {
-    if prefix.is_empty() {
-        name.to_vec()
-    } else if prefix == b"/" {
-        [b"/", name].concat()
-    } else {
-        [prefix, b"/", name].concat()
+#[derive(Clone, PartialEq, Debug)]
+enum Piece {
+    /// No magic in it.
+    Plain(Vec<u8>),
+    /// It has a `{`.
+    Brace(Vec<u8>),
+    Magic(Vec<u8>),
+    /// `**/` (true: `***/`, through symbolic links too).
+    Recursive(bool),
+    /// The end: anything, or a directory only.
+    All,
+    Dir,
+}
+
+/// Where the part of the pattern ends: a slash not in `[..]` or `{..}`.
+fn part_end(p: &[u8], flags: i64, enc: Enc) -> usize {
+    let escape = flags & NOESCAPE == 0;
+    let (mut open, mut i) = (false, 0);
+    while i < p.len() {
+        match p[i] {
+            b'[' => {
+                open = true;
+                if p.get(i + 1) == Some(&b']') {
+                    i += 1;
+                }
+            }
+            b']' => open = false,
+            b'{' => open = true,
+            b'}' => open = false,
+            b'/' if !open => return i,
+            b'\\' if escape => i += 1,
+            _ => {}
+        }
+        if i < p.len() {
+            i += width(enc, &p[i..]);
+        }
     }
+    p.len()
+}
+
+fn recursive_len(p: &[u8]) -> usize { if p.starts_with(b"***/") { 4 } else if p.starts_with(b"**/") { 3 } else { 0 } }
+
+fn pieces(mut p: &[u8], flags: i64, enc: Enc) -> Vec<Piece> {
+    let mut v = Vec::new();
+    let mut slash = false;
+    while !p.is_empty() {
+        let (start, mut follow) = (p.len(), false);
+        while let n @ 1.. = recursive_len(p) {
+            follow |= n == 4;
+            p = &p[n..];
+            while p.first() == Some(&b'/') {
+                p = &p[1..];
+            }
+        }
+        if p.len() != start {
+            v.push(Piece::Recursive(follow));
+            slash = true;
+            continue;
+        }
+        let n = part_end(p, flags, enc);
+        v.push(piece(&p[..n], flags, enc));
+        slash = n < p.len();
+        p = &p[(n + 1).min(p.len())..];
+    }
+    v.push(if slash { Piece::Dir } else { Piece::All });
+    v
+}
+
+fn piece(p: &[u8], flags: i64, enc: Enc) -> Piece {
+    let (mut magic, mut i) = (false, 0);
+    while i < p.len() {
+        match p[i] {
+            b'{' => return Piece::Brace(p.to_vec()),
+            b'*' | b'?' | b'[' => magic = true,
+            b'\\' if flags & NOESCAPE == 0 => i += 1,
+            _ => {}
+        }
+        if i < p.len() {
+            i += width(enc, &p[i..]);
+        }
+    }
+    if magic { Piece::Magic(p.to_vec()) } else { Piece::Plain(p.to_vec()) }
+}
+
+fn without_backslashes(p: &[u8], flags: i64) -> Vec<u8> {
+    let (mut v, mut i) = (Vec::new(), 0);
+    while i < p.len() {
+        if p[i] == b'\\' && flags & NOESCAPE == 0 {
+            i += 1;
+            if i == p.len() {
+                break;
+            }
+        }
+        v.push(p[i]);
+        i += 1;
+    }
+    v
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Unknown,
+    None,
+    Dir,
+    Link,
+    Other,
+}
+
+fn kind_of(m: std::io::Result<std::fs::FileType>) -> Kind {
+    match m {
+        Ok(t) if t.is_dir() => Kind::Dir,
+        Ok(t) if t.is_symlink() => Kind::Link,
+        Ok(_) => Kind::Other,
+        Err(_) => Kind::None,
+    }
+}
+
+/// The directories on the way, by device and inode: `***/` stops at one that it is in.
+struct Above<'a> {
+    id: (u64, u64),
+    up: Option<&'a Above<'a>>,
 }
 
 struct Glob<'a> {
-    base: &'a [u8],
-    flags: i64,
-    out: Vec<Vec<u8>>,
-    /// Inside `**/`: no `.` entries.
-    rec: u32,
+    enc: Enc,
+    /// The length of `base` in the paths.
+    base: usize,
+    out: &'a mut Vec<Vec<u8>>,
 }
+
+fn os(p: &[u8]) -> &std::ffi::OsStr { std::ffi::OsStr::from_bytes(if p.is_empty() { b"." } else { p }) }
+
+fn join(path: &[u8], slash: bool, name: &[u8]) -> Vec<u8> { [path, if slash { &b"/"[..] } else { b"" }, name].concat() }
+
+/// A pattern where it goes on: its pieces from an index on.
+type Rest<'p> = &'p [Piece];
 
 impl Glob<'_> {
-    fn real(&self, prefix: &[u8]) -> Vec<u8> {
-        if self.base.is_empty() {
-            if prefix.is_empty() { b".".to_vec() } else { prefix.to_vec() }
-        } else if prefix.is_empty() {
-            self.base.to_vec()
-        } else if prefix.starts_with(b"/") {
-            prefix.to_vec()
-        } else {
-            [self.base, b"/", prefix].concat()
-        }
+    /// What is given for a path: what comes after the base.
+    fn shown<'p>(&self, path: &'p [u8]) -> &'p [u8] {
+        let p = &path[self.base..];
+        if self.base > 0 && p.first() == Some(&b'/') { &p[1..] } else { p }
     }
 
-    fn is_dir(&self, prefix: &[u8], follow: bool) -> bool {
-        let p = self.real(prefix);
-        let path = std::ffi::OsStr::from_bytes(&p);
-        (if follow { std::fs::metadata(path) } else { std::fs::symlink_metadata(path) }).is_ok_and(|m| m.is_dir())
-    }
-
-    fn exists(&self, prefix: &[u8]) -> bool { std::fs::symlink_metadata(std::ffi::OsStr::from_bytes(&self.real(prefix))).is_ok() }
-
-    fn names(&self, prefix: &[u8]) -> Vec<Vec<u8>> {
-        let p = self.real(prefix);
-        let Ok(rd) = std::fs::read_dir(std::ffi::OsStr::from_bytes(&p)) else { return Vec::new() };
-        let mut v: Vec<Vec<u8>> = rd.flatten().map(|e| e.file_name().as_bytes().to_vec()).collect();
-        v.sort();
-        v
-    }
-
-    fn walk(&mut self, prefix: &[u8], segs: &[&[u8]]) {
-        let Some((&seg, rest)) = segs.split_first() else { return };
-        if seg == b"**" && !rest.is_empty() {
-            // Entry by entry, in name order: what `rest` matches in the entry, then what is below it.
-            let saved = std::mem::take(&mut self.out);
-            self.walk(prefix, rest);
-            let here = std::mem::take(&mut self.out);
-            let names = self.names(prefix);
-            let skip = prefix.len() + usize::from(!prefix.is_empty() && !prefix.ends_with(b"/"));
-            let mut keyed: Vec<(usize, u8, Vec<u8>)> = Vec::new();
-            for item in here {
-                let comp = item.get(skip..).unwrap_or(b"").split(|&c| c == b'/').next().unwrap_or(b"");
-                let pos = names.iter().position(|n| n == comp).map_or(0, |i| i + 1);
-                keyed.push((pos, 0, item));
+    /// CRuby's glob_helper: the patterns `beg` go on at `path`; `slash`: one goes between it and a name.
+    fn walk(&mut self, path: &[u8], slash: bool, kind: Kind, beg: &[Rest], above: Option<&Above>, flags: i64) {
+        let (mut plain, mut magical, mut recursive, mut all, mut dir, mut follow) = (false, false, false, false, false, false);
+        let mut brace = false;
+        for p in beg {
+            let mut p = *p;
+            let mut rec = false;
+            if let Piece::Recursive(f) = p[0] {
+                (recursive, rec) = (true, true);
+                follow |= f;
+                p = &p[1..];
             }
-            for (i, n) in names.iter().enumerate() {
-                if n[0] == b'.' && self.flags & DOTMATCH == 0 {
-                    continue;
+            match &p[0] {
+                Piece::Plain(_) => plain = true,
+                Piece::Brace(s) if !rec || s.contains(&b'/') => brace = true,
+                Piece::Brace(_) => {}
+                Piece::Magic(_) => magical = true,
+                Piece::All => all = true,
+                Piece::Dir => dir = true,
+                Piece::Recursive(_) => unreachable!("they are folded"),
+            }
+        }
+        if brace {
+            // The first pattern's text again, for each of what its braces stand for.
+            for p in beg {
+                let (text, enc) = (text_of(p), self.enc);
+                let mut lists = Vec::new();
+                braces(&text, flags, enc, &mut |t| {
+                    lists.push(pieces(t, flags, enc));
+                    true
+                });
+                for l in &lists {
+                    self.walk(path, slash, kind, &[l], above, flags);
                 }
-                let p = join(prefix, n);
-                // Symbolic links are not followed by `**/`.
-                if self.is_dir(&p, false) {
-                    self.rec += 1;
-                    self.walk(&p, segs);
-                    self.rec -= 1;
-                    for item in std::mem::take(&mut self.out) {
-                        keyed.push((i + 1, 1, item));
+            }
+            return;
+        }
+        let mut kind = kind;
+        if !path.is_empty() {
+            if all && kind == Kind::Unknown {
+                kind = kind_of(std::fs::symlink_metadata(os(path)).map(|m| m.file_type()));
+            }
+            if dir && matches!(kind, Kind::Unknown | Kind::Link) {
+                kind = kind_of(std::fs::metadata(os(path)).map(|m| m.file_type()));
+            }
+            if all && kind != Kind::None {
+                self.out.push(self.shown(path).to_vec());
+            }
+            if dir && kind == Kind::Dir {
+                self.out.push(join(self.shown(path), slash, b""));
+            }
+        }
+        if kind == Kind::None {
+            return;
+        }
+        let here;
+        let mut above = above;
+        if (follow || above.is_some()) && (magical || recursive || plain) {
+            match std::fs::metadata(os(path)) {
+                Ok(m) if m.is_dir() => here = Above { id: (m.dev(), m.ino()), up: above },
+                _ => return,
+            }
+            above = Some(&here);
+        }
+        if magical || recursive {
+            let Ok(d) = std::fs::read_dir(os(path)) else { return };
+            let mut names: Vec<(Vec<u8>, Kind)> = d.flatten().map(|e| (e.file_name().as_bytes().to_vec(), kind_of(e.file_type()))).collect();
+            names.push((b".".to_vec(), Kind::Dir));
+            if flags & NOSORT == 0 {
+                names.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+            }
+            let skip = flags & SKIPDOT != 0;
+            let flags = flags | SKIPDOT;
+            for (name, kind) in names {
+                let mut dots = (name[0] == b'.') as u32;
+                if name == b"." {
+                    if recursive && flags & DOTMATCH == 0 || skip {
+                        continue;
+                    }
+                    dots = 2;
+                }
+                let to = join(path, slash, &name);
+                let seen = dots < if flags & DOTMATCH != 0 { 2 } else { 1 };
+                let (mut link_dir, mut cycle) = (false, false);
+                if follow && kind == Kind::Link && seen && let Ok(m) = std::fs::metadata(os(&to)) && m.is_dir() {
+                    link_dir = true;
+                    let mut a = above;
+                    while let Some(x) = a {
+                        cycle |= x.id == (m.dev(), m.ino());
+                        a = x.up;
                     }
                 }
-            }
-            keyed.sort_by_key(|k| (k.0, k.1));
-            self.out = saved;
-            self.out.extend(keyed.into_iter().map(|k| k.2));
-            return;
-        }
-        if seg.is_empty() && !rest.is_empty() {
-            // `a//b` keeps both slashes.
-            let mut p = prefix.to_vec();
-            p.push(b'/');
-            self.walk(&p, rest);
-            return;
-        }
-        if seg.is_empty() {
-            // A trailing slash: only directories.
-            if rest.is_empty() && self.is_dir(prefix, true) {
-                let mut r = prefix.to_vec();
-                if prefix.is_empty() || !prefix.ends_with(b"/") {
-                    r.push(b'/');
+                let mut next: Vec<Rest> = Vec::new();
+                for p in beg {
+                    let mut p = *p;
+                    if let Piece::Recursive(f) = p[0] {
+                        if kind == Kind::Dir {
+                            if seen {
+                                next.push(p);
+                            }
+                        } else if f && link_dir {
+                            if !cycle {
+                                next.push(p);
+                            } else if p[1] == Piece::Dir {
+                                next.push(&p[1..]);
+                            }
+                        }
+                        p = &p[1..];
+                    }
+                    let hit = match &p[0] {
+                        Piece::Brace(s) => fnmatch(s, &name, flags & (NOESCAPE | DOTMATCH | CASEFOLD) | EXTGLOB, self.enc),
+                        Piece::Plain(s) | Piece::Magic(s) => matches(s, &name, flags & (NOESCAPE | DOTMATCH | CASEFOLD), self.enc),
+                        _ => false,
+                    };
+                    if hit {
+                        next.push(&p[1..]);
+                    }
                 }
-                self.out.push(r);
-            }
-            return;
-        }
-        if !magic(seg) {
-            let p = join(prefix, &unescape(seg));
-            if rest.is_empty() {
-                if self.exists(&p) {
-                    self.out.push(p);
+                // (CRuby goes on with no pattern as well, which gives nothing)
+                if !next.is_empty() {
+                    self.walk(&to, true, kind, &next, above, flags);
                 }
-            } else if self.is_dir(&p, true) {
-                self.walk(&p, rest);
             }
-            return;
-        }
-        let mut names = self.names(prefix);
-        if self.flags & DOTMATCH != 0 && rest.is_empty() && self.rec == 0 {
-            names.insert(0, b".".to_vec());
-        }
-        for n in names {
-            if !m(seg, &n, self.flags & !PATHNAME, true) {
-                continue;
-            }
-            let p = join(prefix, &n);
-            if rest.is_empty() {
-                self.out.push(p);
-            } else if self.is_dir(&p, true) {
-                self.walk(&p, rest);
+        } else if plain {
+            let mut left: Vec<Option<Rest>> = beg.iter().map(|p| matches!(p[0], Piece::Plain(_)).then_some(*p)).collect();
+            for i in 0..left.len() {
+                let Some(p) = left[i].take() else { continue };
+                let Piece::Plain(s) = &p[0] else { unreachable!("filtered") };
+                let name = without_backslashes(s, flags);
+                let mut next = vec![&p[1..]];
+                for o in &mut left[i + 1..] {
+                    if let Some(q) = o
+                        && let Piece::Plain(t) = &q[0]
+                        && matches(t, &name, flags & (NOESCAPE | DOTMATCH | CASEFOLD), self.enc)
+                    {
+                        next.push(&q[1..]);
+                        *o = None;
+                    }
+                }
+                self.walk(&join(path, slash, &name), true, Kind::Unknown, &next, above, flags);
             }
         }
     }
-
 }
 
-/// `Dir.glob(pattern, flags, base:)` of one pattern (braces already expanded by the caller or here).
-pub fn glob(pattern: &[u8], flags: i64, base: &[u8]) -> Vec<Vec<u8>> {
-    let mut g = Glob { base, flags, out: Vec::new(), rec: 0 };
-    for mut p in expand_braces(pattern) {
-        // An empty alternative (`x/{y,}`) leaves no trailing slash (as CRuby).
-        if !pattern.ends_with(b"/") && p.len() > 1 && p.ends_with(b"/") {
-            p.pop();
-        }
-        let (prefix, body): (&[u8], &[u8]) = if p.starts_with(b"/") {
-            let n = p.iter().take_while(|&&c| c == b'/').count();
-            (b"/", &p[n..])
-        } else {
-            (b"", &p[..])
-        };
-        let segs: Vec<&[u8]> = body.split(|&c| c == b'/').collect();
-        // "a/b/" has a last empty segment (directories only); "a//b" empty ones in the middle are dropped.
-        let n = segs.len();
-        let _ = n;
-        if segs.len() == 1 && segs[0].is_empty() {
-            if prefix == b"/" {
-                g.out.push(b"/".to_vec());
+/// The pattern that the pieces are of.
+fn text_of(p: &[Piece]) -> Vec<u8> {
+    let mut t: Vec<u8> = Vec::new();
+    for (i, x) in p.iter().enumerate() {
+        match x {
+            Piece::Recursive(f) => t.extend_from_slice(if *f { b"***/" } else { b"**/" }),
+            Piece::Plain(s) | Piece::Brace(s) | Piece::Magic(s) => {
+                t.extend_from_slice(s);
+                if p[i + 1] != Piece::All {
+                    t.push(b'/');
+                }
             }
-            continue;
+            Piece::All | Piece::Dir => {}
         }
-        g.walk(prefix, &segs);
     }
-    g.out
+    t
+}
+
+/// `Dir.glob(pattern, flags, base:)` of one pattern.
+pub fn glob(pattern: &[u8], flags: i64, base: &[u8], enc: Enc, out: &mut Vec<Vec<u8>>) {
+    if pattern.first() == Some(&b'{') {
+        braces(pattern, flags, enc, &mut |p| {
+            if p != pattern {
+                glob(p, flags, base, enc, out);
+            }
+            true
+        });
+        return;
+    }
+    let root = pattern.first() == Some(&b'/');
+    let list = pieces(&pattern[root as usize..], flags, enc);
+    if root {
+        Glob { enc, base: 0, out }.walk(b"/", false, Kind::Unknown, &[&list], None, flags);
+    } else {
+        Glob { enc, base: base.len(), out }.walk(base, !base.is_empty(), Kind::Unknown, &[&list], None, flags);
+    }
 }
 
 pub fn define(vm: &mut Vm) {
@@ -352,26 +593,33 @@ pub fn define(vm: &mut Vm) {
         if !f.is_fixnum() {
             return err(ClassId::TYPE_ERROR, "no implicit conversion into Integer");
         }
-        Ok(Value::bool(fnmatch(&p, &s, f.as_fixnum())))
+        // (of strings to NUL, as in C)
+        let cut = |b: &[u8]| b.iter().position(|&c| c == 0).unwrap_or(b.len());
+        let e = vm.str(vm.arg(&a, 0)).map_or(Enc::UTF8, |s| s.enc());
+        Ok(Value::bool(fnmatch(&p[..cut(&p)], &s[..cut(&s)], f.as_fixnum(), e)))
     });
-    // __dir_glob(pattern, flags, base): the matches (not yet joined across patterns).
-    vm.def_private(ClassId::KERNEL, "__dir_glob", 3, |vm, a| {
+    // __dir_glob(pattern, flags, base, sort): the matches (not yet joined across patterns).
+    vm.def_private(ClassId::KERNEL, "__dir_glob", 4, |vm, a| {
         let p = vm.bytes_arg(&a, 0)?;
         let f = vm.arg(&a, 1);
         let base = if vm.arg(&a, 2) == Value::NIL { Vec::new() } else { vm.bytes_arg(&a, 2)? };
         if !f.is_fixnum() {
             return err(ClassId::TYPE_ERROR, "no implicit conversion into Integer");
         }
-        let found = glob(&p, f.as_fixnum(), &base);
-        build_strings(vm, found)
+        let e = vm.str(vm.arg(&a, 0)).map_or(Enc::UTF8, |s| s.enc());
+        let e = if e == Enc::US_ASCII { vm.default_external() } else { e };
+        let flags = f.as_fixnum() & (NOESCAPE | DOTMATCH) | if vm.arg(&a, 3).truthy() { 0 } else { NOSORT };
+        let mut found = Vec::new();
+        glob(&p, flags, &base, e, &mut found);
+        build_strings(vm, found, e)
     });
 }
 
 /// An Array of Strings; each String is a root while the next is allocated.
-pub(crate) fn build_strings(vm: &mut Vm, items: Vec<Vec<u8>>) -> Result {
+pub(crate) fn build_strings(vm: &mut Vm, items: Vec<Vec<u8>>, e: Enc) -> Result {
     let mark = vm.ec.roots.len();
     for n in items {
-        let v = vm.new_string(n);
+        let v = vm.new_str(n, e);
         vm.push_root(v);
     }
     let elems: Vec<Value> = vm.ec.roots[mark..].to_vec();

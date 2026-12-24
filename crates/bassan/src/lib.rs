@@ -142,6 +142,8 @@ pub struct Func<I> {
     pub blocks: Vec<BlockData<I>>,
     pub pool: Vec<Value>,
     pub num_values: u32,
+    /// (value, variable): the values that a variable of the program had (`Builder::name_var`).
+    pub named: Vec<(Value, u32)>,
 }
 
 impl<I: Inst> Func<I> {

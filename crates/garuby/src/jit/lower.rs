@@ -41,6 +41,9 @@ struct Lower<'a> {
     /// The operand of each KASSAN value (None: not made, nothing reads it).
     opnd: Vec<Option<Opnd>>,
     uses: Vec<u32>,
+    /// The values that a variable of the program has until it is assigned again (`stays`): each is stored to its
+    /// register when it is made, as what reads it may all be before the next collection.
+    stay: Vec<bool>,
     /// The TOSSAN exit of each snapshot value.
     exit_of: Vec<Option<ExitId>>,
     exits: Vec<u32>,
@@ -168,6 +171,13 @@ impl Lower<'_> {
         };
         self.opnd[v.index()] = Some(Opnd::Val(t));
         Ok(t)
+    }
+
+    fn keep(&mut self, v: Value) -> Result<(), String> {
+        if self.stay[v.index()] && let Some(o) = self.opnd[v.index()] {
+            self.f.effect(self.cur, Op::StoreSlot(self.reg(v), o));
+        }
+        Ok(())
     }
 
     fn exit(&self, state: Value) -> Result<ExitId, String> { self.exit_of[state.index()].ok_or_else(|| format!("{state} is no snapshot")) }
@@ -1385,6 +1395,11 @@ impl Lower<'_> {
         self.kb = bassan::Block(bi as u32);
         let mut fused = None;
         let mut made = 0;
+        if bi != 0 {
+            for &p in &bd.params {
+                self.keep(p)?;
+            }
+        }
         if bi == 0 && self.h.int_stress != 0 {
             self.f.effect(self.cur, Op::CallRt { helper: self.h.int_stress, args: vec![Pin::Vm.into()] });
         }
@@ -1396,6 +1411,9 @@ impl Lower<'_> {
             let after = i + 1 + self.guards_of(&bd.insts[i..]);
             self.again = false;
             fused = self.inst(self.cur, inst, i + 1 == bd.insts.len(), &bd.term)?;
+            if let Some(d) = bassan::Inst::def(inst) {
+                self.keep(d)?;
+            }
             self.after.clear();
             if self.again {
                 made = after;
@@ -1434,6 +1452,9 @@ impl Lower<'_> {
                 self.in_try = true;
                 self.interp(b, *dst, *inst, uses.get(&self.k.f.pool))?;
                 self.in_try = false;
+                if let Some(d) = dst {
+                    self.keep(*d)?;
+                }
                 Term::Jmp(self.edge(&to[0])?)
             }
             KTerm::Try { .. } => return Err("a try of what is not an interp".to_string()),
@@ -1483,6 +1504,54 @@ impl Lower<'_> {
 }
 
 /// The TOSSAN of `k`.
+/// `Lower::stay`: the values of the program's variables, but for those that are no reference for sure (the results
+/// of arithmetic and what a guard after them in their block tests), and parameters whose values come in their register.
+fn stays(k: &Kfunc, map: &LowerMap) -> Vec<bool> {
+    let kf = &k.f;
+    let nv = kf.num_values as usize;
+    let none = vec![false; nv];
+    let acts = |i: &Kassan| matches!(i, Kassan::Interp { .. } | Kassan::Call { .. } | Kassan::Attr { .. } | Kassan::FloatOrInterp { .. } | Kassan::Finish { .. } | Kassan::IterNew { .. } | Kassan::IterPush { .. });
+    if !kf.blocks.iter().any(|b| b.insts.iter().any(acts) || matches!(b.term, KTerm::Try { .. })) {
+        return none; // nothing collects
+    }
+    let mut word = vec![true; nv];
+    for b in &kf.blocks {
+        let mut fresh: Vec<Value> = Vec::new();
+        for i in &b.insts {
+            match i {
+                Kassan::GuardFixnum { v, .. } | Kassan::GuardFlonum { v, .. } if fresh.contains(v) => word[v.index()] = false,
+                Kassan::Const(d, _) | Kassan::FixnumArith { dst: d, .. } | Kassan::FixnumCmp { dst: d, .. } | Kassan::FloatCmp { dst: d, .. } | Kassan::FloatArith { dst: d, .. } | Kassan::FloatUn { dst: d, .. } | Kassan::FloatToInt { dst: d, .. } | Kassan::LoadConst { dst: d, .. } => word[d.index()] = false,
+                i if acts(i) => fresh.clear(),
+                _ => {}
+            }
+            fresh.extend(bassan::Inst::def(i));
+        }
+    }
+    // A parameter: no reference if none of its arguments is one.
+    let mut par: Vec<Vec<Value>> = vec![Vec::new(); nv];
+    for b in &kf.blocks {
+        for e in b.term.edges() {
+            let to = &kf.blocks[e.block.index()].params;
+            let args = e.args.get(&kf.pool);
+            to[to.len() - args.len()..].iter().zip(args).for_each(|(p, a)| par[p.index()].push(*a));
+        }
+    }
+    let params: Vec<usize> = kf.blocks.iter().skip(1).flat_map(|b| b.params.iter().map(|p| p.index())).collect();
+    params.iter().for_each(|&p| word[p] = false);
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for &p in &params {
+            if !word[p] && par[p].iter().any(|a| word[a.index()]) {
+                word[p] = true;
+                changed = true;
+            }
+        }
+    }
+    params.iter().filter(|&&p| par[p].iter().all(|a| k.reg[a.index()] == k.reg[p])).for_each(|&p| word[p] = false);
+    (0..nv).map(|v| word[v] && k.reg[v] != NO_REG && k.repr[v] == Repr::Word && map.named.get(v) == Some(&true)).collect()
+}
+
 pub fn lower<'a>(k: &'a Kfunc, map: &'a LowerMap, code: &'a Code, h: &'a Helpers, func: u32, stress: bool, patch_redef: bool, (count_base, finish_base): (u32, u32), hs: &'a super::build::HeapSites) -> Result<Lowered, String> {
     let kf = &k.f;
     let nv = kf.num_values as usize;
@@ -1501,7 +1570,9 @@ pub fn lower<'a>(k: &'a Kfunc, map: &'a LowerMap, code: &'a Code, h: &'a Helpers
     let exc = f.exit(Exit { helper: h.exit, arg: EXIT_EXC as i64, stores: Vec::new() });
     let mut preds = vec![0u32; kf.blocks.len()];
     kf.blocks.iter().flat_map(|b| b.term.edges()).for_each(|e| preds[e.block.index()] += 1);
-    let mut l = Lower { k, map, h, f, opnd: vec![None; nv], uses, exit_of: vec![None; nv], exits: Vec::new(), exc, stress, func, patch_redef, nonzero: Vec::new(), preds, cur: Block(0), interps: Vec::new(), natives: Vec::new(), in_try: false, cfg: bassan::Cfg::new(kf), kb: bassan::Block(0), dbl: vec![Vec::new(); nv], aside: false, boxed: vec![None; nv], counted: Vec::new(), count_base, code, this: None, leave: None, leaves: Vec::new(), shapes: Vec::new(), after: Vec::new(), again: false, finishes: Vec::new(), finish_base, hs };
+    let stay = if std::env::var_os("GARUBY_NAMED").is_none() { stays(k, map) } else { vec![false; nv] }; // XXX the experiment
+    stay.iter().zip(&mut uses).filter(|(s, _)| **s).for_each(|(_, u)| *u += 1);
+    let mut l = Lower { k, map, h, f, opnd: vec![None; nv], uses, stay, exit_of: vec![None; nv], exits: Vec::new(), exc, stress, func, patch_redef, nonzero: Vec::new(), preds, cur: Block(0), interps: Vec::new(), natives: Vec::new(), in_try: false, cfg: bassan::Cfg::new(kf), kb: bassan::Block(0), dbl: vec![Vec::new(); nv], aside: false, boxed: vec![None; nv], counted: Vec::new(), count_base, code, this: None, leave: None, leaves: Vec::new(), shapes: Vec::new(), after: Vec::new(), again: false, finishes: Vec::new(), finish_base, hs };
     // The blocks machine code reaches: a handler is entered by the interpreter only.
     let mut reach = vec![false; kf.blocks.len()];
     let mut order = Vec::new();

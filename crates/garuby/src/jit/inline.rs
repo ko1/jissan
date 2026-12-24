@@ -113,7 +113,7 @@ pub fn iterator(iter: Iter, call: Callee) -> Kfunc {
     }
     let snap = Snap { pc: 0, frames: Vec::new(), entries: after.entries.clone() };
     let n = reg.len();
-    let f = bassan::Func { name: format!("{iter:?}"), blocks, pool, num_values: n as u32 };
+    let f = bassan::Func { name: format!("{iter:?}"), blocks, pool, num_values: n as u32, named: Vec::new() };
     Kfunc { f, snaps: vec![snap], reg, repr: vec![Repr::Word; n], nregs: ITER_FRAME, frame: ITER_FRAME, window: ITER_FRAME, depth: 0, calls: vec![call], after: vec![after], outer: Vec::new(), clones: Vec::new(), attr_sites: Vec::new(), self_class: None, self_heap: false, attrs: Default::default(), builtins: Default::default(), leaves: Default::default(), deps: Vec::new(), yield_to: None, yields: Default::default(), sym_sends: Default::default(), plain: Vec::new() }
 }
 

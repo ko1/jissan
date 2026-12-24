@@ -575,7 +575,10 @@ fn edit(vm: &mut Vm, a: &Args, bang: bool, how: Edit) -> Result {
     if argc > 1 {
         return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {argc}, expected 0..1)"));
     }
+    // (`$/`, if the program set it)
+    let rs = if matches!(how, Edit::Chomp) && argc == 0 { vm.global(crate::insn::intern("$/")) } else { Value::NIL };
     let sep: Option<Own> = match (how, argc) {
+        (Edit::Chomp, 0) if vm.string_bytes(rs).is_some_and(|b| b != b"\n") => vm.str(rs).map(|s| Own { b: s.b.to_vec(), tag: s.tag }),
         (Edit::Chomp, 1) if vm.arg(a, 0) != Value::NIL => Some(own_arg(vm, a, 0)?),
         _ => None,
     };

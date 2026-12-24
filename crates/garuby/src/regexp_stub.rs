@@ -1931,6 +1931,16 @@ pub fn special_global(vm: &mut Vm, name: Sym) -> Option<Value> {
     if b.len() != 2 || b[0] != b'$' {
         return None;
     }
+    if b[1] == b'_' {
+        return Some(vm.last_line());
+    }
+    // (until the program sets it: CRuby's rb_default_rs)
+    if b[1] == b'/' {
+        let s = vm.new_string(b"\n".to_vec());
+        vm.freeze(s);
+        vm.set_global(name, s);
+        return Some(s);
+    }
     let m = vm.last_match();
     let group = |vm: &mut Vm, k: usize| if m == Value::NIL { Value::NIL } else { group_string(vm, m, k) };
     Some(match b[1] {

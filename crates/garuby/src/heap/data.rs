@@ -292,7 +292,7 @@ impl External for ExceptionData {
 impl External for crate::io::IoData {
     const KIND: Kind = Kind::Io;
     fn trace(&mut self, _: &mut dyn FnMut(&mut Value)) {}
-    fn bytes(&self) -> usize { self.rbuf.capacity() }
+    fn bytes(&self) -> usize { crate::io::IoData::bytes(self) }
 }
 
 impl Pending for crate::io::IoData {

@@ -48,10 +48,12 @@ pub mod signal_os;
 pub mod cvar;
 pub mod env;
 pub mod stdio;
+pub mod blop;
 pub mod io;
 pub mod dirglob;
-#[allow(unsafe_code)] // an fd the program names as a File (docs/unsafe.md IO1)
+#[allow(unsafe_code)] // the system calls of IO (docs/unsafe.md IO1..)
 pub mod io_fd;
+pub mod process;
 pub mod enc;
 mod vm_str;
 pub mod encoding;

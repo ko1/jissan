@@ -23,17 +23,37 @@ Value を持たないので、GC は中をたどらない。
 - **読みと書きの切り替え**: 書く前に先読みを返し（`lseek`）、読む・seek する前に `wbuf` を書き出す（CRuby の `io_unread` / `flush_before_seek`）。pipe では返せないので、先読みはそのまま残す。
 - `read(n)` は先読みが無ければ `n` byte をじかに読む（先読みを増やさない）。`gets` は 8 KiB ずつ。CRuby の `io_bufread` / `rb_io_getline_fast` と同じ形なので、fd の位置も同じになる。
 
-## 2. 待つ
+## 2. 待つ: blop
 
-待ちうる system call は 2 つの関数だけを通る（`src/io_wait.rs`）。
+koruby の **blop**（BLocking OPeration。user 2026-12-24）を、saruby が Rust に移した形で持つ（koruby `docs/io_design.md`、saruby `docs/io_design.md`）。語彙は同じ: blop・wait・post・engine・pump。コードは `src/blop.rs`（`unsafe` なし）。
 
-- `Vm::wait_call(top, f)`: `read`・`write`・`open`（FIFO）・`flock`・`waitpid`。`f` は 1 回の system call。signal で終わったら handler を走らせ（`check_ints_at`）、`f` をもう一度呼ぶ。
-  **`f` は毎回 object を取り直す**: handler は同じ IO を閉じうるし、GC は object を動かす。buffer は `f` の中で `IoData` から取り出し、戻してから返る（その間に Ruby のコードは走らない）。
-- `Vm::wait_fds(top, fds, 期限)`: `ppoll` で複数の fd を待つ。`IO.select`・`wait_readable`・nonblock の fd の EAGAIN・`sleep`（fd が 0 個）。
+**待つ所は `Vm::blop_wait(op, 期限, top)` だけ、interpreter の thread が眠るのは engine の `pump` だけ。**
 
-**signal の取りこぼし**: 「来ているかを見る」と「system call に入る」の間に来た signal は、call を終わらせない。`ppoll` は signal mask の差し替えで防ぐ。ほかの call は、`wait_call` の中で signal が来たら handler（C）が 1 ms 後の timer（`SIGVTALRM`、CRuby も自分用に取っている番号）を仕掛け、call が終わるまで繰り返す。timer は signal が来たときだけ動くので、ふだんの費用は変数への書き込み 2 回。
+| kind | 中身 | result |
+|---|---|---|
+| `Poll(Vec<PollFd>)` | fd の readiness（1 つ以上） | ready の数。0 = 期限 |
+| `Read { fd, buf }` / `Write { fd, buf }` | 1 回の転送。`buf` は**所有権ごと**渡し、結果と一緒に返る | byte 数 / `Err(errno)`（`ETIMEDOUT` を含む） |
+| `Timer` | 時間だけ | 0 |
+| `Cfunc(Worker)` | 多重化できない C の呼び出しを別の thread で（FIFO の open） | 関数の値 / `ECANCELED` |
 
-**Thread（docs/interrupts.md 6 章）**: 待ちはこの 2 つの関数の中だけなので、ほかの Thread への切り替えはここに入れる。
+- 待っている操作は slab が持ち、待つ側は世代つきの `Id` だけを持つ（C スタックの番地を engine に渡さない）。状態は `Vm` に置く（`thread_local` は遅い: saruby の計測）。
+- **engine** は trait（`submit`・`retire`・`pump`）。今あるのは `poll`（`ppoll(2)`）だけ。readiness の engine は `Ready` を報告し、`Read` / `Write` の本体は `Slab::apply_ready` が 1 か所で行う（completion の形に揃える）。io_uring は `Slab::complete` を自分で呼ぶ。epoll・io_uring は作らない。
+- **順序**: 必ず「試す → EAGAIN → 待つ → もう一度」。`O_NONBLOCK` の fd はそのまま呼び、blocking の fd（端末・標準の stream・よそから来た fd）は `poll(0)` で聞いてから呼ぶ。書くのは 1 回 4,096 byte まで（POLLOUT が約束する大きさ）。普通の file はそのまま呼ぶ（readiness が無い。遅い disk の間は止まる: readiness の engine の限界、koruby と同じ）。
+- **`O_NONBLOCK` にする fd**: `IO.pipe` の両端、popen の親の側、socket。標準の stream はしない（open file description をほかの process と共有する）。子には blocking の fd を渡す。
+- **park 規律**: buffer は `IoData` の中（GC の heap の外）。`Read` には空の buffer を渡し、返ってから足す。String の byte への参照を待ちをまたいで持たない。
+- **signal**: `Poll` と `Timer` は、handler を走らせて（`check_ints_at`）待ち続ける。`Read` / `Write` は `EINTR` で**返る**: 呼んだ側が buffer を `IoData` に戻し、handler を走らせ、object を取り直して最初から試す。handler が同じ IO を閉じても、同じ IO に書いても、GC が object を動かしてもよい（待っている `Write` が、handler の後に古い buffer を書くことがない）。
+- **signal の取りこぼし**は `ppoll` の sigmask で防ぐ: signal を止めてから「来ているか」を見て、`ppoll` が眠るときだけ通す。眠る所が pump 1 か所なので、これで全部に効く（前の案の timer は要らない）。数え上げの確認: `~/ruby/src/trials/2026-12-24-garuby-interrupt-check/blop_model.py`。
+- **Thread（束 6）が入る所**: `Vm::park(id, top)`。今は「signal を見る → pump → 済んだか」の loop。Thread では、済むまでほかの Thread に切り替え、run queue が空のときだけ pump する。`blop_wait` を呼ぶ側は変わらない。
+
+| Ruby | blop |
+|---|---|
+| IO の読み書き | `Read` / `Write`、期限は `IO#timeout` |
+| `IO.select`・`wait_readable` ほか | `Poll` |
+| `sleep` | `Timer` |
+| `system`・`` ` ``・popen の `close`・`Process.wait(pid)` | `pidfd_open` の fd の `Poll`、その後 `waitpid(WNOHANG)`。どの子でもよい `wait` と、pidfd が無いときは `Timer`（1 ms から 20 ms まで倍々）で聞き直す（SIGCHLD を trap していれば、それでも起きる） |
+| `flock` | `LOCK_NB` で試し、`Timer` で聞き直す。worker に任せないのは、途中でやめたときに取れた lock が残るから |
+| FIFO の `open` | `O_NONBLOCK` で試せるのは書く側だけ（ENXIO）。読む側は `Cfunc`。やめるときは worker に `SIGVTALRM` を送って `open(2)` を終わらせる（送っては済んだかを見る、を繰り返す） |
+| C 拡張の `rb_wait_for_single_fd`・`rb_io_wait`・`rb_nogvl` | `Poll`・`Cfunc`（cext の側から呼べる入口を置く） |
 
 ## 3. 寿命
 
@@ -57,7 +77,7 @@ Value を持たないので、GC は中をたどらない。
 
 - `__spec` は引数と option を CRuby の `rb_execarg` と同じ規則で読む: env、shell が要るか、redirect（`:in` / `:out` / `:err` / 番号 / IO / それらの配列 → path・`[path, mode, perm]`・`[:child, n]`・`:close`・IO）、`chdir:`・`umask:`・`pgroup:`・`unsetenv_others:`・`close_others:`。知らない key は ArgumentError。`rlimit_*` は NotImplementedError。
 - 起動は `std::process::Command`。3 番以上の fd への redirect と `umask` だけは exec の前の処理（`pre_exec`、`unsafe` 1 か所）で行う。
-- 待つのは `waitpid`（2 章の `wait_call`）。`SIGCHLD` を無視しているとき、待つ間だけ戻すのも 1 か所。
+- 待つのは `waitpid`（2 章の 2 章）。`SIGCHLD` を無視しているとき、待つ間だけ戻すのも 1 か所。
 - `$?` は `Process::Status`。`true` を起こして読ませる形はやめた。
 
 ## 6. open と encoding
@@ -80,4 +100,4 @@ garuby の register 割り当て（docs/design.md 6.6）は最後の使用の後
 
 ## 9. ファイル
 
-`src/io.rs`（object と primitive）、`io_wait.rs`（待つ）、`io_fd.rs`（`unsafe`: libc の呼び出し。docs/unsafe.md）、`io.rb`（IO と File の method、遅延ロード）、`stdio.rs`（IO の class と最初から要る method）、`process.rs` / `process.rb`（子 process）、`fileext.rb` / `dirext.rb` / `dirglob.rs`。
+`src/io.rs`（object と primitive）、`blop.rs`（待つ）、`io_fd.rs`（`unsafe`: libc の呼び出し。docs/unsafe.md）、`io.rb`（IO と File の method、遅延ロード）、`stdio.rs`（IO の class と最初から要る method）、`process.rs` / `process.rb`（子 process）、`fileext.rb` / `dirext.rb` / `dirglob.rs`。

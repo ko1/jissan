@@ -1,251 +1,137 @@
-//! IO objects: `STDIN` / `STDOUT` / `STDERR`, files, pipes and `IO.popen` children (docs/io.md).
+//! IO objects: `STDIN` / `STDOUT` / `STDERR`, files, pipes, the ends of `popen` and sockets (docs/io.md).
 //!
-//! An IO is a heap object of `Kind::Io` that owns an `IoData`: its `File` (the fd), a read buffer
-//! and the flags.  Writes go straight to the fd (no write buffer; `STDOUT` goes through `Vm::out`),
-//! so nothing is lost at exit.  The fd is closed when the object is not copied by a collection
-//! (`Drop`), as CRuby's finalizer does.  `IoData` holds no `Value`: the object is not traced.
-//! The primitives (`__io_*`, defined when io.rb loads) raise the Errno / IOError themselves.
+//! An IO is a heap object of `Kind::Io` that owns an `IoData`: the number of its descriptor, two buffers and what CRuby's
+//! `rb_io_t` has besides.  It holds no `Value`.  What reads and writes goes through `Vm::blop_wait` (blop.rs): any
+//! signal's handler may run there, close the IO, and collect.  So the functions here take the object's place (`At`), read it
+//! again after each wait, and take the buffer out of the `IoData` only for the one system call.
 
+use crate::blop::{ETIMEDOUT, Op};
 use crate::builtins::errno_class_of;
-use crate::heap::Kind as HeapKind;
+use crate::enc::Enc;
 use crate::insn::intern;
+use crate::io_fd as sys;
 use crate::value::{ClassId, Kind, Value};
 use crate::vm::{Args, Result, Vm, err};
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom, Write};
-use std::os::fd::{AsRawFd, IntoRawFd};
+use std::time::{Duration, Instant};
 
-pub const READABLE: i64 = 1;
-pub const WRITABLE: i64 = 2;
-pub const APPEND: i64 = 4;
-pub const SYNC: i64 = 8;
-pub const BINMODE: i64 = 16;
-pub const AUTOCLOSE: i64 = 32;
-pub const CLOSED: i64 = 64;
-pub const INITED: i64 = 128;
+pub const READABLE: u32 = 1;
+pub const WRITABLE: u32 = 2;
+pub const APPEND: u32 = 4;
+pub const SYNC: u32 = 8;
+pub const BINMODE: u32 = 16;
+pub const AUTOCLOSE: u32 = 32;
+pub const CLOSED: u32 = 64;
+pub const INITED: u32 = 128;
+pub const TTY: u32 = 256;
+/// The descriptor blocks and is no file: it is asked (`poll`) before a call.
+const ASK: u32 = 512;
+/// `STDIN`, `STDOUT`, `STDERR` as the program started with them: `inspect` says IO.
+pub const STD: u32 = 1024;
+/// Reading, "\r\n" and "\r" are "\n"; writing, "\n" is "\r\n".
+pub const UNIVERSAL: u32 = 2048;
+pub const CRLF: u32 = 4096;
+/// (`UNIVERSAL`) The last byte read was "\r": it is given with the next.
+const HELD_CR: u32 = 8192;
+/// Unread data cannot be given back to the descriptor (a pipe).
+const NO_SEEK: u32 = 16384;
 
-macro_rules! iodata {
-    ($($f:ident : $v:expr),* $(,)?) => {{
-        let mut d = IoData::default();
-        $( d.$f = $v; )*
-        d
-    }};
-}
+/// CRuby's IO_RBUF_CAPA_MIN and IO_WBUF_CAPA_MIN.  Seen by who shares the descriptor.
+const BUF: usize = 8192;
 
-#[derive(Default)]
 pub struct IoData {
-    /// The fd; `None` once closed, and for `STDOUT` / `STDERR` (`std` 1, 2: written through `Vm::out` / stderr).
-    pub file: Option<File>,
-    /// The write end of a duplex `popen`.
-    pub wfile: Option<File>,
-    /// 1 `STDOUT`, 2 `STDERR`, 3 `STDIN` (a dup of fd 0): `fileno` is that number.
-    pub std: u8,
-    pub inited: bool,
-    pub closed: bool,
-    pub readable: bool,
-    pub writable: bool,
-    pub append: bool,
-    pub autoclose: bool,
-    pub sync: bool,
-    pub binmode: bool,
-    pub rbuf: Vec<u8>,
-    pub rpos: usize,
+    /// -1: none (closed, or not initialized).
+    pub fd: i32,
+    /// The write end of a `popen` in both directions, or -1.
+    pub wfd: i32,
+    pub mode: u32,
+    rbuf: Vec<u8>,
+    rpos: usize,
+    wbuf: Vec<u8>,
     pub lineno: i64,
     pub path: Option<Vec<u8>>,
-    pub enc: Option<Vec<u8>>,
-    pub child: Option<std::process::Child>,
+    /// The child of a `popen`, or 0.
+    pub pid: i32,
+    pub ext: Option<Enc>,
+    /// What is read is converted to this from `ext`.
+    pub int: Option<Enc>,
+    pub timeout: Option<Duration>,
 }
 
+impl Default for IoData {
+    fn default() -> Self {
+        IoData { fd: -1, wfd: -1, mode: 0, rbuf: Vec::new(), rpos: 0, wbuf: Vec::new(), lineno: 0, path: None, pid: 0, ext: None, int: None, timeout: None }
+    }
+}
+
+/// Children whose IO was collected: their ends are to be taken (`reap`).
+static ORPHANS: std::sync::Mutex<Vec<i32>> = std::sync::Mutex::new(Vec::new());
+
+pub(crate) fn orphan(pid: i32) {
+    if let Ok(mut o) = ORPHANS.lock() {
+        o.push(pid);
+    }
+}
+
+/// Takes the ends of the children that nobody waits for.
+pub(crate) fn reap() {
+    if let Ok(mut o) = ORPHANS.lock() {
+        o.retain(|&p| matches!(sys::wait_child(p, WNOHANG), Ok((0, _))));
+    }
+}
+
+const WNOHANG: i32 = 1;
+
+/// The collector drops what it did not copy: the IO is closed, as by CRuby's finalizer.
 impl Drop for IoData {
     fn drop(&mut self) {
-        if !self.autoclose {
-            // `autoclose: false`: the fd belongs to someone else.
-            for f in [self.file.take(), self.wfile.take()].into_iter().flatten() {
-                let _ = f.into_raw_fd();
-            }
-        }
-        if let Some(c) = &mut self.child {
-            let _ = c.try_wait();
+        self.flush_now();
+        let _ = self.close_fds();
+        if self.pid != 0 {
+            orphan(self.pid);
         }
     }
 }
 
 impl IoData {
-    pub fn fd(&self) -> i64 {
-        match self.std {
-            1 | 2 => self.std as i64,
-            3 => 0,
-            _ => self.file.as_ref().or(self.wfile.as_ref()).map_or(-1, |f| f.as_raw_fd() as i64),
+    /// An IO on the open descriptor `fd`.
+    pub fn on(fd: i32, mode: u32, path: Option<Vec<u8>>) -> IoData {
+        let mut d = IoData::default();
+        (d.fd, d.mode, d.path) = (fd, mode | INITED, path);
+        d.look();
+        d
+    }
+
+    /// What the descriptor is (again: its flags may have been changed).
+    pub fn look(&mut self) {
+        self.mode &= !(ASK | TTY);
+        use std::os::unix::fs::FileTypeExt;
+        let t = sys::stat(self.fd).map(|m| m.file_type());
+        if t.as_ref().is_ok_and(|t| t.is_file() || t.is_dir()) {
+            return;
+        }
+        if !sys::status_flags(self.fd).is_ok_and(|f| f & sys::O_NONBLOCK != 0) {
+            self.mode |= ASK;
+        }
+        if t.is_ok_and(|t| t.is_char_device()) && sys::is_tty(self.fd) {
+            self.mode |= TTY;
         }
     }
 
-    pub fn flags(&self) -> i64 {
-        let mut f = 0;
-        for (b, bit) in [(self.readable, READABLE), (self.writable, WRITABLE), (self.append, APPEND), (self.sync, SYNC), (self.binmode, BINMODE), (self.autoclose, AUTOCLOSE), (self.closed, CLOSED), (self.inited, INITED)] {
-            if b {
-                f |= bit;
-            }
-        }
-        f
-    }
+    pub fn is(&self, bit: u32) -> bool { self.mode & bit != 0 }
+    pub fn set(&mut self, bit: u32, on: bool) { self.mode = if on { self.mode | bit } else { self.mode & !bit } }
 
-    fn unread(&self) -> usize { self.rbuf.len() - self.rpos }
+    pub fn unread(&self) -> usize { self.rbuf.len() - self.rpos }
+    fn ahead(&self) -> &[u8] { &self.rbuf[self.rpos..] }
+    pub fn bytes(&self) -> usize { self.rbuf.capacity() + self.wbuf.capacity() }
 
-    /// `f` on the fd this IO reads (writes, for a write end); None if closed.
-    fn with_fd<R>(&self, f: impl FnOnce(std::os::fd::BorrowedFd) -> R) -> Option<R> {
-        use std::os::fd::AsFd;
-        match self.std {
-            1 => Some(f(std::io::stdout().as_fd())),
-            2 => Some(f(std::io::stderr().as_fd())),
-            3 => Some(f(std::io::stdin().as_fd())),
-            _ => self.file.as_ref().or(self.wfile.as_ref()).map(|x| f(x.as_fd())),
-        }
-    }
-
-    /// Reads more into the buffer; 0 at the end of the file.  (A signal while it waits: Err(Interrupted), docs/interrupts.md.)
-    fn fill(&mut self) -> std::io::Result<usize> {
+    fn take(&mut self, n: usize) -> Vec<u8> {
+        let b = self.rbuf[self.rpos..self.rpos + n].to_vec();
+        self.rpos += n;
         if self.rpos == self.rbuf.len() {
             self.rbuf.clear();
             self.rpos = 0;
         }
-        let Some(f) = self.file.as_mut() else { return Ok(0) };
-        // Waits for input; a signal that comes meanwhile ends it (the caller serves it and reads again).
-        while !crate::signal_os::wait_fd(std::os::fd::AsFd::as_fd(f), 1, None) {
-            if crate::interrupt::came() {
-                return Err(std::io::ErrorKind::Interrupted.into());
-            }
-        }
-        let old = self.rbuf.len();
-        self.rbuf.resize(old + 16384, 0);
-        loop {
-            match f.read(&mut self.rbuf[old..]) {
-                Ok(n) => {
-                    self.rbuf.truncate(old + n);
-                    return Ok(n);
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(e) => {
-                    self.rbuf.truncate(old);
-                    return Err(e);
-                }
-            }
-        }
-    }
-
-    pub fn read_n(&mut self, n: usize) -> std::io::Result<Vec<u8>> {
-        while self.unread() < n {
-            if self.fill()? == 0 {
-                break;
-            }
-        }
-        let k = n.min(self.unread());
-        let out = self.rbuf[self.rpos..self.rpos + k].to_vec();
-        self.rpos += k;
-        Ok(out)
-    }
-
-    pub fn read_all(&mut self) -> std::io::Result<Vec<u8>> {
-        while self.fill()? != 0 {}
-        let out = self.rbuf[self.rpos..].to_vec();
-        self.rpos = self.rbuf.len();
-        Ok(out)
-    }
-
-    /// Whatever is there, after waiting for at least one byte (`readpartial`); empty at the end of the file.
-    pub fn read_partial(&mut self, n: usize) -> std::io::Result<Vec<u8>> {
-        if n == 0 {
-            return Ok(Vec::new());
-        }
-        if self.unread() == 0 {
-            self.fill()?;
-        }
-        let k = n.min(self.unread());
-        let out = self.rbuf[self.rpos..self.rpos + k].to_vec();
-        self.rpos += k;
-        Ok(out)
-    }
-
-    pub fn eof(&mut self) -> std::io::Result<bool> {
-        if self.unread() > 0 {
-            return Ok(false);
-        }
-        Ok(self.fill()? == 0)
-    }
-
-    /// One line: up to and including `sep` (`None`: the rest; empty: paragraph mode), at most `limit` bytes.
-    pub fn gets(&mut self, sep: Option<&[u8]>, limit: Option<usize>, chomp: bool) -> std::io::Result<Option<Vec<u8>>> {
-        let para = sep.is_some_and(<[u8]>::is_empty);
-        if para {
-            // Leading newlines are skipped.
-            loop {
-                if self.unread() == 0 && self.fill()? == 0 {
-                    break;
-                }
-                if self.rbuf[self.rpos] == b'\n' {
-                    self.rpos += 1;
-                } else {
-                    break;
-                }
-            }
-        }
-        let sep: Option<&[u8]> = if para { Some(b"\n\n") } else { sep };
-        let mut scanned = 0;
-        let end = loop {
-            let data = &self.rbuf[self.rpos..];
-            if let Some(s) = sep {
-                if let Some(i) = find(&data[scanned.min(data.len())..], s) {
-                    break Some(scanned.min(data.len()) + i + s.len());
-                }
-                scanned = data.len().saturating_sub(s.len() - 1);
-            }
-            if limit.is_some_and(|l| data.len() >= l) {
-                break None;
-            }
-            if self.fill()? == 0 {
-                break None;
-            }
-        };
-        let avail = self.unread();
-        if avail == 0 {
-            return Ok(None);
-        }
-        let mut n = end.unwrap_or(avail);
-        if let Some(l) = limit {
-            if l < n {
-                n = l;
-                // Not in the middle of a UTF-8 character.
-                if !self.binmode {
-                    while n < avail && self.rbuf[self.rpos + n] & 0xC0 == 0x80 && n < l + 3 {
-                        n += 1;
-                    }
-                }
-            }
-        }
-        if n == 0 {
-            return Ok(Some(Vec::new()));
-        }
-        let mut line = self.rbuf[self.rpos..self.rpos + n].to_vec();
-        self.rpos += n;
-        if para {
-            while self.unread() > 0 || self.fill()? > 0 {
-                if self.rbuf[self.rpos] == b'\n' {
-                    self.rpos += 1;
-                } else {
-                    break;
-                }
-            }
-        }
-        if chomp {
-            if let Some(s) = sep {
-                if line.ends_with(s) {
-                    line.truncate(line.len() - s.len());
-                    if s == b"\n" && line.ends_with(b"\r") {
-                        line.pop();
-                    }
-                }
-            }
-        }
-        Ok(Some(line))
+        b
     }
 
     pub fn unget(&mut self, bytes: &[u8]) {
@@ -253,77 +139,63 @@ impl IoData {
             self.rpos -= bytes.len();
             self.rbuf[self.rpos..self.rpos + bytes.len()].copy_from_slice(bytes);
         } else {
-            let mut nb = bytes.to_vec();
-            nb.extend_from_slice(&self.rbuf[self.rpos..]);
-            self.rbuf = nb;
+            self.rbuf.splice(..self.rpos, bytes.iter().copied());
             self.rpos = 0;
         }
     }
 
-    pub fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
-        let to = match to {
-            SeekFrom::Current(n) => SeekFrom::Current(n - self.unread() as i64),
-            t => t,
-        };
-        let Some(f) = self.file.as_mut().or(self.wfile.as_mut()) else { return Err(std::io::Error::from_raw_os_error(9)) };
-        let r = f.seek(to)?;
+    fn wfd(&self) -> i32 { if self.wfd >= 0 { self.wfd } else { self.fd } }
+
+    /// Gives the unread data back to the descriptor, which goes to where the program is (CRuby's io_unread).
+    fn give_back(&mut self) {
+        if self.unread() == 0 || self.is(NO_SEEK) {
+            return;
+        }
+        match sys::seek(self.fd, -(self.unread() as i64), 1) {
+            Ok(_) => self.drop_ahead(),
+            Err(e) => self.set(NO_SEEK, e.raw_os_error() == Some(29)),
+        }
+    }
+
+    fn drop_ahead(&mut self) {
         self.rbuf.clear();
         self.rpos = 0;
-        Ok(r)
+        self.set(HELD_CR, false);
     }
 
-    pub fn tell(&mut self) -> std::io::Result<u64> {
-        let un = self.unread() as u64;
-        let Some(f) = self.file.as_mut().or(self.wfile.as_mut()) else { return Err(std::io::Error::from_raw_os_error(9)) };
-        Ok(f.stream_position()?.saturating_sub(un))
-    }
-
-    /// Writes to the fd; the data read ahead is given back first (the file position is where the program is).
-    pub fn write_fd(&mut self, bytes: &[u8]) -> std::io::Result<()> {
-        if self.unread() > 0 && self.wfile.is_none() {
-            let back = -(self.unread() as i64);
-            if let Some(f) = self.file.as_mut() {
-                let _ = f.seek(SeekFrom::Current(back));
+    /// Writes the buffer out where no handler may run (a collection, the end of the program): errors are not told.
+    pub fn flush_now(&mut self) {
+        let mut at = 0;
+        while at < self.wbuf.len() {
+            match sys::write(self.wfd(), &self.wbuf[at..]) {
+                Ok(n) => at += n,
+                Err(e) if e.raw_os_error() == Some(sys::EINTR) => {}
+                Err(e) if e.raw_os_error() == Some(sys::EAGAIN) => {
+                    crate::signal_os::poll(&mut [crate::signal_os::PollFd::new(self.wfd(), crate::signal_os::POLLOUT)], None, true);
+                }
+                Err(_) => break,
             }
-            self.rbuf.clear();
-            self.rpos = 0;
         }
-        match self.wfile.as_mut().or(self.file.as_mut()) {
-            Some(f) => f.write_all(bytes),
-            None => Err(std::io::Error::from_raw_os_error(9)),
-        }
+        self.wbuf.clear();
     }
 
-    /// Closes the fds; the child of a `popen` is waited for: its raw wait status.
-    pub fn close(&mut self) -> Option<(u32, i32)> {
-        use std::os::unix::process::ExitStatusExt;
-        let mut c = self.close_fds()?;
-        let pid = c.id();
-        c.wait().ok().map(|s| (pid, s.into_raw()))
-    }
-
-    /// Closes the fds and gives back the child of a `popen`, not yet waited for.
-    pub fn close_fds(&mut self) -> Option<std::process::Child> {
-        self.closed = true;
-        self.rbuf.clear();
-        self.rpos = 0;
-        if !self.autoclose {
-            for f in [self.file.take(), self.wfile.take()].into_iter().flatten() {
-                let _ = f.into_raw_fd();
+    /// Closes the descriptors, but for one that is someone else's (`autoclose: false`) and 0 to 2, as CRuby.
+    fn close_fds(&mut self) -> std::io::Result<()> {
+        let mut r = Ok(());
+        for fd in [std::mem::replace(&mut self.wfd, -1), std::mem::replace(&mut self.fd, -1)] {
+            if fd > 2 && self.is(AUTOCLOSE) {
+                r = r.and(sys::close_fd(fd));
             }
-        } else {
-            self.file = None;
-            self.wfile = None;
         }
-        self.child.take()
+        r
     }
 }
 
-fn find(h: &[u8], n: &[u8]) -> Option<usize> {
-    if n.len() == 1 {
-        return h.iter().position(|&c| c == n[0]);
-    }
-    h.windows(n.len()).position(|w| w == n)
+/// Where the IO is: a register, or a root.  The collector moves the object.
+#[derive(Clone, Copy)]
+pub enum At {
+    Reg(usize),
+    Root(usize),
 }
 
 pub(crate) fn strerror(n: i64) -> String {
@@ -346,7 +218,13 @@ pub(crate) fn errno_error<T>(vm: &mut Vm, n: i64, func: Option<&str>, detail: Op
     }
 }
 
-fn io_err<T>(vm: &Vm, class: &str, msg: &str) -> Result<T> { err(class_named(vm, class), msg) }
+/// The same of a system call on an IO: only one with a path names them (CRuby's rb_sys_fail_path).
+fn call_error<T>(vm: &mut Vm, s: At, n: i32, func: &str) -> Result<T> {
+    let path = vm.heap.external::<IoData>(vm.at(s)).and_then(|d| d.path.clone());
+    errno_error(vm, n as i64, path.as_ref().map(|_| func), path.as_deref())
+}
+
+pub(crate) fn io_error<T>(vm: &Vm, msg: &str) -> Result<T> { err(class_named(vm, "IOError"), msg) }
 
 pub(crate) fn class_named(vm: &Vm, name: &str) -> ClassId {
     match vm.classes[ClassId::OBJECT.0 as usize].constants.get(&intern(name)).map(|v| v.kind()) {
@@ -355,80 +233,529 @@ pub(crate) fn class_named(vm: &Vm, name: &str) -> ClassId {
     }
 }
 
-/// A read that failed: `io_fread - path`, as CRuby's message.
-fn read_err<T>(vm: &mut Vm, io: Value, e: &std::io::Error) -> Result<T> {
-    let path = vm.heap.external::<IoData>(io).and_then(|d| d.path.clone());
-    os_err(vm, e, Some("io_fread"), path.as_deref())
-}
-
-fn os_err<T>(vm: &mut Vm, e: &std::io::Error, func: Option<&str>, detail: Option<&[u8]>) -> Result<T> { errno_error(vm, e.raw_os_error().unwrap_or(5) as i64, func, detail) }
-
-/// The IoData of `v`; an IOError if it was not initialized (`IO.allocate`) or is closed.
-pub(crate) fn open_io<'a>(vm: &'a mut Vm, v: Value) -> Result<&'a mut IoData> {
-    if vm.heap.external::<IoData>(v).is_none() {
-        return err(ClassId::TYPE_ERROR, "wrong argument type (expected IO)");
-    }
-    let (inited, closed) = {
-        let d = vm.heap.external::<IoData>(v).unwrap();
-        (d.inited, d.closed)
+/// The data of `v`; an IOError if it is not initialized (`IO.allocate`), closed, or not for `need` (0, `READABLE`, `WRITABLE`).
+pub(crate) fn open_io<'a>(vm: &'a mut Vm, v: Value, need: u32) -> Result<&'a mut IoData> {
+    let Some(d) = vm.heap.external::<IoData>(v) else {
+        return err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected File)", crate::builtins::operand_name(vm, v)));
     };
-    if !inited {
-        return io_err(vm, "IOError", "uninitialized stream");
+    if vm.is_frozen(v) {
+        return vm.frozen_error(v);
     }
-    if closed {
-        return io_err(vm, "IOError", "closed stream");
-    }
-    Ok(vm.heap.external_mut::<IoData>(v).unwrap())
+    let msg = match d.mode {
+        m if m & INITED == 0 => "uninitialized stream",
+        m if m & CLOSED != 0 => "closed stream",
+        m if need & READABLE != 0 && m & READABLE == 0 => "not opened for reading",
+        m if need & WRITABLE != 0 && m & WRITABLE == 0 => "not opened for writing",
+        _ => return Ok(vm.heap.external_mut::<IoData>(v).unwrap()),
+    };
+    io_error(vm, msg)
 }
 
-pub(crate) fn reader<'a>(vm: &'a mut Vm, v: Value) -> Result<&'a mut IoData> {
-    let d = open_io(vm, v)?;
-    if !d.readable {
-        return io_err(vm, "IOError", "not opened for reading");
-    }
-    Ok(vm.heap.external_mut::<IoData>(v).unwrap())
+impl Args {
+    pub fn recv_at(&self) -> At { At::Reg(self.at) }
+    pub fn at(&self, i: usize) -> At { At::Reg(self.at + 1 + i) }
 }
 
-pub(crate) fn writer<'a>(vm: &'a mut Vm, v: Value) -> Result<&'a mut IoData> {
-    let d = open_io(vm, v)?;
-    if !d.writable {
-        return io_err(vm, "IOError", "not opened for writing");
-    }
-    Ok(vm.heap.external_mut::<IoData>(v).unwrap())
-}
-
-/// Writes `bytes` to the IO `o`: `STDOUT` through `Vm::out`, `STDERR` after it, the others to their fd.
-pub(crate) fn write_to(vm: &mut Vm, o: Value, bytes: &[u8]) -> Result<()> {
-    let d = writer(vm, o)?;
-    match d.std {
-        1 => {
-            vm.out.write_all(bytes).ok();
-            Ok(())
+impl Vm<'_> {
+    pub(crate) fn at(&self, s: At) -> Value {
+        match s {
+            At::Reg(i) => self.ec.regs[i],
+            At::Root(i) => self.ec.roots[i],
         }
-        2 => {
-            vm.flush_out();
-            std::io::stderr().write_all(bytes).ok();
-            Ok(())
+    }
+
+    fn io(&mut self, s: At, need: u32) -> Result<&mut IoData> {
+        let v = self.at(s);
+        open_io(self, v, need)
+    }
+
+    /// The handlers of a signal that came during a read or a write; the IO may be closed after them.
+    fn io_ints(&mut self, s: At, top: usize) -> Result<()> {
+        self.check_ints_at(top)?;
+        if self.heap.external::<IoData>(self.at(s)).is_some_and(|d| d.is(CLOSED)) {
+            return io_error(self, "stream closed in another thread");
         }
-        _ => match d.write_fd(bytes) {
-            Ok(()) => Ok(()),
-            Err(e) => os_err(vm, &e, None, None),
-        },
+        Ok(())
+    }
+
+    fn io_timed_out<T>(&mut self, top: usize) -> Result<T> {
+        crate::stdio::load_io(self, top)?;
+        let io = class_named(self, "IO");
+        let c = crate::builtins::const_class(self, io, "TimeoutError").unwrap_or(ClassId::STANDARD_ERROR);
+        err(c, "Blocking operation timed out!")
+    }
+
+    /// One read of at most `n` bytes after the unread ones: how many came; 0: the end.
+    fn io_fill(&mut self, s: At, n: usize, func: &str, top: usize) -> Result<usize> {
+        // (the other side may wait for what is not written yet)
+        if !self.io(s, READABLE)?.wbuf.is_empty() {
+            self.io_flush(s, top)?;
+        }
+        loop {
+            let d = self.io(s, READABLE)?;
+            if d.rpos > d.unread() {
+                d.rbuf.drain(..d.rpos);
+                d.rpos = 0;
+            }
+            let (fd, ask, deadline) = (d.fd, d.is(ASK), d.timeout.map(|t| Instant::now() + t));
+            let mut buf = std::mem::take(&mut d.rbuf);
+            let at = buf.len();
+            buf.resize(at + n, 0);
+            let (op, r) = self.blop_wait(Op::Read { fd, buf, at, ask }, deadline, top)?;
+            let Op::Read { mut buf, .. } = op else { unreachable!("the operation given") };
+            buf.truncate(at + r.unwrap_or(0));
+            let io = self.at(s);
+            let d = self.heap.external_mut::<IoData>(io).expect("an IO");
+            d.rbuf = buf;
+            match r {
+                Ok(k) if d.is(UNIVERSAL) => {
+                    let held = d.is(HELD_CR);
+                    if k == 0 && !held {
+                        return Ok(0);
+                    }
+                    d.newlines(at, k == 0);
+                    if d.rbuf.len() > at {
+                        return Ok(d.rbuf.len() - at);
+                    }
+                }
+                Ok(k) => return Ok(k),
+                Err(sys::EINTR) => self.io_ints(s, top)?,
+                Err(ETIMEDOUT) => return self.io_timed_out(top),
+                Err(e) if func == "io_fillbuf" => {
+                    let detail = [format!("fd:{fd} ").as_bytes(), d.path.as_deref().unwrap_or(b"")].concat();
+                    return errno_error(self, e as i64, Some(func), Some(&detail));
+                }
+                Err(e) => return call_error(self, s, e, func),
+            }
+        }
+    }
+
+    /// Writes the buffer out.  What an error or a handler's exception leaves unwritten stays in it.
+    pub(crate) fn io_flush(&mut self, s: At, top: usize) -> Result<()> { self.io_flush_as(s, "rb_sys_fail_on_write", top) }
+
+    fn io_flush_as(&mut self, s: At, func: &str, top: usize) -> Result<()> {
+        loop {
+            let v = self.at(s);
+            let d = self.heap.external_mut::<IoData>(v).expect("an IO");
+            if d.wbuf.is_empty() {
+                return Ok(());
+            }
+            let buf = std::mem::take(&mut d.wbuf);
+            let op = Op::Write { fd: d.wfd(), buf, at: 0, ask: d.is(ASK) };
+            let deadline = d.timeout.map(|t| Instant::now() + t);
+            let (op, r) = self.blop_wait(op, deadline, top)?;
+            let Op::Write { mut buf, .. } = op else { unreachable!("the operation given") };
+            buf.drain(..r.unwrap_or(0));
+            let v = self.at(s);
+            self.heap.external_mut::<IoData>(v).expect("an IO").wbuf = buf;
+            match r {
+                Ok(_) => {}
+                Err(sys::EINTR) => self.io_ints(s, top)?,
+                Err(ETIMEDOUT) => return self.io_timed_out(top),
+                Err(e) => return call_error(self, s, e, func),
+            }
+        }
+    }
+
+    /// Writes `buf` without the IO's buffer (which is empty): all of it.
+    fn io_write_through(&mut self, s: At, mut buf: Vec<u8>, func: &str, top: usize) -> Result<()> {
+        let mut at = 0;
+        while at < buf.len() {
+            let d = self.io(s, WRITABLE)?;
+            let op = Op::Write { fd: d.wfd(), buf, at, ask: d.is(ASK) };
+            let deadline = d.timeout.map(|t| Instant::now() + t);
+            let (op, r) = self.blop_wait(op, deadline, top)?;
+            let Op::Write { buf: b, .. } = op else { unreachable!("the operation given") };
+            buf = b;
+            match r {
+                Ok(n) => at += n,
+                Err(sys::EINTR) => self.io_ints(s, top)?,
+                Err(ETIMEDOUT) => return self.io_timed_out(top),
+                Err(e) => return call_error(self, s, e, func),
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes `bytes`, as CRuby's io_binwrite: into the buffer, if they fit.
+    pub(crate) fn io_write(&mut self, s: At, bytes: &[u8], top: usize) -> Result<()> {
+        let d = self.io(s, WRITABLE)?;
+        if d.unread() > 0 && d.wfd < 0 {
+            d.give_back();
+        }
+        let crlf: Vec<u8>;
+        let bytes = if d.is(CRLF) && bytes.contains(&b'\n') {
+            crlf = bytes.split_inclusive(|&c| c == b'\n').flat_map(|l| l.strip_suffix(b"\n").map_or([l, b""], |l| [l, b"\r\n"])).flatten().copied().collect();
+            &crlf[..]
+        } else {
+            bytes
+        };
+        if !d.is(SYNC | TTY) {
+            if d.wbuf.len() + bytes.len() < BUF {
+                d.wbuf.extend_from_slice(bytes);
+                return Ok(());
+            }
+            d.wbuf.extend_from_slice(bytes);
+            return self.io_flush(s, top);
+        }
+        // (on the stack until here; the operation owns what it writes)
+        let bytes = bytes.to_vec();
+        self.io_flush(s, top)?;
+        self.io_write_through(s, bytes, "rb_sys_fail_on_write", top)
+    }
+
+    /// Writes `v.to_s`, in the IO's external encoding: the bytes written.
+    pub(crate) fn io_write_value(&mut self, s: At, v: Value, top: usize) -> Result<usize> {
+        let mut x = crate::builtins::to_s(self, v, top)?;
+        if !self.is_frozen(self.at(s)) && self.io_append(s, x, None) {
+            return Ok(self.string_bytes(x).unwrap_or(&[]).len());
+        }
+        if let Some(e) = self.io(s, WRITABLE)?.ext
+            && let Some(t) = self.str(x)
+            && e != Enc::BINARY
+            && t.enc() != e
+            && !(t.is_ascii() && e.ascii_compat())
+        {
+            let name = self.push_root(x);
+            let to = self.new_ascii(e.name());
+            x = self.root(name);
+            self.pop_root();
+            x = self.send(x, intern("encode"), &[to], top)?;
+        }
+        let b = self.string_bytes(x).unwrap_or(&[]).to_vec();
+        self.io_write(s, &b, top)?;
+        let more = if self.io(s, 0)?.is(CRLF) { b.iter().filter(|&&c| c == b'\n').count() } else { 0 };
+        Ok(b.len() + more)
+    }
+
+    /// The usual write: the buffer takes the String `x` as it is, and (`line`: `io_write_line`) a newline.  False: it does not.
+    #[inline]
+    fn io_append(&mut self, s: At, x: Value, line: Option<bool>) -> bool {
+        let v = self.at(s);
+        let Some(d) = self.heap.external_mut::<IoData>(v) else { return false };
+        if d.mode & (INITED | WRITABLE | CLOSED | SYNC | TTY | CRLF) != INITED | WRITABLE || d.ext.is_some() || !d.rbuf.is_empty() {
+            return false;
+        }
+        let mut w = std::mem::take(&mut d.wbuf);
+        let b = self.string_bytes(x).unwrap_or(&[]);
+        let fits = w.len() + b.len() + 1 < BUF;
+        if fits {
+            w.extend_from_slice(b);
+            if line.is_some_and(|always| always || !b.ends_with(b"\n")) {
+                w.push(b'\n');
+            }
+        }
+        self.heap.external_mut::<IoData>(v).expect("an IO").wbuf = w;
+        fits
+    }
+
+    /// The String `x` and a newline, unless it ends with one (`always`: no matter); in one write, if the IO has no buffer.
+    pub(crate) fn io_write_line(&mut self, s: At, x: Value, always: bool, top: usize) -> Result<()> {
+        if !self.is_frozen(self.at(s)) && self.io_append(s, x, Some(always)) {
+            return Ok(());
+        }
+        let b = self.string_bytes(x).unwrap_or(&[]);
+        if always || !b.ends_with(b"\n") {
+            let t = self.str(x).expect("a String");
+            let e = t.enc();
+            if e.ascii_compat() {
+                let line = [t.b, b"\n"].concat();
+                let l = self.new_str(line, e);
+                return self.io_write_value(s, l, top).map(|_| ());
+            }
+            self.io_write_value(s, x, top)?;
+            return self.io_write(s, b"\n", top);
+        }
+        self.io_write_value(s, x, top).map(|_| ())
+    }
+
+    /// The end of the program: what the IOs have not written yet, STDOUT last.
+    pub(crate) fn flush_all(&mut self) {
+        for std in [0, STD] {
+            self.heap.each_external::<IoData>(&mut |d| if d.mode & STD == std { d.flush_now() });
+        }
+    }
+
+    /// `f`, and once more after a collection if there was no descriptor left: IOs that nothing refers to have some.
+    pub(crate) fn with_fds<T>(&mut self, mut f: impl FnMut(&mut Self) -> Result<std::io::Result<T>>) -> Result<std::io::Result<T>> {
+        match f(self)? {
+            Err(e) if matches!(e.raw_os_error(), Some(23 | 24)) => {
+                self.collect(ClassId::OBJECT, &mut ());
+                f(self)
+            }
+            r => Ok(r),
+        }
+    }
+
+    /// The encoding of what is read.
+    fn io_enc(&mut self, s: At) -> Enc {
+        let v = self.at(s);
+        match self.heap.external::<IoData>(v) {
+            Some(IoData { ext: Some(e), .. }) => *e,
+            Some(d) if d.is(BINMODE) => Enc::BINARY,
+            _ => self.default_external(),
+        }
+    }
+
+    /// A String of what was read, converted to the internal encoding.
+    fn io_text(&mut self, s: At, b: Vec<u8>, top: usize) -> Result {
+        let e = self.io_enc(s);
+        let v = self.at(s);
+        let int = self.heap.external::<IoData>(v).and_then(|d| d.int).filter(|&i| i != e && e != Enc::BINARY);
+        let r = self.new_str(b, e);
+        match int {
+            Some(i) if !self.str(r).is_some_and(|t| t.is_ascii() && e.ascii_compat() && i.ascii_compat()) => {
+                self.push_root(r);
+                let to = self.new_ascii(i.name());
+                let r = self.pop_root();
+                self.send(r, intern("encode"), &[to], top)
+            }
+            Some(i) => Ok(self.new_str(self.string_bytes(r).unwrap().to_vec(), i)),
+            None => Ok(r),
+        }
+    }
+
+    /// At most `n` bytes, waiting for all of them (CRuby's io_fread: nothing is read ahead).
+    fn io_read_n(&mut self, s: At, n: usize, top: usize) -> Result<Vec<u8>> {
+        loop {
+            let have = self.io(s, READABLE)?.unread();
+            // (a length far beyond the data takes no memory before it comes)
+            if have >= n || self.io_fill(s, (n - have).min(1 << 20), "io_fread", top)? == 0 {
+                let d = self.io(s, READABLE)?;
+                let k = n.min(d.unread());
+                return Ok(d.take(k));
+            }
+        }
+    }
+
+    fn io_read_all(&mut self, s: At, top: usize) -> Result<Vec<u8>> {
+        // The rest of a file at once, and one byte more to see its end.
+        let d = self.io(s, READABLE)?;
+        let left = sys::stat(d.fd).ok().filter(|m| m.is_file()).and_then(|m| m.len().checked_sub(sys::seek(d.fd, 0, 1).ok()? as u64)).unwrap_or(0) as usize;
+        let mut n = left.clamp(BUF - 1, 1 << 30) + 1;
+        while self.io_fill(s, n, "io_fread", top)? != 0 {
+            n = BUF.max(self.io(s, READABLE)?.unread() / 2);
+        }
+        let d = self.io(s, READABLE)?;
+        let n = d.unread();
+        Ok(d.take(n))
+    }
+
+    /// One line (CRuby's rb_io_getline_0), and whether it counts: one cut by `limit` does not.
+    /// `sep` None: the rest; empty: a paragraph.
+    fn io_gets(&mut self, s: At, sep: Option<&[u8]>, limit: Option<usize>, chomp: bool, top: usize) -> Result<Option<(Vec<u8>, bool)>> {
+        let para = sep.is_some_and(<[u8]>::is_empty);
+        if para {
+            self.io_skip_newlines(s, top)?;
+        }
+        if sep.is_none() && limit.is_none() {
+            let b = self.io_read_all(s, top)?;
+            return Ok((!b.is_empty()).then_some((b, true)));
+        }
+        let enc = self.io_enc(s);
+        let sep: Option<&[u8]> = if para { Some(b"\n\n") } else { sep };
+        let (mut seen, mut limit) = (0, limit);
+        let mut extra = 16;
+        let (n, found) = loop {
+            let d = self.io(s, READABLE)?;
+            let data = d.ahead();
+            let data = &data[..data.len().min(limit.unwrap_or(usize::MAX))];
+            if let Some(p) = sep
+                && let Some(i) = find_sep(data, p, seen, enc)
+            {
+                break (i + p.len(), true);
+            }
+            seen = data.len().saturating_sub(sep.map_or(0, |p| p.len() - 1));
+            match limit {
+                Some(l) if data.len() >= l => {
+                    // Not in the middle of a character: a byte more until it is whole.
+                    let h = enc.head(data, l - 1);
+                    if extra > 0 && enc.precise_len(&data[h..]).is_none() && enc.bad_len(&data[h..]).1 {
+                        extra -= 1;
+                        limit = Some(l + 1);
+                        if d.unread() > l {
+                            continue;
+                        }
+                    } else {
+                        break (l, false);
+                    }
+                }
+                _ => {}
+            }
+            if self.io_fill(s, BUF, "io_fillbuf", top)? == 0 {
+                let n = self.io(s, READABLE)?.unread();
+                break (n.min(limit.unwrap_or(n)), true);
+            }
+        };
+        if n == 0 {
+            return Ok(None);
+        }
+        let mut line = self.io(s, READABLE)?.take(n);
+        if para {
+            self.io_skip_newlines(s, top)?;
+        }
+        if chomp && let Some(p) = sep && line.ends_with(p) {
+            line.truncate(line.len() - p.len());
+            if p == b"\n" && line.ends_with(b"\r") {
+                line.pop();
+            }
+        }
+        Ok(Some((line, found)))
+    }
+
+    fn io_skip_newlines(&mut self, s: At, top: usize) -> Result<()> {
+        loop {
+            let d = self.io(s, READABLE)?;
+            let n = d.ahead().iter().take_while(|&&c| c == b'\n').count();
+            let more = n == d.unread();
+            d.take(n);
+            if !more || self.io_fill(s, BUF, "io_fillbuf", top)? == 0 {
+                return Ok(());
+            }
+        }
+    }
+
+    /// One character's bytes.
+    fn io_getc(&mut self, s: At, top: usize) -> Result<Option<Vec<u8>>> {
+        let enc = self.io_enc(s);
+        loop {
+            let d = self.io(s, READABLE)?;
+            let b = d.ahead();
+            if !b.is_empty() {
+                if let Some(n) = enc.precise_len(&b[..b.len().min(16)]) {
+                    return Ok(Some(d.take(n)));
+                }
+                let (n, more) = enc.bad_len(&b[..b.len().min(16)]);
+                if !more || b.len() >= 16 {
+                    return Ok(Some(d.take(n.max(1))));
+                }
+            }
+            if self.io_fill(s, BUF, "io_fillbuf", top)? == 0 {
+                let d = self.io(s, READABLE)?;
+                let n = d.unread();
+                return Ok((n > 0).then(|| d.take(n)));
+            }
+        }
+    }
+
+    pub(crate) fn io_give_back(&mut self, s: At) {
+        let v = self.at(s);
+        if let Some(d) = self.heap.external_mut::<IoData>(v)
+            && !d.is(CLOSED)
+        {
+            d.give_back();
+            if !d.is(NO_SEEK) {
+                d.drop_ahead();
+            }
+        }
+    }
+
+    /// Before the descriptor's position is used or moved.
+    fn io_settle(&mut self, s: At, top: usize) -> Result<&mut IoData> {
+        self.io(s, 0)?;
+        self.io_flush(s, top)?;
+        let d = self.io(s, 0)?;
+        d.give_back();
+        Ok(d)
+    }
+
+    /// Closes it: the first error, and the child's end.
+    pub(crate) fn io_close(&mut self, s: At, top: usize) -> Result<Option<(i32, i32)>> {
+        let v = self.at(s);
+        match self.heap.external::<IoData>(v) {
+            Some(d) if !d.is(INITED) => return io_error(self, "uninitialized stream"),
+            Some(d) if !d.is(CLOSED) => {}
+            _ => return Ok(None),
+        }
+        let flushed = self.io_flush_as(s, "fptr_finalize_flush", top);
+        let v = self.at(s);
+        let d = self.heap.external_mut::<IoData>(v).expect("an IO");
+        if d.is(CLOSED) {
+            return flushed.map(|()| None);
+        }
+        d.wbuf = Vec::new();
+        d.rbuf = Vec::new();
+        d.rpos = 0;
+        d.set(CLOSED, true);
+        let closed = d.close_fds();
+        let pid = std::mem::take(&mut d.pid);
+        let end = if pid != 0 { self.wait_child(pid, top).inspect_err(|_| orphan(pid))? } else { None };
+        flushed?;
+        if let Err(e) = closed {
+            return errno_error(self, crate::blop::errno_of(e) as i64, None, None);
+        }
+        Ok(end)
+    }
+
+    /// Waits for the end of the child `pid`: its status; None: there is no such child (any more).
+    pub(crate) fn wait_child(&mut self, pid: i32, top: usize) -> Result<Option<(i32, i32)>> {
+        let ask = |pid: i32| match sys::wait_child(pid, WNOHANG) {
+            Ok((0, _)) => None,
+            Ok(r) => Some(Some(r)),
+            Err(_) => Some(None),
+        };
+        if let Some(r) = ask(pid) {
+            return Ok(r);
+        }
+        if pid > 0
+            && let Ok(fd) = sys::pid_fd(pid)
+        {
+            let r = self.blop_wait(Op::poll1(fd, crate::signal_os::POLLIN), None, top);
+            let _ = sys::close_fd(fd);
+            let _ = r?;
+            if let Some(r) = ask(pid) {
+                return Ok(r);
+            }
+        }
+        self.blop_retry(top, |_| Ok(ask(pid)))
     }
 }
 
-/// The three standard streams, as roots `base`, `base + 1`, `base + 2` (STDIN, STDOUT, STDERR); the caller pops them.
-/// `STDIN` is a dup of fd 0 (closing it does not close fd 0).
-pub(crate) fn std_streams(vm: &mut Vm, io: ClassId) -> usize {
-    use std::os::fd::AsFd;
-    let base = vm.ec.roots.len();
-    for (std, name) in [(3u8, "<STDIN>"), (1, "<STDOUT>"), (2, "<STDERR>")] {
-        let file = if std == 3 { std::io::stdin().as_fd().try_clone_to_owned().ok().map(File::from) } else { None };
-        let d = iodata! { file: file, std: std, inited: true, readable: std == 3, writable: std != 3, autoclose: true, sync: std == 2, path: Some(name.as_bytes().to_vec()) };
+impl IoData {
+    /// "\r\n" and "\r" in what was read from `at` on become "\n".
+    fn newlines(&mut self, at: usize, end: bool) {
+        let mut out = Vec::with_capacity(self.rbuf.len() - at + 1);
+        let mut held = self.is(HELD_CR);
+        for &c in &self.rbuf[at..] {
+            if held {
+                out.push(b'\n');
+                held = false;
+                if c == b'\n' {
+                    continue;
+                }
+            }
+            if c == b'\r' { held = true } else { out.push(c) }
+        }
+        if held && end {
+            out.push(b'\n');
+            held = false;
+        }
+        self.set(HELD_CR, held);
+        self.rbuf.truncate(at);
+        self.rbuf.extend_from_slice(&out);
+    }
+}
+
+/// The first `sep` in `b` from `from` on, where a character starts.
+fn find_sep(b: &[u8], sep: &[u8], from: usize, enc: Enc) -> Option<usize> {
+    let mut from = from;
+    loop {
+        let i = from + if sep.len() == 1 { b[from.min(b.len())..].iter().position(|&c| c == sep[0])? } else { b[from.min(b.len())..].windows(sep.len()).position(|w| w == sep)? };
+        // (UTF-8's characters have no other's first byte in them)
+        if enc == Enc::UTF8 && !matches!(sep[0], 0x80..=0xBF) || enc.single() || enc.head(b, i) == i {
+            return Some(i);
+        }
+        from = i + 1;
+    }
+}
+
+/// The three standard streams, STDIN, STDOUT, STDERR (`Vm::std_streams`: roots).
+pub(crate) fn make_std_streams(vm: &mut Vm, io: ClassId) {
+    for (fd, name, mode) in [(0, "<STDIN>", READABLE), (1, "<STDOUT>", WRITABLE), (2, "<STDERR>", WRITABLE | SYNC)] {
+        let d = IoData::on(fd, mode | AUTOCLOSE | STD, Some(name.as_bytes().to_vec()));
         let v = vm.new_external(io, d);
-        vm.push_root(v);
+        vm.std_streams[fd as usize] = v;
     }
-    base
 }
 
 // ---- the primitives of io.rb -------------------------------------------------------------
@@ -437,590 +764,745 @@ fn fix(n: i64) -> Value { Value::fixnum(n).unwrap() }
 
 fn int(vm: &Vm, a: &Args, i: usize) -> Result<i64> {
     let v = vm.arg(a, i);
-    if v.is_fixnum() { Ok(v.as_fixnum()) } else { err(ClassId::TYPE_ERROR, "no implicit conversion into Integer") }
+    if v.is_fixnum() { Ok(v.as_fixnum()) } else { err(ClassId::RANGE_ERROR, "bignum too big to convert into 'long'") }
 }
 
-/// Leaves the heap's borrow before the result is allocated: the bytes are Rust values by then.
-fn str_or_nil(vm: &mut Vm, b: Option<Vec<u8>>) -> Value { b.map_or(Value::NIL, |b| vm.new_string(b)) }
+fn str_or_nil(vm: &mut Vm, b: Option<Vec<u8>>) -> Value { b.map_or(Value::NIL, |b| vm.new_external_string(b)) }
 
-/// Runs the reading `$body` on the IO that is argument 0, again after the handlers of a signal that came while it waited
-/// (`IoData::fill` gives back Interrupted; docs/interrupts.md "waiting builtins").  The IO is read again: a handler allocates.
-macro_rules! intr {
-    ($vm:ident, $a:ident, |$d:ident| $body:expr) => {
-        loop {
-            let $d = reader($vm, $vm.arg(&$a, 0))?;
-            match $body {
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => $vm.check_ints_at($a.top())?,
-                r => break r,
+fn enc_arg(v: Value) -> Option<Enc> { if v.is_fixnum() { Enc::at(v.as_fixnum() as usize) } else { None } }
+
+/// The bytes of a path: a NUL is an ArgumentError.
+pub(crate) fn path_arg(vm: &Vm, a: &Args, i: usize) -> Result<std::ffi::CString> { c_string(vm.bytes_arg(a, i)?) }
+
+pub(crate) fn c_string(b: Vec<u8>) -> Result<std::ffi::CString> {
+    std::ffi::CString::new(b).or_else(|_| err(ClassId::ARGUMENT_ERROR, "path name contains null byte"))
+}
+
+fn put(vm: &mut Vm, io: Value, d: IoData) -> Result<()> {
+    match vm.heap.external_mut::<IoData>(io) {
+        Some(slot) => *slot = d,
+        None => return err(ClassId::TYPE_ERROR, "wrong argument type (expected IO)"),
+    }
+    Ok(())
+}
+
+/// The mode of `open(2)`'s flags.
+fn mode_of(flags: i32) -> u32 { [READABLE, WRITABLE, READABLE | WRITABLE, 0][(flags & 3) as usize] | if flags & sys::O_APPEND != 0 { APPEND } else { 0 } }
+
+/// Opens `path`: the descriptor.  Only a FIFO can wait.
+pub(crate) fn open_path(vm: &mut Vm, path: &std::ffi::CStr, flags: i32, perm: u32, top: usize) -> Result<std::io::Result<i32>> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::FileTypeExt;
+    let fifo = flags & sys::O_NONBLOCK == 0 && std::fs::metadata(std::ffi::OsStr::from_bytes(path.to_bytes())).is_ok_and(|m| m.file_type().is_fifo());
+    vm.with_fds(|vm| {
+        if !fifo || flags & 3 == 2 {
+            loop {
+                match sys::open_path(path, flags, perm) {
+                    Err(e) if e.raw_os_error() == Some(sys::EINTR) => vm.check_ints_at(top)?,
+                    r => return Ok(r),
+                }
             }
         }
-    };
+        let p = path.to_owned();
+        let w = match crate::blop::Worker::new(move || sys::open_path(&p, flags, perm).map(|fd| fd as usize)) {
+            Ok(w) => w,
+            Err(e) => return Ok(Err(e)),
+        };
+        Ok(vm.blop_wait(Op::Cfunc(w), None, top)?.1.map(|fd| fd as i32).map_err(std::io::Error::from_raw_os_error))
+    })
 }
+
+fn open_error<T>(vm: &mut Vm, e: std::io::Error, path: &[u8]) -> Result<T> { errno_error(vm, crate::blop::errno_of(e) as i64, Some("rb_sysopen"), Some(path)) }
 
 pub fn define_helpers(vm: &mut Vm) {
-    use std::os::unix::ffi::OsStrExt;
     let k = ClassId::KERNEL;
-    // __io_open(io, path, flags, perm): the file `path` opened as `open(2)` flags say.
+    // __io_open(io, path, flags, perm): the file `path`, opened as open(2) does with the flags.
     vm.def_private(k, "__io_open", 4, |vm, a| {
-        use std::os::unix::fs::OpenOptionsExt;
-        let (io, path) = (vm.arg(&a, 0), vm.bytes_arg(&a, 1)?);
-        let (flags, perm) = (int(vm, &a, 2)?, int(vm, &a, 3)?);
-        let acc = flags & 3;
-        let mut o = std::fs::OpenOptions::new();
-        o.read(acc == 0 || acc == 2).write(acc == 1 || acc == 2 && flags & 1024 == 0);
-        if flags & 1024 != 0 {
-            o.append(true);
-        }
-        if flags & 64 != 0 {
-            if flags & 128 != 0 { o.create_new(true) } else { o.create(true) };
-        }
-        if flags & 512 != 0 {
-            o.truncate(true);
-        }
-        o.custom_flags((flags & !(3 | 64 | 128 | 512 | 1024)) as i32).mode(perm as u32);
-        match o.open(std::ffi::OsStr::from_bytes(&path)) {
-            Ok(f) => {
-                let Some(d) = vm.heap.external_mut::<IoData>(io) else { return err(ClassId::TYPE_ERROR, "wrong argument type (expected IO)") };
-                *d = iodata! { file: Some(f), inited: true, readable: acc != 1, writable: acc != 0, append: flags & 1024 != 0, autoclose: true, path: Some(path) };
-                Ok(Value::NIL)
+        let path = path_arg(vm, &a, 1)?;
+        let (flags, perm) = (int(vm, &a, 2)? as i32, int(vm, &a, 3)? as u32);
+        match open_path(vm, &path, flags, perm, a.top())? {
+            Ok(fd) => {
+                let d = IoData::on(fd, mode_of(flags) | AUTOCLOSE, Some(path.into_bytes()));
+                put(vm, vm.arg(&a, 0), d).map(|()| Value::NIL)
             }
-            Err(e) => os_err(vm, &e, Some("rb_sysopen"), Some(&path)),
+            Err(e) => open_error(vm, e, path.to_bytes()),
         }
     });
-    // __io_fdopen(io, fd, flags, autoclose, path): an IO on an fd the program has.
+    // __fd_open(path, flags, perm): a number (IO.sysopen, redirections).
+    vm.def_private(k, "__fd_open", 3, |vm, a| {
+        let path = path_arg(vm, &a, 0)?;
+        let (flags, perm) = (int(vm, &a, 1)? as i32, int(vm, &a, 2)? as u32);
+        match open_path(vm, &path, flags, perm, a.top())? {
+            Ok(fd) => Ok(fix(fd as i64)),
+            Err(e) => open_error(vm, e, path.to_bytes()),
+        }
+    });
+    vm.def_private(k, "__fd_close", 1, |vm, a| {
+        let _ = sys::close_fd(int(vm, &a, 0)? as i32);
+        Ok(Value::NIL)
+    });
+    // __fd_pipe: [read end, write end], which block.
+    vm.def_private(k, "__fd_pipe", 0, |vm, _| match vm.with_fds(|_| Ok(sys::pipe()))? {
+        Ok((r, w)) => Ok(vm.new_array(vec![fix(r as i64), fix(w as i64)])),
+        Err(e) => errno_error(vm, crate::blop::errno_of(e) as i64, None, None),
+    });
+    // __io_fdopen(io, fd, flags or nil, autoclose, path): an IO on a descriptor the program has.
     vm.def_private(k, "__io_fdopen", 5, |vm, a| {
-        let io = vm.arg(&a, 0);
-        let (fd, flags) = (int(vm, &a, 1)?, int(vm, &a, 2)?);
-        let autoclose = vm.arg(&a, 3).truthy();
-        let path = vm.string_bytes(vm.arg(&a, 4)).map(<[u8]>::to_vec);
-        let acc = flags & 3;
-        let mut d = iodata! { inited: true, readable: acc != 1, writable: acc != 0, append: flags & 1024 != 0, autoclose: autoclose, path: path };
-        match fd {
-            1 | 2 => d.std = fd as u8,
-            _ => match crate::io_fd::file_from_fd(fd) {
-                Some(f) => d.file = Some(f),
-                None => return errno_error(vm, 9, None, None),
-            },
-        }
-        let Some(slot) = vm.heap.external_mut::<IoData>(io) else { return err(ClassId::TYPE_ERROR, "wrong argument type (expected IO)") };
-        *slot = d;
-        Ok(Value::NIL)
-    });
-    // __io_dupfd(io): a new fd (dup(2)) of the IO's file, for IO#dup.
-    vm.def_private(k, "__io_dupfd", 1, |vm, a| {
-        use std::os::fd::{AsFd, IntoRawFd};
-        let d = open_io(vm, vm.arg(&a, 0))?;
-        let r = match d.std {
-            1 => std::io::stdout().as_fd().try_clone_to_owned(),
-            2 => std::io::stderr().as_fd().try_clone_to_owned(),
-            3 => std::io::stdin().as_fd().try_clone_to_owned(),
-            _ => match d.file.as_ref().or(d.wfile.as_ref()) {
-                Some(f) => f.as_fd().try_clone_to_owned(),
-                None => return errno_error(vm, 9, None, None),
-            },
+        let fd = i32::try_from(int(vm, &a, 1)?).unwrap_or(-1);
+        let is = match sys::status_flags(fd) {
+            Ok(f) => f,
+            Err(e) => return errno_error(vm, crate::blop::errno_of(e) as i64, None, None),
         };
-        match r {
-            Ok(fd) => Ok(fix(fd.into_raw_fd() as i64)),
-            Err(e) => errno_error(vm, e.raw_os_error().unwrap_or(5) as i64, None, None),
+        let flags = if vm.arg(&a, 2) == Value::NIL { is } else { int(vm, &a, 2)? as i32 };
+        // (CRuby's rb_io_oflags: the descriptor can do what is asked)
+        if is & 3 != 2 && is & 3 != flags & 3 {
+            return errno_error(vm, sys::EINVAL as i64, None, None);
         }
+        let path = vm.string_bytes(vm.arg(&a, 4)).map(<[u8]>::to_vec);
+        let auto = if vm.arg(&a, 3).truthy() { AUTOCLOSE } else { 0 };
+        let d = IoData::on(fd, mode_of(flags) | auto, path);
+        put(vm, vm.arg(&a, 0), d).map(|()| Value::NIL)
     });
-    vm.def_private(k, "__io_flags", 1, |vm, a| {
-        let d = vm.heap.external::<IoData>(vm.arg(&a, 0));
-        Ok(fix(d.map_or(0, IoData::flags)))
+    // __io_pipe_end(io, fd, write): one end of a pipe or of a popen, not blocking.
+    vm.def_private(k, "__io_pipe_end", 3, |vm, a| {
+        let (fd, w) = (int(vm, &a, 1)? as i32, vm.arg(&a, 2).truthy());
+        let _ = sys::set_nonblock(fd, true);
+        put(vm, vm.arg(&a, 0), IoData::on(fd, AUTOCLOSE | if w { WRITABLE | SYNC } else { READABLE }, None)).map(|()| Value::NIL)
     });
-    vm.def_private(k, "__io_setflag", 3, |vm, a| {
-        let bit = int(vm, &a, 1)?;
-        let on = vm.arg(&a, 2).truthy();
-        if let Some(d) = vm.heap.external_mut::<IoData>(vm.arg(&a, 0)) {
-            match bit {
-                SYNC => d.sync = on,
-                BINMODE => d.binmode = on,
-                AUTOCLOSE => d.autoclose = on,
-                _ => {}
-            }
+    // __io_child(io, write end or nil, pid): what a popen adds.
+    vm.def_private(k, "__io_child", 3, |vm, a| {
+        let pid = int(vm, &a, 2)? as i32;
+        let wfd = if vm.arg(&a, 1) == Value::NIL { None } else { Some(int(vm, &a, 1)? as i32) };
+        let d = open_io(vm, vm.arg(&a, 0), 0)?;
+        d.pid = pid;
+        d.set(SYNC, true);
+        if let Some(w) = wfd {
+            let _ = sys::set_nonblock(w, true);
+            d.wfd = w;
+            d.set(WRITABLE, true);
         }
         Ok(Value::NIL)
     });
-    vm.def_private(k, "__io_fd", 1, |vm, a| {
-        let d = open_io(vm, vm.arg(&a, 0))?;
-        Ok(fix(d.fd()))
-    });
-    // __io_ready(io, events, ms): true if readable (1) / writable (4) within ms (-1: wait); buffered input counts.
-    // A signal that comes while it waits is served here (docs/interrupts.md).
-    vm.def_private(k, "__io_ready", 3, |vm, a| {
-        let events = int(vm, &a, 1)? as i16;
-        let ms = int(vm, &a, 2)?;
-        let deadline = (ms >= 0).then(|| std::time::Instant::now() + std::time::Duration::from_millis(ms as u64));
-        loop {
-            let d = open_io(vm, vm.arg(&a, 0))?;
-            if events == 1 && d.unread() > 0 {
-                return Ok(Value::TRUE);
-            }
-            if ms == 0 {
-                return Ok(Value::bool(d.with_fd(|fd| crate::signal_os::ready_now(fd, events)).unwrap_or(false)));
-            }
-            let left = deadline.map(|t| t.saturating_duration_since(std::time::Instant::now()));
-            if d.with_fd(|fd| crate::signal_os::wait_fd(fd, events, left)).unwrap_or(false) {
-                return Ok(Value::TRUE);
-            }
-            if crate::interrupt::came() {
-                vm.check_ints_at(a.top())?;
-            }
-            if deadline.is_some_and(|t| std::time::Instant::now() >= t) {
-                return Ok(Value::FALSE);
+    // __io_blocking(io): for a child that gets the descriptor (O_NONBLOCK is of the open file, which both have).
+    vm.def_private(k, "__io_blocking", 1, |vm, a| {
+        vm.io_flush(a.at(0), a.top())?;
+        let d = open_io(vm, vm.arg(&a, 0), 0)?;
+        for fd in [d.fd, d.wfd] {
+            if fd >= 0 {
+                let _ = sys::set_nonblock(fd, false);
             }
         }
+        d.look();
+        Ok(Value::NIL)
+    });
+    vm.def_private(k, "__io_flags", 1, |vm, a| Ok(fix(vm.heap.external::<IoData>(vm.arg(&a, 0)).map_or(0, |d| d.mode as i64))));
+    vm.def_private(k, "__io_setflag", 3, |vm, a| {
+        let bit = int(vm, &a, 1)? as u32;
+        let on = vm.arg(&a, 2).truthy();
+        open_io(vm, vm.arg(&a, 0), 0)?.set(bit & (SYNC | BINMODE | AUTOCLOSE | UNIVERSAL | CRLF), on);
+        Ok(Value::NIL)
+    });
+    vm.def_private(k, "__io_fd", 1, |vm, a| Ok(fix(open_io(vm, vm.arg(&a, 0), 0)?.fd as i64)));
+    vm.def_private(k, "__io_cloexec", 2, |vm, a| {
+        let to = vm.arg(&a, 1);
+        let d = open_io(vm, vm.arg(&a, 0), 0)?;
+        let (fd, wfd) = (d.fd, d.wfd);
+        let r = if to == Value::NIL { sys::cloexec(fd) } else { sys::set_cloexec(fd, to.truthy()).and_then(|()| if wfd >= 0 { sys::set_cloexec(wfd, to.truthy()) } else { Ok(()) }).map(|()| to.truthy()) };
+        match r {
+            Ok(b) => Ok(Value::bool(b)),
+            Err(e) => errno_error(vm, crate::blop::errno_of(e) as i64, None, None),
+        }
+    });
+    // __io_wait(io, events, seconds or nil): the events that are there, or nil when the time is over.
+    vm.def_private(k, "__io_wait", 3, |vm, a| {
+        let events = int(vm, &a, 1)? as i16;
+        let time = seconds(vm, vm.arg(&a, 2))?;
+        let d = open_io(vm, vm.arg(&a, 0), 0)?;
+        if events & 1 != 0 && d.unread() > 0 {
+            return Ok(fix(1));
+        }
+        let fd = if events == 4 { d.wfd() } else { d.fd };
+        let (op, r) = vm.blop_wait(Op::poll1(fd, events), time.map(|t| Instant::now() + t), a.top())?;
+        let Op::Poll(f) = op else { unreachable!("the operation given") };
+        match r {
+            Ok(0) => Ok(Value::NIL),
+            // (its end and an error are readable and writable)
+            Ok(_) => Ok(fix((if f[0].revents() & !events != 0 { events } else { f[0].revents() & events }) as i64)),
+            Err(e) => errno_error(vm, e as i64, None, None),
+        }
+    });
+    // __io_select([io, events, ..], seconds or nil): the events of each, or nil.  Unread data is readable.
+    vm.def_private(k, "__io_select", 2, |vm, a| {
+        let time = seconds(vm, vm.arg(&a, 1))?;
+        let n = vm.array(vm.arg(&a, 0)).map_or(0, |x| x.len());
+        let (mut fds, mut there) = (Vec::new(), Vec::new());
+        for i in (0..n).step_by(2) {
+            let x = vm.array(vm.arg(&a, 0)).expect("an Array");
+            let (io, ev) = (x[i], x[i + 1].as_fixnum() as i16);
+            let d = open_io(vm, io, 0)?;
+            there.push(if ev == 1 && d.unread() > 0 { 1i64 } else { 0 });
+            fds.push(crate::signal_os::PollFd::new(if ev == 4 { d.wfd() } else { d.fd }, ev));
+        }
+        let now = there.iter().any(|&t| t != 0);
+        let deadline = if now { Some(Instant::now()) } else { time.map(|t| Instant::now() + t) };
+        let (op, r) = vm.blop_wait(Op::Poll(fds), deadline, a.top())?;
+        let Op::Poll(fds) = op else { unreachable!("the operation given") };
+        match r {
+            Ok(0) if !now => return Ok(Value::NIL),
+            Ok(_) => {}
+            Err(e) => return errno_error(vm, e as i64, Some("select(2)"), None),
+        }
+        if fds.iter().any(|f| f.revents() & 32 != 0) {
+            return errno_error(vm, sys::EBADF as i64, None, None);
+        }
+        let r = fds.iter().zip(&there).map(|(f, &t)| fix(t | (f.revents() != 0) as i64)).collect();
+        Ok(vm.new_array(r))
     });
     vm.def_private(k, "__io_path", 1, |vm, a| {
-        let p = vm.heap.external::<IoData>(vm.arg(&a, 0)).and_then(|d| d.path.clone());
+        let Some(d) = vm.heap.external::<IoData>(vm.arg(&a, 0)) else { return Ok(Value::NIL) };
+        let p = d.path.clone();
         Ok(str_or_nil(vm, p))
     });
-    vm.def_private(k, "__io_set_path", 2, |vm, a| {
-        let p = vm.string_bytes(vm.arg(&a, 1)).map(<[u8]>::to_vec);
-        if let Some(d) = vm.heap.external_mut::<IoData>(vm.arg(&a, 0)) {
-            d.path = p;
-        }
+    // The encodings, by their numbers: [external, internal].
+    vm.def_private(k, "__io_encs", 1, |vm, a| {
+        let d = open_io(vm, vm.arg(&a, 0), 0)?;
+        let n = |e: Option<Enc>| e.map_or(Value::NIL, |e| fix(e.index() as i64));
+        let r = vec![n(d.ext), n(d.int)];
+        Ok(vm.new_array(r))
+    });
+    vm.def_private(k, "__io_set_encs", 3, |vm, a| {
+        let (e, i) = (enc_arg(vm.arg(&a, 1)), enc_arg(vm.arg(&a, 2)));
+        let d = open_io(vm, vm.arg(&a, 0), 0)?;
+        (d.ext, d.int) = (e, i.filter(|i| Some(*i) != e));
         Ok(Value::NIL)
     });
-    vm.def_private(k, "__io_enc", 1, |vm, a| {
-        let p = vm.heap.external::<IoData>(vm.arg(&a, 0)).and_then(|d| d.enc.clone());
-        Ok(str_or_nil(vm, p))
+    vm.def_private(k, "__io_timeout", 1, |vm, a| {
+        let t = open_io(vm, vm.arg(&a, 0), 0)?.timeout;
+        Ok(t.map_or(Value::NIL, |t| vm.new_float(t.as_secs_f64())))
     });
-    vm.def_private(k, "__io_set_enc", 2, |vm, a| {
-        let p = vm.string_bytes(vm.arg(&a, 1)).map(<[u8]>::to_vec);
-        if let Some(d) = vm.heap.external_mut::<IoData>(vm.arg(&a, 0)) {
-            d.enc = p;
-        }
+    vm.def_private(k, "__io_set_timeout", 2, |vm, a| {
+        let t = seconds(vm, vm.arg(&a, 1))?;
+        open_io(vm, vm.arg(&a, 0), 0)?.timeout = t;
         Ok(Value::NIL)
     });
-    // __io_lineno(io) / __io_set_lineno(io, n)
-    vm.def_private(k, "__io_lineno", 1, |vm, a| Ok(fix(open_io(vm, vm.arg(&a, 0))?.lineno)));
+    vm.def_private(k, "__io_lineno", 1, |vm, a| Ok(fix(open_io(vm, vm.arg(&a, 0), READABLE)?.lineno)));
     vm.def_private(k, "__io_set_lineno", 2, |vm, a| {
         let n = int(vm, &a, 1)?;
-        open_io(vm, vm.arg(&a, 0))?.lineno = n;
+        open_io(vm, vm.arg(&a, 0), READABLE)?.lineno = n;
         Ok(Value::NIL)
     });
-    // __io_read(io, n): n bytes (nil at the end of the file), or (n nil) the rest.
+    // __io_read(io, n): n bytes (nil at the end), or (n nil) the rest.
     vm.def_private(k, "__io_read", 2, |vm, a| {
-        let n = vm.arg(&a, 1);
-        let r = if n == Value::NIL {
-            intr!(vm, a, |d| d.read_all())
-        } else {
-            let n = int(vm, &a, 1)?;
-            if n < 0 {
-                return err(ClassId::ARGUMENT_ERROR, format!("negative length {n} given"));
+        let s = a.at(0);
+        if vm.arg(&a, 1) == Value::NIL {
+            let b = vm.io_read_all(s, a.top())?;
+            return vm.io_text(s, b, a.top());
+        }
+        let n = int(vm, &a, 1)? as usize;
+        let b = vm.io_read_n(s, n, a.top())?;
+        Ok(if b.is_empty() && n > 0 { Value::NIL } else { vm.new_str(b, Enc::BINARY) })
+    });
+    // __io_read_some(io, n, how): what is there, after a wait for the first byte (0, `readpartial`), without one (1,
+    // `read_nonblock`: false if nothing is there), or not from the buffer (2, `sysread`); nil at the end.
+    vm.def_private(k, "__io_read_some", 3, |vm, a| {
+        let (n, how) = (int(vm, &a, 1)? as usize, int(vm, &a, 2)?);
+        let s = a.at(0);
+        let d = vm.io(s, READABLE)?;
+        if how == 2 && d.unread() > 0 {
+            return io_error(vm, "sysread for buffered IO");
+        }
+        if n > 0 && d.unread() == 0 {
+            if how == 1 {
+                let (fd, ask) = (d.fd, d.is(ASK));
+                let _ = (sys::set_nonblock(fd, true), ask);
+                let d = vm.io(s, READABLE)?;
+                d.look();
+                if crate::signal_os::poll(&mut [crate::signal_os::PollFd::new(fd, 1)], Some(Duration::ZERO), true) == 0 {
+                    return Ok(Value::FALSE);
+                }
             }
-            intr!(vm, a, |d| d.read_n(n as usize))
-        };
-        let io = vm.arg(&a, 0);
-        let n = vm.arg(&a, 1);
-        match r {
-            Ok(b) if b.is_empty() && n != Value::NIL && n.as_fixnum() > 0 => Ok(Value::NIL),
-            Ok(b) => Ok(vm.new_string(b)),
-            Err(e) => read_err(vm, io, &e),
+            if vm.io_fill(s, n, ["io_getpartial", "read_nonblock", "rb_io_sysread"][how as usize], a.top())? == 0 {
+                return Ok(Value::NIL);
+            }
+        }
+        let d = vm.io(s, READABLE)?;
+        let k = n.min(d.unread());
+        let b = d.take(k);
+        Ok(vm.new_str(b, Enc::BINARY))
+    });
+    // __io_write_some(io, string, wait): past the buffer.  All of it (`syswrite`, which does not write out what the buffer
+    // has: `[the bytes, it had something]`), or one write(2) after that: false if it would wait.
+    vm.def_private(k, "__io_write_some", 3, |vm, a| {
+        let s = a.at(0);
+        let b = vm.bytes_arg(&a, 1)?;
+        if vm.arg(&a, 2).truthy() {
+            let n = b.len();
+            vm.io_write_through(s, b, "rb_io_syswrite", a.top())?;
+            return Ok(fix(n as i64));
+        }
+        vm.io_flush(s, a.top())?;
+        let d = vm.io(s, WRITABLE)?;
+        let fd = d.wfd();
+        let _ = sys::set_nonblock(fd, true);
+        d.look();
+        match sys::write(fd, &b).map_err(crate::blop::errno_of) {
+            Ok(n) => Ok(fix(n as i64)),
+            Err(sys::EAGAIN) => Ok(Value::FALSE),
+            Err(e) => call_error(vm, s, e, "write would block"),
         }
     });
-    vm.def_private(k, "__io_readpartial", 2, |vm, a| {
-        let n = int(vm, &a, 1)?;
-        if n < 0 {
-            return err(ClassId::ARGUMENT_ERROR, format!("negative length {n} given"));
-        }
-        let r = intr!(vm, a, |d| d.read_partial(n as usize));
-        match r {
-            Ok(b) if b.is_empty() && n > 0 => Ok(Value::NIL),
-            Ok(b) => Ok(vm.new_string(b)),
-            Err(e) => os_err(vm, &e, None, None),
-        }
-    });
-    // __io_gets(io, sep, limit, chomp): sep is a String or nil (the rest); limit an Integer or nil.
+    // __io_gets(io, sep, limit, chomp): sep is a String or nil (the rest); limit an Integer or nil.  Sets `$.`.
     vm.def_private(k, "__io_gets", 4, |vm, a| {
         let sep = vm.string_bytes(vm.arg(&a, 1)).map(<[u8]>::to_vec);
-        let limit = if vm.arg(&a, 2) == Value::NIL { None } else { Some(int(vm, &a, 2)?.max(0) as usize) };
+        let limit = if vm.arg(&a, 2) == Value::NIL { None } else { Some(int(vm, &a, 2)? as usize) };
         let chomp = vm.arg(&a, 3).truthy();
-        let r = intr!(vm, a, |d| d.gets(sep.as_deref(), limit, chomp));
-        let io = vm.arg(&a, 0);
-        match r {
-            Ok(Some(b)) => {
-                let d = vm.heap.external_mut::<IoData>(io).unwrap();
-                d.lineno += 1;
-                let n = d.lineno;
-                vm.set_global(intern("$."), fix(n));
-                Ok(vm.new_string(b))
+        let s = a.at(0);
+        match vm.io_gets(s, sep.as_deref(), limit, chomp, a.top())? {
+            Some((b, counts)) => {
+                let d = vm.io(s, 0)?;
+                if counts {
+                    d.lineno += 1;
+                    let n = d.lineno;
+                    vm.set_global(intern("$."), fix(n));
+                }
+                vm.io_text(s, b, a.top())
             }
-            Ok(None) => Ok(Value::NIL),
-            Err(e) => os_err(vm, &e, None, None),
+            None => Ok(Value::NIL),
         }
     });
     vm.def_private(k, "__io_getbyte", 1, |vm, a| {
-        match intr!(vm, a, |d| d.read_n(1)) {
-            Ok(b) => Ok(b.first().map_or(Value::NIL, |&c| fix(c as i64))),
-            Err(e) => os_err(vm, &e, None, None),
+        if vm.io(a.at(0), READABLE)?.unread() == 0 && vm.io_fill(a.at(0), BUF, "io_fillbuf", a.top())? == 0 {
+            return Ok(Value::NIL);
         }
+        Ok(fix(vm.io(a.at(0), READABLE)?.take(1)[0] as i64))
     });
-    // One character: a UTF-8 sequence unless binmode.
-    vm.def_private(k, "__io_getc", 1, |vm, a| {
-        let r = intr!(vm, a, |d| (|| {
-            let first = d.read_n(1)?;
-            let Some(&c) = first.first() else { return Ok(None) };
-            let extra = if d.binmode { 0 } else if c >= 0xF0 { 3 } else if c >= 0xE0 { 2 } else if c >= 0xC0 { 1 } else { 0 };
-            let mut s = first;
-            for _ in 0..extra {
-                // Only continuation bytes belong to it.
-                if d.eof()? || d.rbuf[d.rpos] & 0xC0 != 0x80 {
-                    break;
-                }
-                s.extend(d.read_n(1)?);
-            }
-            Ok::<_, std::io::Error>(Some(s))
-        })());
-        match r {
-            Ok(b) => Ok(str_or_nil(vm, b)),
-            Err(e) => os_err(vm, &e, None, None),
-        }
+    vm.def_private(k, "__io_getc", 1, |vm, a| match vm.io_getc(a.at(0), a.top())? {
+        Some(b) => vm.io_text(a.at(0), b, a.top()),
+        None => Ok(Value::NIL),
     });
     vm.def_private(k, "__io_unget", 2, |vm, a| {
         let b = vm.bytes_arg(&a, 1)?;
-        reader(vm, vm.arg(&a, 0))?.unget(&b);
+        open_io(vm, vm.arg(&a, 0), READABLE)?.unget(&b);
         Ok(Value::NIL)
     });
-    vm.def_private(k, "__io_eof", 1, |vm, a| {
-        match intr!(vm, a, |d| d.eof()) {
-            Ok(b) => Ok(Value::bool(b)),
-            Err(e) => os_err(vm, &e, None, None),
-        }
-    });
-    vm.def_private(k, "__io_seek", 3, |vm, a| {
-        let (off, whence) = (int(vm, &a, 1)?, int(vm, &a, 2)?);
-        let to = match whence {
-            0 => SeekFrom::Start(off.max(0) as u64),
-            1 => SeekFrom::Current(off),
-            2 => SeekFrom::End(off),
-            _ => return errno_error(vm, 22, None, None),
+    vm.def_private(k, "__io_eof", 1, |vm, a| Ok(Value::bool(vm.io(a.at(0), READABLE)?.unread() == 0 && vm.io_fill(a.at(0), BUF, "io_fillbuf", a.top())? == 0)));
+    // __io_seek(io, offset, whence, how): 1: `sysseek`, past the buffers; the new position.
+    vm.def_private(k, "__io_seek", 4, |vm, a| {
+        let (off, whence, sys_only) = (int(vm, &a, 1)?, int(vm, &a, 2)? as i32, vm.arg(&a, 3).truthy());
+        let d = open_io(vm, vm.arg(&a, 0), 0)?;
+        let d = if sys_only {
+            if d.unread() > 0 {
+                return io_error(vm, "sysseek for buffered IO");
+            }
+            d
+        } else {
+            vm.io_settle(a.at(0), a.top())?
         };
-        if whence == 0 && off < 0 {
-            return errno_error(vm, 22, None, None);
-        }
-        let d = open_io(vm, vm.arg(&a, 0))?;
-        match d.seek(to) {
-            Ok(p) => Ok(fix(p as i64)),
+        match sys::seek(d.fd, off, whence) {
+            Ok(p) => {
+                d.drop_ahead();
+                Ok(fix(p))
+            }
             Err(e) => {
-                let path = d.path.clone();
-                os_err(vm, &e, None, path.as_deref())
+                let e = crate::blop::errno_of(e);
+                call_error(vm, a.at(0), e, "io_setpos")
             }
         }
     });
     vm.def_private(k, "__io_tell", 1, |vm, a| {
-        let d = open_io(vm, vm.arg(&a, 0))?;
-        match d.tell() {
-            Ok(p) => Ok(fix(p as i64)),
-            Err(e) => os_err(vm, &e, None, None),
-        }
-    });
-    // __io_close(io): nil, or [pid, raw wait status] of a popen child.
-    vm.def_private(k, "__io_close", 1, |vm, a| {
-        let io = vm.arg(&a, 0);
-        let Some(d) = vm.heap.external_mut::<IoData>(io) else { return err(ClassId::TYPE_ERROR, "wrong argument type (expected IO)") };
-        if d.closed || !d.inited {
-            return Ok(Value::NIL);
-        }
-        if d.std == 1 {
-            vm.flush_out();
-        }
-        let d = vm.heap.external_mut::<IoData>(io).unwrap();
-        let Some(mut ch) = d.close_fds() else { return Ok(Value::NIL) };
-        use std::os::unix::process::ExitStatusExt;
-        let pid = ch.id();
-        loop {
-            match ch.try_wait() {
-                Ok(Some(st)) => return Ok(vm.new_array(vec![fix(pid as i64), fix(st.into_raw() as i64)])),
-                Ok(None) => {
-                    if crate::interrupt::came() && let Err(e) = vm.check_ints_at(a.top()) {
-                        vm.children.push(ch);
-                        return Err(e);
-                    }
-                    crate::signal_os::sleep(Some(std::time::Duration::from_millis(1)));
-                }
-                Err(_) => return Ok(Value::NIL),
+        let d = vm.io_settle(a.at(0), a.top())?;
+        match sys::seek(d.fd, 0, 1) {
+            Ok(p) => Ok(fix(p - d.unread() as i64)),
+            Err(e) => {
+                let e = crate::blop::errno_of(e);
+                call_error(vm, a.at(0), e, "rb_io_tell")
             }
         }
     });
-    // __io_close_write(io): the write end of a duplex popen.
-    vm.def_private(k, "__io_close_write", 1, |vm, a| {
-        let d = open_io(vm, vm.arg(&a, 0))?;
-        if d.wfile.take().is_some() {
-            d.writable = false;
+    vm.def_private(k, "__io_pread", 3, |vm, a| {
+        let (n, at) = (int(vm, &a, 1)? as usize, int(vm, &a, 2)?);
+        let d = open_io(vm, vm.arg(&a, 0), READABLE)?;
+        let mut b = vec![0; n];
+        let r = if at < 0 { Err(std::io::Error::from_raw_os_error(sys::EINVAL)) } else { sys::pread(d.fd, &mut b, at as u64) };
+        match r {
+            Ok(0) if n > 0 => Ok(Value::NIL),
+            Ok(k) => {
+                b.truncate(k);
+                Ok(vm.new_str(b, Enc::BINARY))
+            }
+            Err(e) => {
+                let e = crate::blop::errno_of(e);
+                call_error(vm, a.at(0), e, "rb_io_pread")
+            }
         }
-        Ok(Value::NIL)
     });
-    vm.def_private(k, "__io_flush", 1, |vm, a| {
-        let io = vm.arg(&a, 0);
-        let d = open_io(vm, io)?;
-        if d.std == 1 {
-            vm.flush_out();
-        } else if let Some(f) = d.wfile.as_mut().or(d.file.as_mut()) {
-            f.flush().ok();
+    vm.def_private(k, "__io_pwrite", 3, |vm, a| {
+        let (b, at) = (vm.bytes_arg(&a, 1)?, int(vm, &a, 2)?);
+        let d = open_io(vm, vm.arg(&a, 0), WRITABLE)?;
+        let r = if at < 0 { Err(std::io::Error::from_raw_os_error(sys::EINVAL)) } else { sys::pwrite(d.wfd(), &b, at as u64) };
+        match r {
+            Ok(k) => Ok(fix(k as i64)),
+            Err(e) => {
+                let e = crate::blop::errno_of(e);
+                call_error(vm, a.at(0), e, "rb_io_pwrite")
+            }
         }
-        Ok(Value::NIL)
+    });
+    // __io_close(io): nil, or [pid, raw wait status] of a popen's child.
+    vm.def_private(k, "__io_close", 1, |vm, a| {
+        let had = vm.heap.external::<IoData>(vm.arg(&a, 0)).is_some_and(|d| d.pid != 0);
+        Ok(match vm.io_close(a.at(0), a.top())? {
+            Some((pid, st)) => vm.new_array(vec![fix(pid as i64), fix(st as i64)]),
+            None => Value::bool(had),
+        })
+    });
+    // __io_close_half(io, write): one direction of a popen in both.  False: it has not two (any more).
+    vm.def_private(k, "__io_close_half", 2, |vm, a| {
+        let write = vm.arg(&a, 1).truthy();
+        if open_io(vm, vm.arg(&a, 0), 0)?.wfd < 0 {
+            return Ok(Value::FALSE);
+        }
+        let flushed = if write { vm.io_flush(a.at(0), a.top()) } else { Ok(()) };
+        let d = open_io(vm, vm.arg(&a, 0), 0)?;
+        let w = std::mem::replace(&mut d.wfd, -1);
+        // (to read: the write end is the only one from now on)
+        let gone = if write { w } else { std::mem::replace(&mut d.fd, w) };
+        d.set(if write { WRITABLE } else { READABLE }, false);
+        if write {
+            d.wbuf = Vec::new();
+        } else {
+            d.drop_ahead();
+        }
+        let _ = sys::close_fd(gone);
+        flushed.map(|()| Value::TRUE)
     });
     vm.def_private(k, "__io_fsync", 2, |vm, a| {
-        let io = vm.arg(&a, 0);
         let data_only = vm.arg(&a, 1).truthy();
-        let d = open_io(vm, io)?;
-        if d.std == 1 {
-            vm.flush_out();
-            return Ok(fix(0));
-        }
-        let r = match d.wfile.as_ref().or(d.file.as_ref()) {
-            Some(f) if data_only => f.sync_data(),
-            Some(f) => f.sync_all(),
-            None => Ok(()),
-        };
-        match r {
+        open_io(vm, vm.arg(&a, 0), 0)?;
+        vm.io_flush(a.at(0), a.top())?;
+        let d = open_io(vm, vm.arg(&a, 0), 0)?;
+        match sys::sync(d.wfd(), data_only) {
             Ok(()) => Ok(fix(0)),
-            Err(e) => os_err(vm, &e, None, None),
-        }
-    });
-    // __io_flock(io, op): 0, or false (LOCK_NB and it would block).
-    vm.def_private(k, "__io_flock", 2, |vm, a| {
-        use std::fs::TryLockError;
-        let op = int(vm, &a, 1)?;
-        loop {
-            let d = open_io(vm, vm.arg(&a, 0))?;
-            let Some(f) = d.file.as_ref().or(d.wfile.as_ref()) else { return errno_error(vm, 9, None, None) };
-            let r = match op & 3 | op & 8 {
-                1 => f.try_lock_shared(),
-                2 => f.try_lock(),
-                8 => f.unlock().map_err(TryLockError::Error),
-                _ => return errno_error(vm, 22, None, None),
-            };
-            match r {
-                Ok(()) => return Ok(fix(0)),
-                Err(TryLockError::WouldBlock) if op & 4 != 0 => return Ok(Value::FALSE),
-                // Waits in slices: a signal's handler runs between them.
-                Err(TryLockError::WouldBlock) => {
-                    vm.check_ints_at(a.top())?;
-                    crate::signal_os::sleep(Some(std::time::Duration::from_millis(1)));
-                }
-                Err(TryLockError::Error(e)) => return os_err(vm, &e, None, None),
+            Err(e) => {
+                let e = crate::blop::errno_of(e);
+                call_error(vm, a.at(0), e, if data_only { "rb_io_fdatasync" } else { "rb_io_fsync" })
             }
         }
+    });
+    // __io_flock(io, op): 0, or false (LOCK_NB and another has it).
+    vm.def_private(k, "__io_flock", 2, |vm, a| {
+        let op = int(vm, &a, 1)? as i32;
+        if open_io(vm, vm.arg(&a, 0), 0)?.is(WRITABLE) {
+            vm.io_flush(a.at(0), a.top())?;
+        }
+        let s = a.at(0);
+        // Never waits in the call: a lock that comes after the wait was given up would stay.
+        vm.blop_retry(a.top(), |vm| {
+            let fd = vm.io(s, 0)?.fd;
+            match sys::lock(fd, op | 4).map_err(crate::blop::errno_of) {
+                Ok(()) => Ok(Some(fix(0))),
+                Err(sys::EAGAIN) if op & 4 != 0 => Ok(Some(Value::FALSE)),
+                Err(sys::EAGAIN) => Ok(None),
+                Err(e) => call_error(vm, s, e, "rb_file_flock"),
+            }
+        })
     });
     vm.def_private(k, "__io_truncate", 2, |vm, a| {
         let n = int(vm, &a, 1)?;
-        let d = open_io(vm, vm.arg(&a, 0))?;
-        let Some(f) = d.file.as_ref().or(d.wfile.as_ref()) else { return errno_error(vm, 9, None, None) };
-        match f.set_len(n.max(0) as u64) {
+        open_io(vm, vm.arg(&a, 0), WRITABLE)?;
+        let d = vm.io_settle(a.at(0), a.top())?;
+        let r = if n < 0 { Err(std::io::Error::from_raw_os_error(sys::EINVAL)) } else { sys::truncate(d.fd, n as u64) };
+        match r {
             Ok(()) => Ok(fix(0)),
-            Err(e) => os_err(vm, &e, None, None),
+            Err(e) => {
+                let e = crate::blop::errno_of(e);
+                call_error(vm, a.at(0), e, "rb_file_truncate")
+            }
+        }
+    });
+    vm.def_private(k, "__io_chmod", 2, |vm, a| {
+        let m = int(vm, &a, 1)? as u32;
+        match sys::chmod(open_io(vm, vm.arg(&a, 0), 0)?.fd, m) {
+            Ok(()) => Ok(fix(0)),
+            Err(e) => {
+                let e = crate::blop::errno_of(e);
+                call_error(vm, a.at(0), e, "rb_file_chmod")
+            }
+        }
+    });
+    vm.def_private(k, "__io_chown", 3, |vm, a| {
+        let (u, g) = (id_arg(vm.arg(&a, 1)), id_arg(vm.arg(&a, 2)));
+        match sys::chown(open_io(vm, vm.arg(&a, 0), 0)?.fd, u, g) {
+            Ok(()) => Ok(fix(0)),
+            Err(e) => {
+                let e = crate::blop::errno_of(e);
+                call_error(vm, a.at(0), e, "rb_file_chown")
+            }
         }
     });
     // __io_stat(io): as __file_stat's Array.
-    vm.def_private(k, "__io_stat", 1, |vm, a| {
-        let d = open_io(vm, vm.arg(&a, 0))?;
-        let m = match d.std {
-            1 | 2 => std::fs::metadata(if d.std == 1 { "/dev/stdout" } else { "/dev/stderr" }),
-            _ => match d.file.as_ref().or(d.wfile.as_ref()) {
-                Some(f) => f.metadata(),
-                None => return errno_error(vm, 9, None, None),
-            },
-        };
-        match m {
-            Ok(m) => crate::builtins::stat_array(vm, &m),
-            Err(e) => os_err(vm, &e, None, None),
+    vm.def_private(k, "__io_stat", 1, |vm, a| match sys::stat(open_io(vm, vm.arg(&a, 0), 0)?.fd) {
+        Ok(m) => crate::builtins::stat_array(vm, &m),
+        Err(e) => {
+            let e = crate::blop::errno_of(e);
+            call_error(vm, a.at(0), e, "rb_io_stat")
         }
     });
-    vm.def_private(k, "__io_isatty", 1, |vm, a| {
-        use std::io::IsTerminal;
-        let d = open_io(vm, vm.arg(&a, 0))?;
-        Ok(Value::bool(match d.std {
-            1 => std::io::stdout().is_terminal(),
-            2 => std::io::stderr().is_terminal(),
-            _ => d.file.as_ref().is_some_and(|f| f.is_terminal()),
-        }))
+    vm.def_private(k, "__io_isatty", 1, |vm, a| Ok(Value::bool(sys::is_tty(open_io(vm, vm.arg(&a, 0), 0)?.fd))));
+    vm.def_private(k, "__io_pid", 1, |vm, a| {
+        let p = open_io(vm, vm.arg(&a, 0), 0)?.pid;
+        Ok(if p == 0 { Value::NIL } else { fix(p as i64) })
     });
-    // __io_pipe(r, w): the two IOs are made by the caller (allocate).
-    vm.def_private(k, "__io_pipe", 2, |vm, a| {
-        let (r, w) = (vm.arg(&a, 0), vm.arg(&a, 1));
-        let (pr, pw) = match std::io::pipe() {
-            Ok(p) => p,
-            Err(e) => return os_err(vm, &e, None, None),
+    // __io_fcntl(io, cmd, arg): with a number.
+    vm.def_private(k, "__io_fcntl", 3, |vm, a| {
+        let (cmd, arg) = (int(vm, &a, 1)? as i32, int(vm, &a, 2)?);
+        let d = open_io(vm, vm.arg(&a, 0), 0)?;
+        let r = sys::user_fcntl(d.fd, cmd, arg);
+        d.look();
+        match r {
+            Some(Ok(n)) => Ok(fix(n as i64)),
+            Some(Err(e)) => errno_error(vm, crate::blop::errno_of(e) as i64, None, None),
+            None => err(ClassId::NOT_IMPLEMENTED_ERROR, format!("fcntl({cmd}) is not implemented")),
+        }
+    });
+    // __io_ioctl(io, request, argument): [the result, the buffer after it].
+    vm.def_private(k, "__io_ioctl", 3, |vm, a| {
+        let req = int(vm, &a, 1)? as u64;
+        let mut buf = vm.string_bytes(vm.arg(&a, 2)).map(<[u8]>::to_vec);
+        let n = if buf.is_none() { int(vm, &a, 2)? } else { 0 };
+        let len = buf.as_ref().map_or(0, |b| b.len());
+        let fd = open_io(vm, vm.arg(&a, 0), 0)?.fd;
+        let r = match &mut buf {
+            Some(b) => {
+                b.resize(len + 256, 0);
+                sys::user_ioctl(fd, req, b)
+            }
+            None => sys::user_ioctl_num(fd, req, n),
         };
-        let mk = |file: File, readable: bool| iodata! { file: Some(file), inited: true, readable: readable, writable: !readable, autoclose: true, sync: !readable };
-        *vm.heap.external_mut::<IoData>(r).unwrap() = mk(File::from(std::os::fd::OwnedFd::from(pr)), true);
-        *vm.heap.external_mut::<IoData>(w).unwrap() = mk(File::from(std::os::fd::OwnedFd::from(pw)), false);
+        match r {
+            Ok(r) => {
+                let s = buf.map_or(Value::NIL, |b| vm.new_str(b[..len].to_vec(), Enc::BINARY));
+                Ok(vm.new_array(vec![fix(r as i64), s]))
+            }
+            Err(e) => errno_error(vm, crate::blop::errno_of(e) as i64, None, None),
+        }
+    });
+    // __io_copy(to, from): `to` (not initialized) is an IO on a new descriptor of `from`'s file (`dup`, `clone`).
+    vm.def_private(k, "__io_copy", 2, |vm, a| {
+        let d = vm.io_settle(a.at(1), a.top())?;
+        let (fd, wfd) = (d.fd, d.wfd);
+        let fds = vm.with_fds(|_| Ok(sys::dup_fd(fd).and_then(|n| if wfd < 0 { Ok((n, -1)) } else { sys::dup_fd(wfd).map(|w| (n, w)).inspect_err(|_| _ = sys::close_fd(n)) })))?;
+        let (n, w) = match fds {
+            Ok(x) => x,
+            Err(e) => return errno_error(vm, crate::blop::errno_of(e) as i64, None, None),
+        };
+        let d = open_io(vm, vm.arg(&a, 1), 0)?;
+        let mut c = like(d);
+        (c.fd, c.wfd, c.mode) = (n, w, d.mode & !STD | AUTOCLOSE);
+        put(vm, vm.arg(&a, 0), c).map(|()| Value::NIL)
+    });
+    // __io_reopen_io(io, other): the descriptor of `io` is on `other`'s file from now on.
+    vm.def_private(k, "__io_reopen_io", 2, |vm, a| {
+        if open_io(vm, vm.arg(&a, 1), 0)?.is(WRITABLE) {
+            vm.io_flush(a.at(1), a.top())?;
+        }
+        if !vm.heap.external::<IoData>(vm.arg(&a, 0)).is_some_and(|d| d.is(CLOSED)) {
+            open_io(vm, vm.arg(&a, 0), 0)?;
+            vm.io_flush(a.at(0), a.top())?;
+        }
+        let o = open_io(vm, vm.arg(&a, 1), 0)?;
+        // (the position is the program's: what was read ahead is not lost to who has the file next)
+        let pos = sys::seek(o.fd, 0, 1).map(|p| p - o.unread() as i64);
+        let (from, wfrom) = (o.fd, o.wfd);
+        let mut n = like(o);
+        (n.mode, n.pid) = (o.mode & !(STD | AUTOCLOSE), 0);
+        let d = vm.heap.external_mut::<IoData>(vm.arg(&a, 0)).expect("an IO");
+        let keep = d.mode & (STD | AUTOCLOSE);
+        let std = (0..=2).contains(&d.fd);
+        let to = if d.fd < 0 { sys::dup_fd(from) } else if d.fd == from { Ok(d.fd) } else { sys::dup_to(from, d.fd, !std).map(|()| d.fd) };
+        let to = match to {
+            Ok(fd) => fd,
+            Err(e) => return errno_error(vm, crate::blop::errno_of(e) as i64, None, None),
+        };
+        let wto = if wfrom >= 0 { sys::dup_fd(wfrom).unwrap_or(-1) } else { -1 };
+        let old = std::mem::replace(&mut d.wfd, wto);
+        if old >= 0 {
+            let _ = sys::close_fd(old);
+        }
+        d.fd = to;
+        d.drop_ahead();
+        d.mode = n.mode | keep | if d.fd == 2 { SYNC } else { 0 };
+        if n.path.is_some() || keep & STD == 0 {
+            d.path = n.path.clone();
+        }
+        (d.lineno, d.ext, d.int) = (n.lineno, n.ext, n.int);
+        if let Ok(p) = pos {
+            let _ = sys::seek(to, p, 0);
+        }
+        d.look();
+        // (as CRuby: a reopened STDOUT is a File from then on)
+        let c = vm.real_class(vm.class_of(vm.arg(&a, 1)));
+        let io = vm.arg(&a, 0);
+        if !vm.classes[vm.class_of(io).0 as usize].is_singleton {
+            vm.heap.set_class(io, c);
+        }
         Ok(Value::NIL)
     });
-    // __io_popen(io, argv, shell, mode, env): argv is an Array of Strings (a String with `shell` true goes to sh -c).
-    vm.def_private(k, "__io_popen", 5, |vm, a| {
-        use std::process::{Command, Stdio};
-        let io = vm.arg(&a, 0);
-        let argv: Vec<Vec<u8>> = match vm.array(vm.arg(&a, 1)).map(|xs| xs.iter().map(|&x| vm.string_bytes(x).map(<[u8]>::to_vec)).collect::<Option<Vec<_>>>()) {
-            Some(Some(v)) => v,
-            _ => return err(ClassId::TYPE_ERROR, "popen needs an Array of Strings"),
-        };
-        let shell = vm.arg(&a, 2).truthy();
-        let mode = int(vm, &a, 3)?;
-        let (rd, wr) = (mode & 3 != 1, mode & 3 != 0);
-        if argv.is_empty() {
-            return errno_error(vm, 2, None, None);
+    // __io_reopen(io, path, flags or nil, perm): the descriptor of `io` is on that file from now on.
+    vm.def_private(k, "__io_reopen", 4, |vm, a| {
+        let path = path_arg(vm, &a, 1)?;
+        let shut = vm.heap.external::<IoData>(vm.arg(&a, 0)).is_some_and(|d| d.is(CLOSED));
+        if !shut {
+            open_io(vm, vm.arg(&a, 0), 0)?;
+            vm.io_flush(a.at(0), a.top())?;
         }
-        vm.flush_out();
-        let mut c = if shell {
-            let mut c = Command::new("/bin/sh");
-            c.arg("-c").arg(std::ffi::OsStr::from_bytes(&argv[0]));
-            c
+        let d = vm.heap.external::<IoData>(vm.arg(&a, 0)).expect("an IO");
+        let flags = if vm.arg(&a, 2) != Value::NIL {
+            int(vm, &a, 2)? as i32
         } else {
-            let mut c = Command::new(std::ffi::OsStr::from_bytes(&argv[0]));
-            c.args(argv[1..].iter().map(|x| std::ffi::OsStr::from_bytes(x)));
-            c
-        };
-        // env: [name, value or nil, ...]
-        if let Some(env) = vm.array(vm.arg(&a, 4)) {
-            for kv in env.chunks(2) {
-                let k = vm.string_bytes(kv[0]).map(<[u8]>::to_vec).unwrap_or_default();
-                match kv.get(1).and_then(|&v| vm.string_bytes(v)) {
-                    Some(v) => c.env(std::ffi::OsStr::from_bytes(&k), std::ffi::OsStr::from_bytes(v)),
-                    None => c.env_remove(std::ffi::OsStr::from_bytes(&k)),
-                };
+            // (CRuby's rb_io_mode_oflags of the mode it has: a writer's file is made)
+            match d.mode & (READABLE | WRITABLE | APPEND) {
+                m if m & WRITABLE == 0 => 0,
+                m => (if m & READABLE != 0 { 2 } else { 1 }) | if m & APPEND != 0 { sys::O_APPEND | 0o100 } else if m & READABLE == 0 { 0o1100 } else { 0 },
             }
-        }
-        c.stdin(if wr { Stdio::piped() } else { Stdio::inherit() }).stdout(if rd { Stdio::piped() } else { Stdio::inherit() });
-        let mut child = match c.spawn() {
-            Ok(ch) => ch,
-            Err(e) => return os_err(vm, &e, None, Some(&argv[0])),
         };
-        let file = child.stdout.take().map(|o| File::from(std::os::fd::OwnedFd::from(o)));
-        let wfile = child.stdin.take().map(|o| File::from(std::os::fd::OwnedFd::from(o)));
-        let pid = child.id() as i64;
-        let d = iodata! { file: file, wfile: wfile, inited: true, readable: rd, writable: wr, autoclose: true, sync: true, child: Some(child) };
-        *vm.heap.external_mut::<IoData>(io).unwrap() = d;
-        Ok(fix(pid))
-    });
-    // __io_system(argv, shell, env): [pid, raw wait status], or the errno.
-    vm.def_private(k, "__io_system", 3, |vm, a| {
-        use std::os::unix::process::ExitStatusExt;
-        use std::process::Command;
-        let argv: Vec<Vec<u8>> = match vm.array(vm.arg(&a, 0)).map(|xs| xs.iter().map(|&x| vm.string_bytes(x).map(<[u8]>::to_vec)).collect::<Option<Vec<_>>>()) {
-            Some(Some(v)) if !v.is_empty() => v,
-            _ => return err(ClassId::TYPE_ERROR, "system needs an Array of Strings"),
+        let perm = int(vm, &a, 3)? as u32;
+        let from = match open_path(vm, &path, flags, perm, a.top())? {
+            Ok(fd) => fd,
+            Err(e) => return open_error(vm, e, path.to_bytes()),
         };
-        let shell = vm.arg(&a, 1).truthy();
-        vm.flush_out();
-        let mut c = if shell {
-            let mut c = Command::new("/bin/sh");
-            c.arg("-c").arg(std::ffi::OsStr::from_bytes(&argv[0]));
-            c
+        let d = vm.heap.external_mut::<IoData>(vm.arg(&a, 0)).expect("an IO");
+        if d.fd < 0 {
+            d.fd = from;
         } else {
-            let mut c = Command::new(std::ffi::OsStr::from_bytes(&argv[0]));
-            c.args(argv[1..].iter().map(|x| std::ffi::OsStr::from_bytes(x)));
-            c
-        };
-        if let Some(env) = vm.array(vm.arg(&a, 2)) {
-            for kv in env.chunks(2) {
-                let k = vm.string_bytes(kv[0]).map(<[u8]>::to_vec).unwrap_or_default();
-                match kv.get(1).and_then(|&v| vm.string_bytes(v)) {
-                    Some(v) => c.env(std::ffi::OsStr::from_bytes(&k), std::ffi::OsStr::from_bytes(v)),
-                    None => c.env_remove(std::ffi::OsStr::from_bytes(&k)),
-                };
+            let r = sys::dup_to(from, d.fd, d.fd > 2);
+            let _ = sys::close_fd(from);
+            if let Err(e) = r {
+                return errno_error(vm, crate::blop::errno_of(e) as i64, None, None);
             }
         }
-        match c.spawn() {
-            Ok(mut ch) => {
-                let pid = ch.id() as i64;
-                loop {
-                    match ch.try_wait() {
-                        Ok(Some(st)) => return Ok(vm.new_array(vec![fix(pid), fix(st.into_raw() as i64)])),
-                        Ok(None) => {
-                            // A handler that raises leaves the child to itself (Vm::children), as xsh.
-                            if crate::interrupt::came() && let Err(e) = vm.check_ints_at(a.top()) {
-                                vm.children.push(ch);
-                                return Err(e);
-                            }
-                            crate::signal_os::sleep(Some(std::time::Duration::from_millis(1)));
-                        }
-                        Err(e) => return Ok(fix(e.raw_os_error().unwrap_or(5) as i64)),
-                    }
-                }
-            }
-            Err(e) => Ok(fix(e.raw_os_error().unwrap_or(2) as i64)),
+        if d.wfd >= 0 {
+            let _ = sys::close_fd(std::mem::replace(&mut d.wfd, -1));
         }
+        d.drop_ahead();
+        d.mode = d.mode & (STD | AUTOCLOSE | SYNC | BINMODE | UNIVERSAL | CRLF) | mode_of(flags) | INITED;
+        d.path = Some(path.into_bytes());
+        d.look();
+        Ok(Value::NIL)
     });
-    vm.def_private(k, "__io_pid", 1, |vm, a| {
-        let d = open_io(vm, vm.arg(&a, 0))?;
-        Ok(d.child.as_ref().map_or(Value::NIL, |c| fix(c.id() as i64)))
-    });
-    vm.def_private(k, "__io_is_io", 1, |vm, a| Ok(Value::bool(vm.heap.is_a(vm.arg(&a, 0), HeapKind::Io))));
+    vm.def_private(k, "__io_waiting", 1, |vm, a| Ok(Value::bool(!open_io(vm, vm.arg(&a, 0), WRITABLE)?.wbuf.is_empty())));
+}
+
+/// What a copy has of `d` besides the descriptors.
+fn like(d: &IoData) -> IoData {
+    let mut c = IoData::default();
+    (c.mode, c.lineno, c.path, c.pid) = (d.mode, d.lineno, d.path.clone(), d.pid);
+    (c.ext, c.int, c.timeout) = (d.ext, d.int, d.timeout);
+    c
+}
+
+/// A uid or gid: nil and -1 change nothing.
+fn id_arg(v: Value) -> Option<u32> {
+    if v.is_fixnum() && v.as_fixnum() != -1 { Some(v.as_fixnum() as u32) } else { None }
+}
+
+/// A time to wait (nil: for ever); too long a one is for ever as well.
+fn seconds(vm: &mut Vm, v: Value) -> Result<Option<Duration>> {
+    if v == Value::NIL {
+        return Ok(None);
+    }
+    let f = if v.is_fixnum() { v.as_fixnum() as f64 } else { vm.float_of(v).unwrap_or(0.0) };
+    Ok(Duration::try_from_secs_f64(f.max(0.0)).ok().filter(|d| d.as_secs() < 1 << 40))
 }
 
 /// nil, or the errno.
-fn status(r: std::io::Result<()>) -> Result {
-    Ok(match r {
-        Ok(()) => Value::NIL,
-        Err(e) => fix(e.raw_os_error().unwrap_or(5) as i64),
-    })
-}
+fn status(r: std::io::Result<()>) -> Result { Ok(r.map_or_else(|e| fix(crate::blop::errno_of(e) as i64), |()| Value::NIL)) }
 
 /// The path operations of fileext.rb (`File.realpath`, `rename` ...): nil or the errno, as `__file_unlink`.
 pub fn define_path_helpers(vm: &mut Vm) {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::PermissionsExt;
     let k = ClassId::KERNEL;
-    fn os(b: &[u8]) -> &std::ffi::OsStr { std::ffi::OsStr::from_bytes(b) }
+    fn os(b: &std::ffi::CStr) -> &std::ffi::OsStr { std::ffi::OsStr::from_bytes(b.to_bytes()) }
     vm.def_private(k, "__file_realpath", 1, |vm, a| {
-        let p = vm.bytes_arg(&a, 0)?;
+        let p = path_arg(vm, &a, 0)?;
         match std::fs::canonicalize(os(&p)) {
-            Ok(r) => Ok(vm.new_string(r.as_os_str().as_bytes().to_vec())),
-            Err(e) => Ok(fix(e.raw_os_error().unwrap_or(5) as i64)),
+            Ok(r) => Ok(vm.new_external_string(r.as_os_str().as_bytes().to_vec())),
+            Err(e) => status(Err(e)),
         }
     });
     vm.def_private(k, "__file_readlink", 1, |vm, a| {
-        let p = vm.bytes_arg(&a, 0)?;
+        let p = path_arg(vm, &a, 0)?;
         match std::fs::read_link(os(&p)) {
-            Ok(r) => Ok(vm.new_string(r.as_os_str().as_bytes().to_vec())),
-            Err(e) => Ok(fix(e.raw_os_error().unwrap_or(5) as i64)),
+            Ok(r) => Ok(vm.new_external_string(r.as_os_str().as_bytes().to_vec())),
+            Err(e) => status(Err(e)),
         }
     });
     vm.def_private(k, "__file_rename", 2, |vm, a| {
-        let (x, y) = (vm.bytes_arg(&a, 0)?, vm.bytes_arg(&a, 1)?);
+        let (x, y) = (path_arg(vm, &a, 0)?, path_arg(vm, &a, 1)?);
         status(std::fs::rename(os(&x), os(&y)))
     });
     vm.def_private(k, "__file_symlink", 2, |vm, a| {
-        let (x, y) = (vm.bytes_arg(&a, 0)?, vm.bytes_arg(&a, 1)?);
+        let (x, y) = (path_arg(vm, &a, 0)?, path_arg(vm, &a, 1)?);
         status(std::os::unix::fs::symlink(os(&x), os(&y)))
     });
     vm.def_private(k, "__file_link", 2, |vm, a| {
-        let (x, y) = (vm.bytes_arg(&a, 0)?, vm.bytes_arg(&a, 1)?);
+        let (x, y) = (path_arg(vm, &a, 0)?, path_arg(vm, &a, 1)?);
         status(std::fs::hard_link(os(&x), os(&y)))
     });
     vm.def_private(k, "__file_chmod", 2, |vm, a| {
         let m = int(vm, &a, 0)?;
-        let p = vm.bytes_arg(&a, 1)?;
+        let p = path_arg(vm, &a, 1)?;
         status(std::fs::set_permissions(os(&p), std::fs::Permissions::from_mode(m as u32)))
     });
-    vm.def_private(k, "__file_truncate", 2, |vm, a| {
-        let p = vm.bytes_arg(&a, 0)?;
-        let n = int(vm, &a, 1)?;
-        status(std::fs::OpenOptions::new().write(true).open(os(&p)).and_then(|f| f.set_len(n.max(0) as u64)))
+    // __file_chown(uid, gid, path, the link itself)
+    vm.def_private(k, "__file_chown", 4, |vm, a| {
+        let (u, g) = (id_arg(vm.arg(&a, 0)), id_arg(vm.arg(&a, 1)));
+        let p = path_arg(vm, &a, 2)?;
+        status(if vm.arg(&a, 3).truthy() { std::os::unix::fs::lchown(os(&p), u, g) } else { std::os::unix::fs::chown(os(&p), u, g) })
     });
-    // __file_utime(path, atime, mtime) in seconds (Float or Integer); nil is "now".
+    vm.def_private(k, "__file_truncate", 2, |vm, a| {
+        let p = path_arg(vm, &a, 0)?;
+        let n = int(vm, &a, 1)?;
+        if n < 0 {
+            return Ok(fix(sys::EINVAL as i64));
+        }
+        status(sys::open_path(&p, 1, 0).and_then(|fd| {
+            let r = sys::truncate(fd, n as u64);
+            let _ = sys::close_fd(fd);
+            r
+        }))
+    });
+    // __file_utime(path, [atime, its ns, mtime, its ns] or nil: now, follow)
     vm.def_private(k, "__file_utime", 3, |vm, a| {
-        let p = vm.bytes_arg(&a, 0)?;
-        let secs = |v: Value| -> Option<std::time::SystemTime> {
-            let f = if v.is_fixnum() { v.as_fixnum() as f64 } else { vm.float_of(v).unwrap_or(0.0) };
-            let d = std::time::Duration::try_from_secs_f64(f.abs()).ok()?;
-            if f >= 0.0 { std::time::UNIX_EPOCH.checked_add(d) } else { std::time::UNIX_EPOCH.checked_sub(d) }
+        let p = path_arg(vm, &a, 0)?;
+        let t = match vm.array(vm.arg(&a, 1)) {
+            Some(x) => {
+                let n = |i: usize| x[i].as_fixnum();
+                [sys::TimeSpec { sec: n(0), nsec: n(1) }, sys::TimeSpec { sec: n(2), nsec: n(3) }]
+            }
+            None => [sys::TimeSpec::NOW; 2],
         };
-        let when = |v: Value| if v == Value::NIL { Some(std::time::SystemTime::now()) } else { secs(v) };
-        let (Some(at), Some(mt)) = (when(vm.arg(&a, 1)), when(vm.arg(&a, 2))) else {
-            return err(ClassId::RANGE_ERROR, "time out of range".to_string());
-        };
-        status(std::fs::File::open(os(&p)).and_then(|f| f.set_times(std::fs::FileTimes::new().set_accessed(at).set_modified(mt))))
+        status(sys::set_times(&p, &t, vm.arg(&a, 2).truthy()))
     });
     vm.def_private(k, "__file_mkfifo", 2, |vm, a| {
-        let p = vm.bytes_arg(&a, 0)?;
+        let p = path_arg(vm, &a, 0)?;
         let m = int(vm, &a, 1)?;
-        let Ok(c) = std::ffi::CString::new(p) else { return err(ClassId::ARGUMENT_ERROR, "string contains null byte".to_string()) };
-        status(crate::io_fd::make_fifo(&c, m as u32))
+        status(sys::make_fifo(&p, m as u32))
+    });
+    // __file_umask(mask or nil): what it was.
+    vm.def_private(k, "__file_umask", 1, |vm, a| {
+        let to = if vm.arg(&a, 0) == Value::NIL { None } else { Some(int(vm, &a, 0)? as u32) };
+        let was = sys::set_umask(to.unwrap_or(0));
+        if to.is_none() {
+            sys::set_umask(was);
+        }
+        Ok(fix(was as i64))
+    });
+    // __file_access(path, 4 | 2 | 1, by the real ids)
+    vm.def_private(k, "__file_access", 3, |vm, a| {
+        let p = path_arg(vm, &a, 0)?;
+        Ok(Value::bool(sys::access(&p, int(vm, &a, 1)? as i32, vm.arg(&a, 2).truthy())))
     });
     crate::dirglob::define(vm);
 }

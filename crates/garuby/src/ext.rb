@@ -33,6 +33,26 @@ class SystemExit < Exception
 end
 
 module Process
+  # process.rb has the real ones (it is never read before this file).
+  def self.spawn(...) = (__load_io; spawn(...))
+  def self.exec(...) = (__load_io; exec(...))
+  def self.wait(...) = (__load_io; wait(...))
+  def self.wait2(...) = (__load_io; wait2(...))
+  def self.waitpid(...) = (__load_io; waitpid(...))
+  def self.waitpid2(...) = (__load_io; waitpid2(...))
+  def self.waitall(...) = (__load_io; waitall(...))
+  def self.detach(...) = (__load_io; detach(...))
+  def self.last_status(...) = (__load_io; last_status(...))
+  def self.uid(...) = (__load_io; uid(...))
+  def self.gid(...) = (__load_io; gid(...))
+  def self.euid(...) = (__load_io; euid(...))
+  def self.egid(...) = (__load_io; egid(...))
+  def self.groups(...) = (__load_io; groups(...))
+  def self.ppid(...) = (__load_io; ppid(...))
+  def self.getpgid(...) = (__load_io; getpgid(...))
+  def self.getpgrp(...) = (__load_io; getpgrp(...))
+  def self.getsid(...) = (__load_io; getsid(...))
+
   # Public module functions (Kernel's own are private).
   def self.exit(*args) = Kernel.exit(*args)
   def self.exit!(*args) = Kernel.exit!(*args)
@@ -1618,6 +1638,7 @@ class Fiber
   end
 
   def self.__fail(cls, msg) = raise(cls, msg)
+  private_class_method :__fail
 
   def self.[]=(key, value)
     raise TypeError, "wrong argument type #{key.class} (expected Symbol)" unless key.is_a?(Symbol)
@@ -1633,17 +1654,17 @@ class Fiber
   end
 
   def storage
-    Fiber.__fail ArgumentError, "Fiber storage can only be accessed from the Fiber it belongs to" unless equal?(Fiber.current)
+    Fiber.__send__ :__fail, ArgumentError, "Fiber storage can only be accessed from the Fiber it belongs to" unless equal?(Fiber.current)
     s = __fiber_storage(self)
     s && s.dup
   end
 
   def storage=(hash)
-    Fiber.__fail ArgumentError, "Fiber storage can only be accessed from the Fiber it belongs to" unless equal?(Fiber.current)
+    Fiber.__send__ :__fail, ArgumentError, "Fiber storage can only be accessed from the Fiber it belongs to" unless equal?(Fiber.current)
     unless hash.nil?
-      Fiber.__fail TypeError, "wrong argument type #{hash.class} (expected Hash)" unless hash.is_a?(Hash)
-      hash.each_key { |k| Fiber.__fail TypeError, "wrong argument type #{k.class} (expected Symbol)" unless k.is_a?(Symbol) }
-      Fiber.__fail FrozenError, "can't modify frozen Hash: #{hash.inspect}" if hash.frozen?
+      Fiber.__send__ :__fail, TypeError, "wrong argument type #{hash.class} (expected Hash)" unless hash.is_a?(Hash)
+      hash.each_key { |k| Fiber.__send__ :__fail, TypeError, "wrong argument type #{k.class} (expected Symbol)" unless k.is_a?(Symbol) }
+      Fiber.__send__ :__fail, FrozenError, "can't modify frozen Hash: #{hash.inspect}" if hash.frozen?
       hash = hash.dup
     end
     __fiber_set_storage(self, hash)
@@ -1657,17 +1678,17 @@ class Regexp
     return /(?!)/ if pats.empty?
     if pats.size == 1
       return pats[0] if pats[0].is_a?(Regexp)
-      return Regexp.new(Regexp.escape(pats[0].to_str))
+      return Regexp.new(Regexp.escape(pats[0].is_a?(Symbol) ? pats[0].to_s : String.try_convert(pats[0]) || raise(TypeError, "no implicit conversion of #{pats[0].nil? ? "nil" : pats[0].class} into String")))
     end
-    Regexp.new(pats.map { |x| x.is_a?(Regexp) ? x.to_s : Regexp.escape(x.is_a?(Symbol) ? x.to_s : x.to_str) }.join("|"))
+    Regexp.new(pats.map { |x| x.is_a?(Regexp) ? x.to_s : Regexp.escape(String.try_convert(x) || raise(TypeError, "no implicit conversion of #{x.nil? ? "nil" : x.class} into String")) }.join("|"))
   end
 
   def self.timeout = @timeout
 
   def self.timeout=(t)
     unless t.nil?
-      t = t.to_f
       raise ArgumentError, "invalid timeout: #{t}" if t <= 0
+      t = t.to_f
     end
     @timeout = t
   end
@@ -1689,6 +1710,7 @@ module Process
     when :float_microsecond then ns / 1000.0
     when :second, :millisecond, :microsecond then 0
     when :nanosecond then ns
+    when :hertz then 1_000_000_000.0 / ns
     else raise ArgumentError, "unexpected unit: #{unit}"
     end
   end
@@ -1697,7 +1719,11 @@ module Process
     orig = id
     id = CLOCK_SYMS__[id] if id.is_a?(Symbol)
     raise Errno::EINVAL, "clock_gettime(#{orig.inspect})" unless id.is_a?(Integer)
-    ns = __clock_ns(id)
+    begin
+      ns = __clock_ns(id)
+    rescue Errno::EINVAL
+      raise Errno::EINVAL, "clock_gettime(#{orig.inspect})"
+    end
     case unit
     when :float_second then ns / 1_000_000_000.0
     when :float_millisecond then ns / 1_000_000.0
@@ -1708,5 +1734,41 @@ module Process
     when :nanosecond then ns
     else raise ArgumentError, "unexpected unit: #{unit}"
     end
+  end
+end
+
+module Kernel
+  # test(cmd, file1, file2 = nil)
+  private def test(cmd, a, b = nil)
+    cmd = cmd.is_a?(Integer) ? cmd.chr : cmd.to_s[0]
+    m = {"e" => :exist?, "d" => :directory?, "f" => :file?, "l" => :symlink?, "r" => :readable?, "R" => :readable_real?, "w" => :writable?, "W" => :writable_real?, "x" => :executable?, "X" => :executable_real?, "s" => :size?, "z" => :zero?, "o" => :owned?, "G" => :grpowned?, "p" => :pipe?, "S" => :socket?, "u" => :setuid?, "g" => :setgid?, "k" => :sticky?, "b" => :blockdev?, "c" => :chardev?, "M" => :mtime, "A" => :atime, "C" => :ctime}[cmd]
+    return File.__send__(m, a) if m
+    case cmd
+    when "-" then File.identical?(a, b)
+    when "=" then File.mtime(a) == File.mtime(b)
+    when "<" then File.mtime(a) < File.mtime(b)
+    when ">" then File.mtime(a) > File.mtime(b)
+    else raise ArgumentError, "unknown command '#{cmd}'"
+    end
+  end
+end
+
+class Enumerator
+  # `to_enum(:each_line, chomp: true)`: only such a one has `@kw`, and it comes from here.
+  def __with_kw(kw)
+    @kw = kw
+    self
+  end
+
+  def __each0(&)
+    return self unless block_given?
+    return @recv.__send__(@meth, *@args, **@kw, &) if @kw
+    @recv.__send__(@meth, *@args, &)
+  end
+
+  def inspect
+    a = @args.map(&:inspect)
+    a += @kw.map { |k, v| "#{k}: #{v.inspect}" } if @kw
+    "#<#{self.class}: #{@recv.inspect}:#{@meth}#{"(#{a.join(", ")})" unless a.empty?}>"
   end
 end

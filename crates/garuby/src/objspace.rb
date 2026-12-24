@@ -1,5 +1,36 @@
 # ObjectSpace::WeakMap only (weakref.rb); entries are held strongly, so nothing is ever recycled. Loaded at the first reference.
 module ObjectSpace
+  # A finalizer runs at the end of the program (not when its object is collected).
+  def self.define_finalizer(obj, callable = nil, &blk)
+    callable ||= blk
+    raise ArgumentError, "wrong type argument #{callable.class} (should be callable)" unless callable.respond_to?(:call)
+    raise ArgumentError, "cannot define finalizer for #{obj.class}" if Integer === obj || Symbol === obj || Float === obj || obj.nil? || obj == true || obj == false
+    raise FrozenError, "can't modify frozen #{obj.class}: #{obj.inspect}" if obj.frozen?
+    unless @finalizers
+      @finalizers = {}
+      at_exit { ObjectSpace.__send__(:__finalize) }
+    end
+    (@finalizers[obj.__id__] ||= []) << callable
+    [0, callable]
+  end
+
+  def self.undefine_finalizer(obj)
+    @finalizers&.delete(obj.__id__)
+    obj
+  end
+
+  def self.__finalize
+    until @finalizers.empty?
+      id, list = @finalizers.shift
+      list.each do |f|
+        f.call(id)
+      rescue StandardError
+        nil
+      end
+    end
+  end
+  private_class_method :__finalize
+
   class WeakMap
     include Enumerable
     def initialize

@@ -993,6 +993,10 @@ impl<'a> Compiler<'a> {
                 }
                 None => {
                     let var = cx.temp();
+                    // (a variable of the core library keeps nothing: its analysis would cost every start)
+                    if !self.internal {
+                        cx.b.name_var(var);
+                    }
                     cx.vars.insert(l, var);
                     cx.b.def_var(var, v);
                 }

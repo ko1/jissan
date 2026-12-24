@@ -356,7 +356,6 @@ fn kill(vm: &mut Vm, a: Args) -> Result {
         }
     } else { number(vm, sig, true, false, a.top())? };
     let (group, n) = (n < 0, n.saturating_abs());
-    vm.flush_out();
     for i in 1..a.argc {
         let pid = vm.arg(&a, i);
         if !pid.is_fixnum() {
@@ -453,19 +452,8 @@ pub(crate) fn define(vm: &mut Vm) {
             let shown = if secs.is_nan() { "NaN".to_string() } else if secs.is_infinite() { "Inf".to_string() } else { format!("{secs:.6}") };
             return err(ClassId::RANGE_ERROR, format!("{shown} out of Time range"));
         }
-        vm.flush_out();
         let t = std::time::Instant::now();
-        let all = secs.map(|s| std::time::Duration::from_secs_f64(s.clamp(0.0, 1e9)));
-        loop {
-            let left = all.map(|d| d.saturating_sub(t.elapsed()));
-            if interrupt::came() {
-                vm.check_ints_at(a.top())?;
-            } else if left.is_some_and(|d| d.is_zero()) {
-                break;
-            } else {
-                signal_os::sleep(left);
-            }
-        }
+        vm.blop_sleep(secs.map(|s| std::time::Duration::from_secs_f64(s.clamp(0.0, 1e9))), a.top())?;
         Ok(Value::fixnum(t.elapsed().as_secs_f64().round() as i64).unwrap())
     });
 }

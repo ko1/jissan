@@ -62,6 +62,8 @@ pub(crate) struct Fibers<'p> {
     /// What the last switch passes: the arguments of `resume` / `Fiber.yield` / `transfer`, or
     /// the block's value; or the exception to raise in the fiber switched to.
     xfer: Vec<Value>,
+    /// (of a fiber's first run) The last of `xfer` is the Hash of keyword arguments.
+    xfer_kw: bool,
     xfer_err: Option<Box<RubyError>>,
     /// `xfer_err` is what ended a fiber, raised on in the one switched to.
     xfer_ended: bool,
@@ -73,7 +75,7 @@ impl Fibers<'_> {
     pub(crate) fn new() -> Self {
         // The root's context is `Vm::ec` while it runs; this one only takes its place.
         let root = Fiber { ec: Ctx::default(), stack: Some(Stack::thread()), state: State::Resumed, yielding: false, prev: None, resuming: None, obj: Value::NIL, block: Value::NIL, storage: Value::NIL };
-        Fibers { list: vec![root], cur: 0, zombie: None, xfer: Vec::new(), xfer_err: None, xfer_ended: false, free: Vec::new() }
+        Fibers { list: vec![root], cur: 0, zombie: None, xfer: Vec::new(), xfer_kw: false, xfer_err: None, xfer_ended: false, free: Vec::new() }
     }
 
     /// Drops every fiber but the root (which must be running): their suspended code never runs.
@@ -195,7 +197,8 @@ impl<'p> Host for Vm<'p> {
             // The block's own `$~`, not that of the method it was made in (CRuby's `root_svar`).
             self.ec.root_home = self.proc_data(self.fibers.list[me].block).map_or(0, |p| p.home);
             self.ec.root_match = self.next_frame();
-            self.call_proc_with(self.fibers.list[me].block, &args, false, NO_BLOCK, 0)
+            let kw = std::mem::take(&mut self.fibers.xfer_kw);
+            self.call_proc_with(self.fibers.list[me].block, &args, kw, NO_BLOCK, 0)
         };
         let r = match r {
             // `break` or `return` out of the block: there is nothing to leave.
@@ -306,6 +309,7 @@ impl Vm<'_> {
         let f = &self.fibers.list[i];
         let refused = match f.state {
             State::Created if exc.is_some() => Some("cannot raise exception on unborn fiber"),
+            State::Created if f.block == Value::NIL && i != 0 => Some("uninitialized fiber"),
             State::Terminated => Some("attempt to resume a terminated fiber"),
             _ if i == cur => Some("attempt to resume the current fiber"),
             _ if f.prev.is_some() => Some("attempt to resume a resumed fiber (double resume)"),
@@ -384,12 +388,34 @@ pub fn define(vm: &mut Vm) {
     // `blocking:` is not looked at.  `storage:` true (the default) copies the storage of the fiber that makes it,
     // nil gives it none, a Hash is copied.
     vm.def(meta, "new", -1, |vm, a| {
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        // In the table (a root while its object is nil) before the object is allocated.
+        let i = vm.fibers.add(Value::NIL);
+        let obj = vm.new_fiber(c, i as u32);
+        vm.fibers.list[i].obj = obj;
+        let at = vm.push_root(obj);
+        let r = if c == ClassId::FIBER {
+            fiber_init(vm, &a, i)
+        } else {
+            let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
+            vm.send_kw(obj, intern("initialize"), &args, a.blk, a.kw, a.top()).map(|_| ())
+        };
+        vm.ec.roots.truncate(at);
+        r?;
+        Ok(vm.fibers.list[i].obj)
+    });
+    vm.def_private(ClassId::FIBER, "initialize", -1, |vm, a| {
+        let i = vm.fiber_index(vm.recv(&a));
+        fiber_init(vm, &a, i)?;
+        Ok(vm.recv(&a))
+    });
+    fn fiber_init(vm: &mut Vm, a: &crate::vm::Args, i: usize) -> Result<()> {
         if a.blk == NO_BLOCK {
             return err(ClassId::ARGUMENT_ERROR, "tried to create Proc object without a block");
         }
         let want = Value::symbol(intern("storage"));
-        let given = if a.kw { vm.hash(vm.arg(&a, a.argc - 1)).and_then(|h| h.pairs().find(|&(k, _)| k == want).map(|(_, v)| v)) } else { None };
-        // (a Hash passed as storage is copied after the entry is made: it stays an argument)
+        let given = if a.kw { vm.hash(vm.arg(a, a.argc - 1)).and_then(|h| h.pairs().find(|&(k, _)| k == want).map(|(_, v)| v)) } else { None };
+        // (a Hash passed as storage is copied after the block's Proc is made: it is read again then)
         if let Some(x) = given && x != Value::TRUE && x != Value::NIL {
             let Some(h) = vm.hash(x) else { return err(ClassId::TYPE_ERROR, "storage must be a hash") };
             if let Some((k, _)) = h.pairs().find(|(k, _)| !matches!(k.kind(), Kind::Symbol(_))) {
@@ -397,10 +423,9 @@ pub fn define(vm: &mut Vm) {
                 return err(ClassId::TYPE_ERROR, format!("wrong argument type {name} (expected Symbol)"));
             }
         }
-        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
         let block = vm.block_to_proc(a.blk);
-        // In the table (a root while its object is nil) before the object is allocated.
-        let i = vm.fibers.add(block);
+        vm.fibers.list[i].block = block;
+        let given = if a.kw { vm.hash(vm.arg(a, a.argc - 1)).and_then(|h| h.pairs().find(|&(k, _)| k == want).map(|(_, v)| v)) } else { None };
         let from = match given {
             Some(x) if x == Value::NIL => Value::NIL,
             Some(x) if x != Value::TRUE => x,
@@ -411,10 +436,8 @@ pub fn define(vm: &mut Vm) {
             let copy = vm.new_external(ClassId::HASH, h);
             vm.fibers.list[i].storage = copy;
         }
-        let obj = vm.new_fiber(c, i as u32);
-        vm.fibers.list[i].obj = obj;
-        Ok(obj)
-    });
+        Ok(())
+    }
     // __fiber_storage(fiber): its Hash, or nil; __fiber_set_storage(fiber, hash_or_nil).
     vm.def_private(ClassId::KERNEL, "__fiber_storage", 1, |vm, a| Ok(vm.fibers.list[vm.fiber_index(vm.arg(&a, 0))].storage));
     vm.def_private(ClassId::KERNEL, "__fiber_set_storage", 2, |vm, a| {
@@ -438,10 +461,12 @@ pub fn define(vm: &mut Vm) {
 
     let class = ClassId::FIBER;
     vm.def(class, "resume", -1, |vm, a| {
+        vm.fibers.xfer_kw = a.kw;
         let args = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
         vm.fiber_resume(vm.fiber_index(vm.recv(&a)), args, None)
     });
     vm.def(class, "transfer", -1, |vm, a| {
+        vm.fibers.xfer_kw = a.kw;
         let args = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
         vm.fiber_transfer(vm.fiber_index(vm.recv(&a)), args, None)
     });

@@ -9,7 +9,6 @@ use crate::insn::intern;
 use crate::prism;
 use crate::value::{ClassId, Value};
 use crate::vm::{Args, Result, Vm, err};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// The features of `$LOADED_FEATURES` that CRuby (master, `--disable-gems`) has at boot without
@@ -325,8 +324,8 @@ pub(crate) fn load_source(vm: &mut Vm, path: &str, src: &[u8], top: usize) -> Re
         Err(e) if e.too_deep => return err(ClassId::SYSTEM_STACK_ERROR, e.msg),
         Err(e) if e.syntax => return err(ClassId::SYNTAX_ERROR, format!("{path}:{}: syntax error found\n{}", e.line, e.msg)),
         Err(e) => {
-            vm.out.flush().ok();
             eprintln!("{path}:{}: {}", e.line, e.msg);
+            vm.flush_all();
             std::process::exit(1);
         }
     };

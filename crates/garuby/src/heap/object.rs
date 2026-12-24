@@ -531,6 +531,16 @@ impl Heap {
     pub fn used(&self) -> usize { self.top - self.space.base() }
     pub fn large_blocks(&self) -> usize { self.larges.len() }
     pub fn external_objects(&self) -> usize { self.externals.len() }
+
+    /// `f` of the payload of each object of `T::KIND`, the oldest first.  (The dead that no collection found are among them.)
+    pub fn each_external<T: External>(&mut self, f: &mut dyn FnMut(&mut T)) {
+        for i in 0..self.externals.len() {
+            let v = Value::from_addr(self.externals[i]);
+            if let Some(d) = self.external_mut::<T>(v) {
+                f(d);
+            }
+        }
+    }
     /// The objects that are not plain and have instance variables.
     pub fn side_objects(&self) -> usize { self.side.len() }
     pub fn stats(&self) -> GcStats { GcStats { total_bytes: self.stats.total_bytes + (self.top - self.gc_top) + self.charged, ..self.stats } }

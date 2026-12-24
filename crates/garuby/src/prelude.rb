@@ -534,13 +534,11 @@ module Process
 end
 
 module Kernel
-  def to_enum(meth = :each, *args, &size)
-    Enumerator.new(self, meth, args, size)
+  def to_enum(meth = :each, *args, **kw, &size)
+    e = Enumerator.new(self, meth, args, size)
+    kw.empty? ? e : e.__with_kw(kw)
   end
-
-  def enum_for(meth = :each, *args, &size)
-    Enumerator.new(self, meth, args, size)
-  end
+  alias enum_for to_enum
 
   # What an iterator called without a block returns (builtins.rs `enumerator`): `size` is an
   # Integer, nil, a Proc of the arguments, or :size (the receiver's size when asked).

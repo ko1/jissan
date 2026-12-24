@@ -533,6 +533,8 @@ pub struct LowerMap {
     /// into `opt_*_imm` ops; a `lit nil` whose register nothing else writes, nil from the
     /// frame's start; an instruction nothing reaches).
     pub inst_pc: Vec<u32>,
+    /// By value: a variable of the program has it (`named_stay`).  May be shorter than `reg`: the others none.
+    pub named: Vec<bool>,
     /// The loop headers that have a `loop_head` op: (block, pc), by pc.
     pub loop_heads: Vec<(u32, u32)>,
 }
@@ -623,6 +625,7 @@ pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables, jit: bool) -> 
     let live = live_values(f);
     let (imm, lit_read) = immediates(f);
     let a = allocate(f, &live, &imm, &lit_read);
+    if std::env::var_os("GARUBY_REGS").is_some() { eprintln!("REGS {} {}", f.name, a.n); } // XXX
     let lone = lone_splats(f);
     let loop_head = if jit { loop_headers(f) } else { Vec::new() };
     let mut l = Lower { f, ops: Vec::new(), lines: Vec::new(), line: 0, handlers: Vec::new(), fixes: Vec::new(), stubs: Vec::new(), live, handler: f.handler_blocks(), local: local_params(f), reg: a.reg, scratch: a.n, loop_head, origin: Vec::new(), at: NO_ORIGIN, made: Vec::new() };
@@ -713,7 +716,7 @@ pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables, jit: bool) -> 
         drop_checks(&mut l.ops, &mut l.lines, &mut l.handlers, &mut l.origin);
     }
     let map = jit.then(|| {
-        let mut m = LowerMap { reg: l.reg.clone(), inst_base, inst_pc: vec![NO_PC; ninsts as usize], loop_heads: Vec::new() };
+        let mut m = LowerMap { reg: l.reg.clone(), inst_base, inst_pc: vec![NO_PC; ninsts as usize], named: if f.named.is_empty() { Vec::new() } else { named(f).1 }, loop_heads: Vec::new() };
         if !a.has.is_empty() {
             m.reg.iter_mut().zip(&a.has).filter(|(_, h)| !**h).for_each(|(r, _)| *r = NO_REG);
         }
@@ -1105,6 +1108,9 @@ fn allocate(f: &Func<Insn>, live: &[bool], imm: &[Option<i32>], lit_read: &[bool
         }
         pairs > MAX_PAIRS
     };
+    if named_stay(f, live, lit_read, &mut add) {
+        return Alloc::one_per_value(f);
+    }
     for (bi, b) in f.blocks.iter().enumerate() {
         let mut now = live_out[bi].clone();
         term_reads(b, &mut |v| now.insert(v.index()));
@@ -1243,6 +1249,93 @@ fn allocate(f: &Func<Insn>, live: &[bool], imm: &[Option<i32>], lit_read: &[bool
     let mut nil_only = vec![true; n as usize];
     (0..nv).filter(|&v| defined[v] && !is_nil[v]).for_each(|v| nil_only[reg[v] as usize] = false);
     Alloc { reg, n, nil_only, has: defined }
+}
+
+/// The variables of the program that had each value, and whether they keep it.
+fn named(f: &Func<Insn>) -> (Vec<Vec<u32>>, Vec<bool>) {
+    let mut names: Vec<Vec<u32>> = vec![Vec::new(); f.num_values as usize];
+    for &(v, var) in &f.named {
+        if !names[v.index()].contains(&var) {
+            names[v.index()].push(var);
+        }
+    }
+    let mut keep: Vec<bool> = names.iter().map(|n| !n.is_empty()).collect();
+    // (a literal is no object)
+    for inst in f.blocks.iter().flat_map(|b| &b.insts) {
+        if let Insn::Lit(d, _) = inst {
+            keep[d.index()] = false;
+        }
+    }
+    (names, keep)
+}
+
+/// A variable of the program keeps its object until it is assigned again or the frame ends, as in CRuby, also when
+/// nothing reads it any more (an IO closes, a lock goes, when its object is collected; docs/design.md 6.6): what is
+/// defined where a variable may still have `v` is apart from `v`.  True: `add` has too many pairs.
+fn named_stay(f: &Func<Insn>, live: &[bool], lit_read: &[bool], add: &mut dyn FnMut(usize, usize) -> bool) -> bool {
+    use bassan::BitSet;
+    if f.named.is_empty() {
+        return false;
+    }
+    let nv = f.num_values as usize;
+    let (names, keep) = named(f);
+    static OFF: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("GARUBY_NAMED").is_some_and(|v| v == "0")); // XXX the experiment
+    if *OFF || !keep.contains(&true) {
+        return false;
+    }
+    let nb = f.blocks.len();
+    // `defs` are made at once: does one of them, with the others, take each name of a value in `now`?
+    let step = |now: &mut BitSet, defs: &[usize], add: &mut dyn FnMut(usize, usize) -> bool, out: bool| -> bool {
+        let gone: Vec<usize> = now.iter().filter(|&v| names[v].iter().all(|n| defs.iter().any(|&d| names[d].contains(n)))).collect();
+        gone.iter().for_each(|&v| now.remove(v));
+        if out && defs.iter().any(|&d| now.iter().any(|v| add(d, v))) {
+            return true;
+        }
+        defs.iter().filter(|&&d| keep[d]).for_each(|&d| now.insert(d));
+        false
+    };
+    let walk = |bi: usize, now: &mut BitSet, add: &mut dyn FnMut(usize, usize) -> bool, out: bool| -> bool {
+        let b = &f.blocks[bi];
+        let params: Vec<usize> = b.params.iter().map(|p| p.index()).filter(|&p| live[p]).collect();
+        if step(now, &params, add, out) {
+            return true;
+        }
+        for inst in &b.insts {
+            if let Some(d) = writes(inst, lit_read) && step(now, &[d.index()], add, out) {
+                return true;
+            }
+        }
+        if let Term::Try { inst, to } = &b.term {
+            // (either may be written; what follows on the exception's path still has the variable's old value)
+            let exc = f.blocks[to[1].block.index()].params[0].index();
+            if out && now.iter().any(|v| add(exc, v)) {
+                return true;
+            }
+            if let Some(d) = inst.def() {
+                if out && now.iter().filter(|&v| !names[v].iter().all(|n| names[d.index()].contains(n))).any(|v| add(d.index(), v)) {
+                    return true;
+                }
+                if keep[d.index()] {
+                    now.insert(d.index());
+                }
+            }
+        }
+        false
+    };
+    let mut at = vec![BitSet::new(nv); nb];
+    let mut changed = true;
+    let mut none = |_: usize, _: usize| false;
+    while changed {
+        changed = false;
+        for bi in 0..nb {
+            let mut now = at[bi].clone();
+            walk(bi, &mut now, &mut none, false);
+            for e in f.blocks[bi].term.edges() {
+                changed |= at[e.block.index()].union_with(&now);
+            }
+        }
+    }
+    (0..nb).any(|bi| walk(bi, &mut at[bi].clone(), add, true))
 }
 
 /// Which values are read: by an instruction or terminator, or copied into a parameter that is.
