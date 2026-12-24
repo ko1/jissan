@@ -70,7 +70,7 @@ String の header の 2 語目の下位 32 bit（`tag`。offset 8〜11）に全�
 - `1.to_s << 200` は CRuby では US-ASCII のまま、`"1".encode("US-ASCII") << 200` は BINARY（coderange が数えてあるかで変わる）。garuby はどちらも BINARY（壊れた String に足すときだけそのまま）。
 - 壊れた UTF-8 の `grapheme_clusters` が、CRuby では途中で切れた最後の文字を落とす。garuby は落とさない。
 - 結果の encoding が違うもの（中身は ASCII だけ）: Struct・Data・Set・Enumerator・ENV の `inspect` と `full_message` は CRuby が BINARY、garuby が UTF-8。`Encoding#inspect`・`detailed_message` は US-ASCII と UTF-8。
-- rubyharness で残した後退 3 行: `Proc#to_s` の encoding（`def self.to_s` を持つ subclass）、`StringIO.new(s, "r:UTF-32LE")` の mode の encoding を見ない、`x = 1 # encoding: ..` 形などの magic comment の位置（`eval`）。
+- rubyharness で残した後退 2 行: `Proc#to_s` の encoding（garuby に Proc の subclass の object が無い）、`# encoding=名前` の形の magic comment（同梱の prism の版が古い）。どちらも、すべてが UTF-8 だったころに偶然合っていた行。
 - CRuby の誤りと見て合わせていないもの: 例外を出す `squeeze!` / `delete!` が書きかけを残す、`tr_s("^a", ..)` が非 ASCII に何もしない、UTF-16 の名前の NoMethodError の `message` が例外（cruby-oddities 65〜69）。
 - 番号で引く Symbol の表示: UTF-8 でない名前は、例外の文面で `"\xC3\xA9"` と出る（CRuby は byte のまま）。
 - 1 byte の Latin 系（ISO-8859-1・Windows-1252 など）の非 ASCII の文字に、大小の変換と `succ` が効かない（CRuby は `"\xE9"` を `"\xC9"` に）。

@@ -18,7 +18,7 @@ class StringIO
     end
   end
 
-  def initialize(string = nil, mode = nil)
+  def initialize(string = nil, mode = nil, **opts)
     string = +"" if string.nil?
     @string = string
     @pos = 0
@@ -29,14 +29,36 @@ class StringIO
       @readable = true
       @writable = !string.frozen?
     else
-      m = mode.to_s
+      m, given = mode.to_s.split(":", 2)
+      m ||= ""
       @readable = m.start_with?("r") || m.include?("+")
       @writable = !m.start_with?("r") || m.include?("+")
       raise Errno::EACCES if @writable && string.frozen?
       string.replace("") if m.start_with?("w")
       @append = m.start_with?("a")
+      __set_mode_encoding(given, m.include?("b"), opts) if given || m.include?("b") || !opts.empty?
     end
   end
+
+  # What the mode ("r:ISO-8859-1") and the options say of the encoding of what is read and written.
+  def __set_mode_encoding(given, bin, opts)
+    named = opts[:encoding] || opts[:external_encoding]
+    raise ArgumentError, "encoding specified twice" if given && named
+    e = given || named
+    bin ||= opts[:binmode]
+    if e.is_a?(String)
+      e = e.split(":").last.to_s.delete_prefix("BOM|")
+      begin
+        e = Encoding.find(e)
+      rescue ArgumentError
+        warn "warning: Unsupported encoding #{e} ignored"
+        e = nil
+      end
+    end
+    raise ArgumentError, "ASCII incompatible encoding needs binmode" if e && @readable && !bin && !e.ascii_compatible?
+    @enc = e || (bin ? Encoding::BINARY : nil)
+  end
+  private :__set_mode_encoding
 
   def string = @string
 
@@ -98,11 +120,13 @@ class StringIO
   def fileno = nil
   def binmode = self
   def internal_encoding = nil
-  def external_encoding = @string.encoding
+  def external_encoding = @enc || @string.encoding
 
   def set_encoding(ext, *)
     ext = ext.to_s.split(":")[0] if ext.is_a?(String)
-    @string.force_encoding(ext || Encoding.default_external) unless @string.frozen?
+    ext ||= Encoding.default_external
+    @enc = ext.is_a?(String) ? Encoding.find(ext) : ext
+    @string.force_encoding(ext) unless @string.frozen?
     self
   end
 
@@ -125,7 +149,7 @@ class StringIO
       next if s.empty?
       @pos = @string.bytesize if @append
       # (converted, unless one of the two is only bytes)
-      unless s.ascii_only? || (e = @string.encoding) == s.encoding || e == Encoding::BINARY || s.encoding == Encoding::BINARY || e == Encoding::US_ASCII
+      unless s.ascii_only? || (e = external_encoding) == s.encoding || e == Encoding::BINARY || s.encoding == Encoding::BINARY || e == Encoding::US_ASCII
         begin
           s = s.encode(e)
         rescue EncodingError
@@ -133,7 +157,8 @@ class StringIO
           raise Encoding::CompatibilityError, "incompatible character encodings: #{e} and #{s.encoding}" unless s.encoding == Encoding::US_ASCII
         end
       end
-      if @pos == @string.bytesize && @string.encoding != Encoding::BINARY && s.encoding != Encoding::BINARY
+      @string.force_encoding(@enc) if @enc && @string.empty?
+      if @pos == @string.bytesize && (@enc.nil? || @enc == @string.encoding) && @string.encoding != Encoding::BINARY && s.encoding != Encoding::BINARY
         @string << s
       else
         @string.__send__(:__bput, @pos, s)
@@ -365,7 +390,10 @@ class StringIO
   end
 
   # The bytes from `from` on (`len` at the most), in the String's encoding.
-  def bs(from, len) = @string.byteslice(from, len) || @string.byteslice(0, 0)
+  def bs(from, len)
+    s = @string.byteslice(from, len) || @string.byteslice(0, 0)
+    @enc ? s.force_encoding(@enc) : s
+  end
 
   def find(bytes, pat)
     last = bytes.size - pat.size
