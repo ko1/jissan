@@ -1214,7 +1214,8 @@ int   rb_io_extract_encoding_option(VALUE opt, rb_encoding **enc_p, rb_encoding 
 #define rb_stdin  rb_gv_get("$stdin")
 #define rb_stdout rb_gv_get("$stdout")
 #define rb_stderr rb_gv_get("$stderr")
-#define rb_rs     rb_gv_get("$/")
+VALUE rb_garuby_rs(void);
+#define rb_rs     rb_garuby_rs()
 extern VALUE rb_default_rs;          /* "\n" */
 void  rb_lastline_set(VALUE str);
 int   rb_thread_wait_fd(int fd);
@@ -1341,12 +1342,12 @@ typedef time_t rb_time_t;
 typedef mode_t rb_mode_t;
 typedef off_t rb_off_t;
 typedef dev_t rb_dev_t;
-#define PIDT2NUM(v) LONG2NUM(v)
-#define NUM2PIDT(v) ((pid_t)NUM2LONG(v))
-#define UIDT2NUM(v) ULONG2NUM(v)
-#define NUM2UIDT(v) ((uid_t)NUM2ULONG(v))
-#define GIDT2NUM(v) ULONG2NUM(v)
-#define NUM2GIDT(v) ((gid_t)NUM2ULONG(v))
+#define PIDT2NUM(v) INT2NUM(v)
+#define NUM2PIDT(v) NUM2INT(v)
+#define UIDT2NUM(v) UINT2NUM(v)
+#define NUM2UIDT(v) NUM2UINT(v)
+#define GIDT2NUM(v) UINT2NUM(v)
+#define NUM2GIDT(v) NUM2UINT(v)
 #define MODET2NUM(v) UINT2NUM(v)
 #define NUM2MODET(v) ((mode_t)NUM2UINT(v))
 #define DEVT2NUM(v) ULONG2NUM(v)

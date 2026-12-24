@@ -617,11 +617,15 @@ api! {
             Ok(Value::NIL)
         })
     }
-    // `vis`: 0 public, 1 private, 2 protected.
+    // `vis`: 0 public, 1 private, 2 protected; + 4: `f` is `rb_f_notimplement`.
     fn def_method(c: Word, id: Word, f: usize, arity: i32, vis: i32) -> Word {
         may_raise(|vm, a| {
             let c = class_arg(vm, c)?;
             let mid = sym(id);
+            if vis & 4 != 0 {
+                vm.cext.unimplemented = Some(super::builtin_of(vm, f, arity)?);
+            }
+            let vis = vis & 3;
             let own = ["initialize", "initialize_copy", "initialize_clone", "initialize_dup", "respond_to_missing?"].contains(&mid.name().as_str());
             let vis = if vis == 1 || own { Visibility::Private } else if vis == 2 { Visibility::Protected } else { Visibility::Public };
             define(vm, c, mid, f, arity, vis, a.top())?;

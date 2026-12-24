@@ -1,0 +1,15 @@
+message: ["[a]", "[b]", "[E1]", "[é]"]
+inspect: ["#<E1: [a]>", "#<E2: [E2]>"]
+nil: nil
+nil_inspect: "#<E3: #<E3:0x>>"
+empty: ["", "E4"]
+raise: raised KeyError: "in to_s"
+raise_inspect: raised KeyError: "in to_s"
+lines: ["two\nlines", "#<E6:\"two\\nlines\">"]
+rescued: raised E2: "[up]"
+message_of_its_own: ["m", "[a]"]
+singleton: ["own", "#<StandardError: own>"]
+detailed: "[a] (E1)"
+full: "[a] (E1)"
+eq: true
+many: ["[a]"]

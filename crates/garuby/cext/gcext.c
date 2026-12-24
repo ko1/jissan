@@ -718,7 +718,7 @@ num2long(VALUE v, const char *type, int is_unsigned)
     v = rb_to_int(v);
     const int fits = api->int_fits(v);
     if (fits == 1 || (fits == 2 && is_unsigned)) return api->int_value(v);
-    if (is_unsigned && strcmp(type, "unsigned long") == 0) rb_raise(rb_eRangeError, "bignum out of range of unsigned long");
+    if (is_unsigned && rb_absint_size(v, NULL) <= sizeof(long)) rb_raise(rb_eRangeError, "bignum out of range of %s", type);     /* (a negative one) */
     rb_raise(rb_eRangeError, "bignum too big to convert into '%s'", type);
 }
 API long rb_num2long(VALUE v) { return num2long(v, "long", 0); }
@@ -1707,7 +1707,8 @@ API void rb_extend_object(VALUE o, VALUE m) { ck(api->mix(rb_singleton_class(o),
 static void
 def_method(VALUE k, ID id, void *f, int arity, int vis)
 {
-    ck(api->def_method(k, id_in(id), f, f == (void *)rb_f_notimplement ? -1 : arity, vis));
+    const int none = f == (void *)rb_f_notimplement;
+    ck(api->def_method(k, id_in(id), f, none ? -1 : arity, vis | none << 2));
 }
 API void rb_define_method_id(VALUE k, ID id, void *f, int arity) { def_method(k, id, f, arity, 0); }
 API void rb_define_method(VALUE k, const char *name, void *f, int arity) { rb_define_method_id(k, rb_intern(name), f, arity); }
@@ -2169,6 +2170,8 @@ rb_io_gets(VALUE io)
 }
 API int rb_io_read_pending(rb_io_t *f) { (void)f; return 0; }
 API void rb_lastline_set(VALUE s) { rb_gv_set("$_", s); }
+/* (nil where IO has no `gets`: nobody has set it) */
+API VALUE rb_garuby_rs(void) { const VALUE v = rb_gv_get("$/"); return NIL_P(v) && !RESPONDS(rb_cIO, "for_fd") ? rb_default_rs : v; }
 API VALUE
 rb_io_open_descriptor(VALUE klass, int fd, int mode, VALUE path, VALUE timeout, struct rb_io_encoding *encoding)
 {

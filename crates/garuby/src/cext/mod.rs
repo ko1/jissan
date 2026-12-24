@@ -48,6 +48,8 @@ pub(crate) struct CextVm {
     /// The String of each Symbol that C asked for: like a Symbol, it lives for ever.
     symbols: FxMap<Sym, Value>,
     interned: Interned,
+    /// The builtin of `rb_f_notimplement`.
+    unimplemented: Option<Builtin>,
 }
 
 /// `rb_interned_str`: a String by its bytes and (the last byte of the key) encoding, as long as it lives.  The handles do not keep it:
@@ -131,6 +133,9 @@ impl CextVm {
             self.addresses.swap_remove(i);
         }
     }
+
+    /// Is `m` a method that an extension has not on this platform (`respond_to?` is false)?
+    pub(crate) fn is_unimplemented(&self, m: Method) -> bool { matches!((m, self.unimplemented), (Method::Builtin(b, ..), Some(u)) if std::ptr::fn_addr_eq(b, u)) }
 
     /// Has an extension been loaded?
     pub(crate) fn used(&self) -> bool { !self.libs.is_empty() }
