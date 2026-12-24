@@ -316,6 +316,24 @@ class Time
   def ctime = asctime
 
   # "+0900" (colons 0), "+09:00" (1), "+09:00:00" (2).
+  def __iso
+    wd = (wday + 6) % 7 + 1
+    wk = (__yday - wd + 10) / 7
+    y = year
+    weeks = lambda do |yy|
+      jan1 = (Time.utc(yy, 1, 1).wday + 6) % 7 + 1
+      jan1 == 4 || (jan1 == 3 && (yy % 4 == 0 && (yy % 100 != 0 || yy % 400 == 0))) ? 53 : 52
+    end
+    if wk < 1
+      y -= 1
+      wk = weeks.call(y)
+    elsif wk > weeks.call(y)
+      y += 1
+      wk = 1
+    end
+    [y, wk]
+  end
+
   def __zstr(colons)
     o = @off
     sign = o < 0 ? "-" : "+"
@@ -323,6 +341,7 @@ class Time
     h = (o / 3600).to_s.rjust(2, "0")
     m = (o % 3600 / 60).to_s.rjust(2, "0")
     s = (o % 60).to_s.rjust(2, "0")
+    return "#{sign}#{h}" + (s != "00" ? ":#{m}:#{s}" : m != "00" ? ":#{m}" : "") if colons >= 3
     colons == 0 ? "#{sign}#{h}#{m}" : colons == 1 ? "#{sign}#{h}:#{m}" : "#{sign}#{h}:#{m}:#{s}"
   end
 
@@ -350,29 +369,49 @@ class Time
         i += 1
       end
       width = nil
+      wtext = +""
       while fmt[i] && fmt[i] >= "0" && fmt[i] <= "9" && i + 1 < fmt.size
         width = (width || 0) * 10 + fmt[i].ord - 48
+        wtext << fmt[i]
         i += 1
       end
       f = fmt[i]
       i += 1
-      if colons > 0 && f != "z"
+      if colons > 0 && (f != "z" || width || !flags.empty?)
         out << "%" << fmt[start, i - start]
         next
       end
+      if width && width > 2147483647
+        raise ArgumentError, "invalid format: %" + flags + wtext + f if f == "%"
+        out << "%" << flags << wtext << f
+        next
+      end
+      if width && width > 3932160 && !(flags.include?("-") && !"NzcL".include?(f))
+        raise Errno::ERANGE, "%" + flags + wtext + f
+      end
+      width = nil if width && width > 3932160
       if (f == "N" || f == "L") && !width.nil?
         d = @nsec.to_s.rjust(9, "0")
         out << (width <= 9 ? d[0, width] : d.ljust(width, "0"))
         next
       end
+      if (!width.nil? || !flags.empty?) && !"YCymdeHMSjuwIlkLNFTDzZsnt%aAbBhpPcxXrRUWVGgv".include?(f)
+        out << "%" << flags << wtext << f
+        next
+      end
       if !width.nil? || !flags.empty?
         v = strftime("%" + f)
-        v = v.upcase if flags.include?("^")
-        if flags.include?("-")
+        defs = {"d" => [2, "0"], "e" => [2, " "], "H" => [2, "0"], "M" => [2, "0"], "S" => [2, "0"], "m" => [2, "0"],
+                "y" => [2, "0"], "Y" => [1, "0"], "C" => [2, "0"], "I" => [2, "0"], "k" => [2, " "], "l" => [2, " "], "j" => [3, "0"],
+                "L" => [3, "0"], "u" => [1, "0"], "w" => [1, "0"], "U" => [2, "0"], "W" => [2, "0"], "V" => [2, "0"], "g" => [2, "0"], "G" => [1, "0"]}[f]
+        if defs
           v = v.sub(/\A[0 ]+(?=.)/, "")
-        elsif width && v.size < width
-          numeric = "YCymdeHMSjuwIlkL".include?(f) && !flags.include?("_")
-          v = v.rjust(width, (numeric && !flags.include?("_")) || flags.include?("0") ? "0" : " ")
+          pad = flags.include?("_") ? " " : flags.include?("0") ? "0" : defs[1]
+          v = v.rjust(width || defs[0], pad) unless flags.include?("-")
+        else
+          v = v.upcase if flags.include?("^")
+          v = (f == "p" || f == "Z" ? v.downcase : v.upcase) if flags.include?("#")
+          v = v.rjust(width, flags.include?("0") ? "0" : " ") if width && (!flags.include?("-") || "Nzcv".include?(f))
         end
         out << v
         next
@@ -405,6 +444,22 @@ class Time
              when "Z" then zone.to_s
              when "s" then @sec.to_s
              when "%" then "%"
+             when "G" then __iso[0].to_s
+             when "g" then (__iso[0] % 100).to_s.rjust(2, "0")
+             when "V" then __iso[1].to_s.rjust(2, "0")
+             when "v" then strftime("%e-%^b-%4Y")
+             when "n" then "\n"
+             when "t" then "\t"
+             when "k" then hour.to_s.rjust(2, " ")
+             when "l" then ((hour + 11) % 12 + 1).to_s.rjust(2, " ")
+             when "P" then hour < 12 ? "am" : "pm"
+             when "c" then strftime("%a %b %e %H:%M:%S %Y")
+             when "x" then strftime("%m/%d/%y")
+             when "X" then strftime("%H:%M:%S")
+             when "r" then strftime("%I:%M:%S %p")
+             when "R" then strftime("%H:%M")
+             when "U" then ((__yday - 1 + 7 - wday) / 7).to_s.rjust(2, "0")
+             when "W" then ((__yday - 1 + 7 - (wday + 6) % 7) / 7).to_s.rjust(2, "0")
              else "%" + f
              end
     end

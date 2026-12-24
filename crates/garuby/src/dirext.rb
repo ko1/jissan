@@ -136,6 +136,7 @@ class Dir
 
   def self.empty?(path)
     path = File.path(path)
+    raise Errno::ENOENT.new(path, "rb_dir_s_empty_p") unless File.exist?(path)
     File.directory?(path) && children(path).empty?
   end
 

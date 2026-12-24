@@ -225,15 +225,25 @@ class File
   end
 
   def self.__time(path, which)
-    s = stat(path)
-    s.__send__(which)
+    stat(path).__send__(which)
+  rescue Errno::ENOENT => e
+    raise Errno::ENOENT.new(e.message[/ - (.*)\z/m, 1], "rb_file_s_#{which}")
   end
 
   def self.mtime(path) = __time(path, :mtime)
   def self.atime(path) = __time(path, :atime)
   def self.ctime(path) = __time(path, :ctime)
 
-  def self.ftype(path) = lstat(path).ftype
+  def self.ftype(path)
+    lstat(path).ftype
+  rescue Errno::ENOENT => e
+    raise Errno::ENOENT.new(e.message[/ - (.*)\z/m, 1], "rb_file_s_ftype")
+  end
+
+  def self.birthtime(path)
+    raise Errno::ENOENT.new(IO.__path(path), "rb_file_s_birthtime") unless File.exist?(path)
+    raise NotImplementedError, "birthtime() function is unimplemented on this machine"
+  end
 
   def self.identical?(a, b)
     x = __st(a)
@@ -250,6 +260,13 @@ class File
     p = expand_path(path(path), dir && path(dir))
     r = __file_realpath(p)
     return r unless r.is_a?(Integer)
+    acc = +""
+    p.split("/").each do |c|
+      next if c.empty?
+      acc << "/" << c
+      break if acc == p
+      raise Errno::ENOENT.new(acc, "realpath_rec") unless File.exist?(acc) || File.symlink?(acc)
+    end
     base = __file_realpath(dirname(p))
     __chk(base, p, "rb_check_realpath_internal")
     join(base, basename(p))
@@ -295,7 +312,23 @@ class File
 
   def self.lchmod(*) = raise(NotImplementedError, "lchmod() function is unimplemented on this machine")
 
-  def self.chown(owner, group, *paths) = paths.size
+  def self.chown(owner, group, *paths)
+    paths.each do |x|
+      path = IO.__path(x)
+      raise Errno::ENOENT.new(path, "apply2files") unless File.exist?(path)
+    end
+    paths.size
+  end
+
+  def self.lchown(owner, group, *paths)
+    paths.each do |x|
+      path = IO.__path(x)
+      raise Errno::ENOENT.new(path, "apply2files") unless File.symlink?(path) || File.exist?(path)
+    end
+    paths.size
+  end
+
+  def self.lutime(atime, mtime, *paths) = utime(atime, mtime, *paths)
 
   def self.utime(atime, mtime, *paths)
     paths.each do |p|
@@ -324,7 +357,12 @@ class File
   end
 
   def self.umask(*) = 0o022
-  def self.mkfifo(*) = raise(NotImplementedError, "mkfifo() function is unimplemented on this machine")
+  def self.mkfifo(path, mode = 0o666)
+    path = IO.__path(path)
+    r = __file_mkfifo(path, mode)
+    raise (Errno.__class_of(r) || SystemCallError).new(path, "rb_file_s_mkfifo") if r
+    0
+  end
 end
 
 module FileTest

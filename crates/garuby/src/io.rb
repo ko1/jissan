@@ -83,6 +83,16 @@ class IO
 
   def self.for_fd(*args, **opts) = new(*args, **opts)
 
+  def self.__kopen(*args, **opts, &blk) # Kernel#open: not the (redefinable) File.open
+    io = new(*args, **opts)
+    return io unless blk
+    begin
+      blk.call(io)
+    ensure
+      io.close unless io.closed?
+    end
+  end
+
   def self.open(*args, **opts)
     io = new(*args, **opts)
     return io unless block_given?
@@ -153,17 +163,40 @@ class IO
   end
 
   def self.select(r, w = nil, e = nil, timeout = nil)
-    # Files and pipes are taken as ready (a blocking read waits): docs/io.md.
-    [r || [], w || [], []]
+    r ||= []
+    w ||= []
+    raise ArgumentError, "time interval must not be negative" if timeout && timeout < 0
+    ms = timeout ? (timeout * 1000).ceil : -1
+    io = ->(x) { x.is_a?(IO) ? x : (x.respond_to?(:to_io) ? x.to_io : raise(TypeError, "no implicit conversion of #{x.class} into IO")) }
+    ri = r.map(&io)
+    wi = w.map(&io)
+    # One pass without waiting; if nothing is ready, wait on the first of them in slices.
+    deadline = timeout ? Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout : nil
+    loop do
+      rr = r.select.with_index { |_, i| __io_ready(ri[i], 1, 0) }
+      ww = w.select.with_index { |_, i| __io_ready(wi[i], 4, 0) }
+      return [rr, ww, []] unless rr.empty? && ww.empty?
+      left = deadline ? deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC) : nil
+      return nil if left && left <= 0
+      sleep(left ? [left, 0.005].min : 0.005)
+    end
   end
 
   def self.__path(path)
-    path = path.to_path if !path.is_a?(String) && path.respond_to?(:to_path)
-    path.is_a?(String) ? path : (path.respond_to?(:to_str) ? path.to_str : raise(TypeError, "no implicit conversion of #{path.nil? ? "nil" : path.class} into String"))
+    return path if path.is_a?(String)
+    %i[to_path to_str].each do |m|
+      next unless path.respond_to?(m, true)
+      r = path.__send__(m)
+      return r if r.is_a?(String)
+      raise TypeError, "can't convert #{path.class} into String (#{path.class}##{m} gives #{r.nil? ? "NilClass" : r.class})"
+    end
+    raise TypeError, "no implicit conversion of #{path.nil? ? "nil" : path.class} into String"
   end
 
   def self.read(path, length = nil, offset = nil, mode: nil, **opts)
+    path = IO.__path(path)
     raise ArgumentError, "negative length #{length} given" if length && length < 0
+    raise ArgumentError, "negative offset #{offset} given" if offset && offset < 0
     File.open(path, mode || "r", **opts) do |f|
       f.seek(offset) if offset
       length ? f.read(length) : f.read
@@ -171,6 +204,7 @@ class IO
   end
 
   def self.binread(path, length = nil, offset = nil)
+    path = IO.__path(path)
     raise ArgumentError, "negative length #{length} given" if length && length < 0
     File.open(path, "rb") do |f|
       f.seek(offset) if offset
@@ -179,6 +213,7 @@ class IO
   end
 
   def self.write(path, data, offset = nil, mode: nil, perm: nil, **opts)
+    path = IO.__path(path)
     mode ||= offset ? File::WRONLY | File::CREAT : "w"
     File.open(path, mode, perm, **opts) do |f|
       f.seek(offset) if offset
@@ -189,6 +224,7 @@ class IO
   def self.binwrite(path, data, offset = nil, **opts) = write(path, data, offset, **{mode: offset ? File::WRONLY | File::CREAT : "wb"}.merge(opts))
 
   def self.readlines(path, *args, chomp: false, **opts)
+    path = IO.__path(path)
     File.open(path, "r", **opts) { |f| f.readlines(*args, chomp: chomp) }
   end
 
@@ -344,7 +380,16 @@ class IO
   end
 
   def syswrite(s) = write(s)
-  def write_nonblock(s, exception: true) = write(s)
+  def write_nonblock(s, exception: true)
+    s = s.to_s
+    unless __io_ready(self, 4, 0)
+      return :wait_writable unless exception
+      raise IO::EAGAINWaitWritable, "write would block"
+    end
+    # A pipe that polls writable has room for at least PIPE_BUF (4096) bytes.
+    s = s.byteslice(0, 4096) if s.bytesize > 4096 && !stat.file?
+    write(s)
+  end
 
   def pos = __io_tell(self)
   alias tell pos
@@ -404,6 +449,11 @@ class IO
   def sysread(maxlen, outbuf = nil) = readpartial(maxlen, outbuf)
 
   def read_nonblock(maxlen, outbuf = nil, exception: true)
+    raise ArgumentError, "negative length #{maxlen} given" if maxlen < 0
+    if maxlen > 0 && !__io_ready(self, 1, 0)
+      return :wait_readable unless exception
+      raise IO::EAGAINWaitReadable, "read would block"
+    end
     s = __io_readpartial(self, maxlen)
     if s.nil?
       return nil unless exception
@@ -529,11 +579,16 @@ class IO
   def writable? = (__io_flags(self) & 2) != 0
   private :writable?
 
-  def wait_readable(timeout = nil) = self
-  def wait_writable(timeout = nil) = self
+  def initialize_copy(other)
+    fl = __io_flags(other)
+    acc = (fl & 1) != 0 && (fl & 2) != 0 ? 2 : (fl & 2) != 0 ? 1 : 0
+    __io_fdopen(self, __io_dupfd(other), acc, true, other.path)
+    self
+  end
+
+  def wait_readable(timeout = nil) = __io_ready(self, 1, timeout ? (timeout * 1000).ceil : -1) ? self : nil
+  def wait_writable(timeout = nil) = __io_ready(self, 4, timeout ? (timeout * 1000).ceil : -1) ? self : nil
   def wait(*) = self
-  def nread = 0
-  def ready? = true
 end
 
 class File < IO
@@ -610,6 +665,6 @@ module Kernel
     if path.is_a?(String) && path.start_with?("|")
       return IO.popen(path[1..], *args, **opts, &blk)
     end
-    File.open(path, *args, **opts, &blk)
+    File.__kopen(path, *args, **opts, &blk)
   end
 end

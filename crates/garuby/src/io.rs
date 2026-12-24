@@ -136,6 +136,9 @@ impl IoData {
 
     /// Whatever is there, after waiting for at least one byte (`readpartial`); empty at the end of the file.
     pub fn read_partial(&mut self, n: usize) -> std::io::Result<Vec<u8>> {
+        if n == 0 {
+            return Ok(Vec::new());
+        }
         if self.unread() == 0 {
             self.fill()?;
         }
@@ -467,6 +470,24 @@ pub fn define_helpers(vm: &mut Vm) {
         *slot = d;
         Ok(Value::NIL)
     });
+    // __io_dupfd(io): a new fd (dup(2)) of the IO's file, for IO#dup.
+    vm.def_private(k, "__io_dupfd", 1, |vm, a| {
+        use std::os::fd::{AsFd, IntoRawFd};
+        let d = open_io(vm, vm.arg(&a, 0))?;
+        let r = match d.std {
+            1 => std::io::stdout().as_fd().try_clone_to_owned(),
+            2 => std::io::stderr().as_fd().try_clone_to_owned(),
+            3 => std::io::stdin().as_fd().try_clone_to_owned(),
+            _ => match d.file.as_ref().or(d.wfile.as_ref()) {
+                Some(f) => f.as_fd().try_clone_to_owned(),
+                None => return errno_error(vm, 9, None, None),
+            },
+        };
+        match r {
+            Ok(fd) => Ok(fix(fd.into_raw_fd() as i64)),
+            Err(e) => errno_error(vm, e.raw_os_error().unwrap_or(5) as i64, None, None),
+        }
+    });
     vm.def_private(k, "__io_flags", 1, |vm, a| {
         let d = vm.heap.external::<IoData>(vm.arg(&a, 0));
         Ok(fix(d.map_or(0, IoData::flags)))
@@ -487,6 +508,17 @@ pub fn define_helpers(vm: &mut Vm) {
     vm.def_private(k, "__io_fd", 1, |vm, a| {
         let d = open_io(vm, vm.arg(&a, 0))?;
         Ok(fix(d.fd()))
+    });
+    // __io_ready(io, events, ms): true if readable (1) / writable (4) within ms (-1: wait); buffered input counts.
+    vm.def_private(k, "__io_ready", 3, |vm, a| {
+        let events = int(vm, &a, 1)? as i16;
+        let ms = int(vm, &a, 2)? as i32;
+        let d = open_io(vm, vm.arg(&a, 0))?;
+        if events == 1 && d.unread() > 0 {
+            return Ok(Value::TRUE);
+        }
+        let fd = d.fd() as i32;
+        Ok(if crate::io_fd::ready(fd, events, ms) { Value::TRUE } else { Value::FALSE })
     });
     vm.def_private(k, "__io_path", 1, |vm, a| {
         let p = vm.heap.external::<IoData>(vm.arg(&a, 0)).and_then(|d| d.path.clone());
@@ -903,16 +935,22 @@ pub fn define_path_helpers(vm: &mut Vm) {
     // __file_utime(path, atime, mtime) in seconds (Float or Integer); nil is "now".
     vm.def_private(k, "__file_utime", 3, |vm, a| {
         let p = vm.bytes_arg(&a, 0)?;
-        let secs = |v: Value| -> std::time::SystemTime {
+        let secs = |v: Value| -> Option<std::time::SystemTime> {
             let f = if v.is_fixnum() { v.as_fixnum() as f64 } else { vm.float_of(v).unwrap_or(0.0) };
-            if f >= 0.0 { std::time::UNIX_EPOCH + std::time::Duration::from_secs_f64(f) } else { std::time::UNIX_EPOCH - std::time::Duration::from_secs_f64(-f) }
+            let d = std::time::Duration::try_from_secs_f64(f.abs()).ok()?;
+            if f >= 0.0 { std::time::UNIX_EPOCH.checked_add(d) } else { std::time::UNIX_EPOCH.checked_sub(d) }
         };
-        let (at, mt) = (if vm.arg(&a, 1) == Value::NIL { std::time::SystemTime::now() } else { secs(vm.arg(&a, 1)) }, if vm.arg(&a, 2) == Value::NIL { std::time::SystemTime::now() } else { secs(vm.arg(&a, 2)) });
+        let when = |v: Value| if v == Value::NIL { Some(std::time::SystemTime::now()) } else { secs(v) };
+        let (Some(at), Some(mt)) = (when(vm.arg(&a, 1)), when(vm.arg(&a, 2))) else {
+            return err(ClassId::RANGE_ERROR, "time out of range".to_string());
+        };
         status(std::fs::File::open(os(&p)).and_then(|f| f.set_times(std::fs::FileTimes::new().set_accessed(at).set_modified(mt))))
     });
     vm.def_private(k, "__file_mkfifo", 2, |vm, a| {
-        let _ = (vm.bytes_arg(&a, 0)?, int(vm, &a, 1)?);
-        err(ClassId::NOT_IMPLEMENTED_ERROR, "mkfifo() function is unimplemented on this machine")
+        let p = vm.bytes_arg(&a, 0)?;
+        let m = int(vm, &a, 1)?;
+        let Ok(c) = std::ffi::CString::new(p) else { return err(ClassId::ARGUMENT_ERROR, "string contains null byte".to_string()) };
+        status(crate::io_fd::make_fifo(&c, m as u32))
     });
     crate::dirglob::define(vm);
 }

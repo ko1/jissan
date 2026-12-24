@@ -1430,6 +1430,7 @@ fn dup_with(vm: &mut Vm, a: Args, hook: Option<Sym>) -> Result {
             let d = *vm.heap.binding(r).unwrap();
             vm.new_binding(class, d)
         }
+        HeapKind::Io => vm.new_external(class, crate::io::IoData::default()),
         _ => return err(ClassId::TYPE_ERROR, format!("can't dup {}", vm.class_name(class))),
     };
     vm.heap.copy_slots(vm.recv(&a), copy);
