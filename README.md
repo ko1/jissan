@@ -1,6 +1,6 @@
 # JISSAN / BASSAN / garuby
 
-garuby is a Ruby implementation in Rust: an interpreter on an SSA-based register bytecode, a
+garuby is a Ruby implementation in Rust: an interpreter (OBVM) on a register bytecode made from an SSA form, a
 JIT compiler to x86-64 with a backend of its own, and a precise moving GC.
 
 ```
@@ -31,7 +31,7 @@ target/release/garuby prog.rb a b          # ARGV == ["a", "b"]
 target/release/garuby --jit prog.rb        # the JIT is off unless asked for (also GARUBY_JIT=1)
 target/release/garuby -e 'p 1 + 2'
 target/release/garuby --dump prog.rb       # the BASSAN code
-target/release/garuby --dump-code prog.rb  # the linear code the interpreter runs
+target/release/garuby --dump-code prog.rb  # OBASSAN, the bytecode the interpreter runs
 target/release/garuby --jit --jit-dump=kassan,tossan,asm prog.rb   # what the JIT makes (to stderr)
 GARUBY_JIT_STATS=1 target/release/garuby --jit prog.rb             # what it compiled, and its exits
 ```
