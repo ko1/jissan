@@ -172,8 +172,8 @@
 1 builtins.rs caller: `arr` new_string
 1 builtins.rs caller: `lines` new_array
 1 builtins.rs caller: `r` new_string
-1 builtins.rs check_funcall: `call` call
-1 builtins.rs check_funcall: `recv` (param impl Fn(&Vm) -> Value) -> 3783 send -> use 3784
+1 builtins.rs check_funcall_id: `call` call
+1 builtins.rs check_funcall_id: `recv` (param impl Fn(&Vm) -> Value) -> 3795 send -> use 3796
 1 builtins.rs class_method_visibility: `meta` set_visibility
 1 builtins.rs classes: `class` new_array
 1 builtins.rs classes: `inherit` load_ext_for
@@ -651,7 +651,7 @@
 1 vm.rs send_kw: `args` call_kw
 1 vm.rs send_kw: `recv` call_kw
 1 vm.rs send_op_other: `r` invoke
-1 vm.rs send_with_proc: `h` send_kw
+1 vm.rs send_with_proc: `h` send_as
 1 vm.rs set_constant: `v` lazy_names
 1 vm.rs set_global_checked: `t` exc_set_backtrace
 1 vm.rs set_global_checked: `tn` exc_set_backtrace

@@ -35,6 +35,9 @@ static VALUE t_protect(VALUE self)
     if (state) { const VALUE e = rb_errinfo(); rb_set_errinfo(Qnil); return rb_ary_new_from_args(4, own, x.a, x.b, e); }
     return own;
 }
+/* `$!` as rb_protect left it: is it seen after the method? */
+static VALUE raise_it(VALUE a) { rb_raise(rb_eIndexError, "left"); return a; }
+static VALUE t_leave_errinfo(VALUE self) { int state; rb_protect(raise_it, Qnil, &state); return rb_obj_class(rb_errinfo()); }
 static VALUE block(RB_BLOCK_CALL_FUNC_ARGLIST(y, data)) { VALUE own = str(9); churn(); rb_ary_push(data, rb_ary_new_from_args(2, y, own)); return own; }
 static VALUE t_block(VALUE self, VALUE list) { VALUE log = rb_ary_new(); VALUE r = rb_block_call(list, rb_intern("map"), 0, NULL, block, log); return rb_ary_new_from_args(2, r, log); }
 static int each(VALUE k, VALUE v, VALUE acc) { VALUE own = rb_sprintf("%"PRIsVALUE"=%"PRIsVALUE, k, v); churn(); rb_ary_push(acc, own); return ST_CONTINUE; }
@@ -142,6 +145,7 @@ Init_cext_gc_test(void)
     rb_define_module_function(m, "ensure", t_ensure, 0);
     rb_define_module_function(m, "rescue", t_rescue, 0);
     rb_define_module_function(m, "protect", t_protect, 0);
+    rb_define_module_function(m, "leave_errinfo", t_leave_errinfo, 0);
     rb_define_module_function(m, "block", t_block, 1);
     rb_define_module_function(m, "foreach", t_foreach, 1);
     rb_define_module_function(m, "foreach_raise", t_foreach_raise, 1);

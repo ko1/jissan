@@ -247,10 +247,10 @@ heap3-checks で、整数をポインタに戻す所を 10 → 6 にした（Mir
 | 5・6 | `words`・`bytes` | C の（番地、長さ）を slice に | C のメモリ | 1 語ずつ C の関数で読む | A: 引数 1 つごとに C の呼び出し。`unsafe` は 1 のまま残る |
 | 7 | `read` | 登録された C の変数と、C の stack の語を読む | Rust のオブジェクトではないメモリ | frame が受け取った handle を全部記録し、抜けるまで生かす（最初の設計） | M: 1 回の長い呼び出しで捨てた object が全部残る（docs/cext.md 1.2） |
 | 8 | `mark_running_stack` の `asm!` | callee-saved の register を読む | asm | C の `__builtin_unwind_init` | A: C の側に移るだけ |
-| 9 | `mark` | 回収中の `Collector` を得る（`rb_gc_mark`） | 生ポインタの参照外し | `dmark` に list を作らせ、戻ってから印を付ける | A: 印ごとに 1 語の追加と `Vec` の伸び。可能だが、得るものは `unsafe` 1 つ |
+| 9 | `tracer` | 回収中の `Collector` を得る（`rb_gc_mark`、`dmark` の中の型と struct の読み取り） | 生ポインタの参照外し | `dmark` に list を作らせ、戻ってから印を付ける | A: 印ごとに 1 語の追加と `Vec` の伸び。可能だが、得るものは `unsafe` 1 つ |
 | 10・15 | `trace`・`free` | 拡張の `dmark` / `dfree` を呼ぶ | #3 と同じ | — | — |
 | 11・12・13 | `open`・`symbol` | `dlopen`・`dlerror`・`dlsym` | FFI | `libloading` crate | A: `unsafe` が crate の中に移るだけ |
-| 14 | `swap_top` | C の thread-local を入れ替える（Fiber の切り替え） | FFI | — | — |
+| 14 | `swap` | C の thread-local 2 つ（いちばん内側の setjmp と `rb_exec_recursive` の列）を入れ替える（Fiber の切り替え） | FFI | — | — |
 
 ### 5.1 守らせていること / いないこと
 

@@ -231,8 +231,10 @@ impl Vm<'_> {
     }
 
     fn key_hash_other(&mut self, k: Value, top: usize) -> Result<u64> {
-        match self.lookup(self.class_of(k), intern("hash")) {
-            Some(Method::Builtin(..)) | None => Ok(mix(self.heap.identity(k) as u64)),
+        let hash = intern("hash");
+        match self.lookup(self.class_of(k), hash) {
+            None => Ok(mix(self.heap.identity(k) as u64)),
+            Some(Method::Builtin(_, _, _, m)) if m == hash => Ok(mix(self.heap.identity(k) as u64)),
             Some(_) => {
                 let h = self.send(k, intern("hash"), &[], top)?;
                 if let Some(b) = self.bignum_of(h) {
@@ -308,8 +310,10 @@ impl Vm<'_> {
         if self.heap.range(a).is_some() && self.heap.range(b).is_some() && self.class_of(a) == ClassId::RANGE {
             return Ok(crate::array::range_same(self, a, b, top, true)?.truthy());
         }
-        match self.lookup(self.class_of(a), intern("eql?")) {
-            Some(Method::Builtin(..)) | None => Ok(false),
+        let eql = intern("eql?");
+        match self.lookup(self.class_of(a), eql) {
+            None => Ok(false),
+            Some(Method::Builtin(_, _, _, m)) if m == eql => Ok(false),
             Some(_) => Ok(self.send(a, intern("eql?"), &[b], top)?.truthy()),
         }
     }
@@ -480,7 +484,7 @@ pub(crate) fn dig(vm: &mut Vm, a: &Args, getter: fn(&mut Vm, Args) -> Result) ->
     // A value with no `dig` but a `method_missing` of its own gets the call (CRuby's rb_check_funcall).
     let dig = intern("dig");
     let c = vm.class_of(v);
-    if vm.lookup(c, dig).is_none() && matches!(vm.lookup(c, intern("method_missing")), Some(Method::Builtin(..)) | None) {
+    if vm.lookup(c, dig).is_none() && vm.is_default(c, intern("method_missing")) {
         let n = vm.class_name(vm.real_class(c)).to_string();
         return err(ClassId::TYPE_ERROR, format!("{n} does not have #dig method"));
     }

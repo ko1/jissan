@@ -14,6 +14,8 @@
 - [ ] `[P1][M]` 要旨: rails 束 1D。`File.open`・`Dir.glob`・IO の object、`IOError` ほかの定数 46 個、小さい method。同 `repro/file1.rb`。rails-1d が作業中。
 - [ ] `[P1][M]` 要旨: rails 束 2、encoding の残り（enc-1 の後）。byte 単位の `read(n)` と `unpack`、UTF-16LE / BE、`encode(xml: :attr)`、`Random.urandom` の長さ。確かめ: tzinfo の全時間帯が読める。
 - [ ] `[P1][L]` 要旨: rails 束 3、正規表現の本物。railsbench の 1,078 個のうち 63 個がコンパイルできず、step の上限にも当たる（エラー表示の道で 1 回）。同 `tables/regexps.txt`・`tools/check_regexps.rb`。下の「本物の Regexp をいつ作るか」の答えにあたる。
+- [ ] `[P2][M]` 要旨: Integer 以外の Range の反復（`(Date.new(..)..Date.new(..)).each`・`succ` を持つ object・`to_a`・`step`）が actual TypeError「can't iterate from Date」・expected 反復する（cext-1 12-24、C 拡張の試験で見つけた。array.rs の Range#each・`range_to_vec`）。Rails は日付の範囲で使う
+- [ ] `[P3][S]` 要旨: backtrace に `Proc#call` の frame が出る（actual `'Proc#call'` の行がある・expected 無い。cext-1 12-24、`rb_funcall(proc, "call")`）
 - [ ] `[P1][L]` 要旨: rails 束 4、CRuby の C API の互換層（user 2026-12-24「B いきましょう　koruby と同じ感じでいいかな」、docs/rails-plan.md「C 拡張」）。段 1: 仕組みと racc・json（cext-1 が作業中。strscan は Onigmo の構造体を使うので選ばない）。段 2: sqlite3・bigdecimal・digest・psych・date・openssl・escape。段 3: nokogiri・etc・zlib・io/console・socket。要る関数の数は trials の `tables/capi-cumulative.tsv`。
 - [ ] `[P1][S]` 要旨: `RUBY_ENGINE` を `"ruby"` に、`RUBY_DESCRIPTION` に garuby を残す（koruby と同じ、2026-12-24。rails-1d が作業中）。確かめ: `require "active_support"` で concurrent-ruby が `SynchronizedMapBackend` を選ばない。
 - [ ] `[P2][M]` 要旨: rails 束 5。Pathname（`require "pathname"` は通るが `Pathname.new("/a")` が ArgumentError）。段 3 までの拡張の骨組み。

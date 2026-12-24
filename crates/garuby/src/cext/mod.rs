@@ -34,8 +34,11 @@ pub(crate) struct CextVm {
     numbers: FxMap<(usize, i32), u32>,
     /// The allocators (`rb_define_alloc_func`); 0: undefined.
     allocs: FxMap<ClassId, usize>,
-    /// The variables of `rb_gc_register_address`.
+    /// The variables of `rb_gc_register_address` (as often as they were registered).
     addresses: Vec<usize>,
+    /// The core's own methods that the program put others in place of: what `rb_str_*` and
+    /// the like do, whoever redefined `String#<<`.
+    replaced: FxMap<(ClassId, Sym), Method>,
     /// The libraries loaded: (path, handle).
     libs: Vec<(String, usize)>,
     /// The error that C is on its way out with.
@@ -55,7 +58,17 @@ struct CFrame {
     break_tag: Word,
     /// Buffers C got that go with the frame: `RARRAY_CONST_PTR`'s, `ALLOCV`'s.
     #[allow(clippy::box_collection)] // (most calls have none: one word to write)
-    buffers: Option<Box<Vec<Box<[Word]>>>>,
+    buffers: Option<Box<Vec<Buffer>>>,
+    /// Where the arguments are (C may write to them), and how many.
+    argv: (usize, usize),
+}
+
+struct Buffer {
+    /// The Array whose elements these are now; 0: `ALLOCV`'s.
+    of: Word,
+    /// The elements in use; the rest is room for when the Array grows.
+    len: usize,
+    words: Box<[Word]>,
 }
 
 /// The calls of extensions in an execution context.
@@ -76,18 +89,30 @@ impl CtxExt {
             Some(sp) => ffi::mark_stack(c, sp, self.base),
             None => ffi::mark_running_stack(c, self.base),
         }
-        for w in self.frames.iter().flat_map(|f| f.buffers.iter()).flat_map(|b| b.iter()).flat_map(|b| b.iter()) {
+        for w in self.frames.iter().flat_map(|f| f.buffers.iter()).flat_map(|b| b.iter()).flat_map(|b| b.words.iter()) {
             c.mark_word(*w);
+        }
+        for f in &self.frames {
+            ffi::mark_stack(c, f.argv.0, f.argv.0 + 8 * f.argv.1);
         }
     }
 }
 
 impl CextVm {
     /// The roots that belong to no context.
-    pub(crate) fn trace(&self, c: &mut Collector) {
+    pub(crate) fn trace(&mut self, c: &mut Collector) {
         c.mark_permanent();
+        for at in ffi::taken_back() {
+            self.unregister(at);
+        }
         self.addresses.iter().for_each(|&at| ffi::mark_address(c, at));
     }
+    fn unregister(&mut self, at: usize) {
+        if let Some(i) = self.addresses.iter().rposition(|&x| x == at) {
+            self.addresses.swap_remove(i);
+        }
+    }
+
     /// Has an extension been loaded?
     pub(crate) fn used(&self) -> bool { !self.libs.is_empty() }
 }
@@ -97,9 +122,10 @@ pub(crate) fn around_switch(vm: &mut Vm, switch: impl FnOnce(&mut Vm)) {
     if !vm.cext.used() {
         return switch(vm);
     }
-    let top = ffi::swap_top(0);
+    let mut own = ffi::FiberState::default();
+    ffi::swap(&mut own);
     switch(vm);
-    ffi::swap_top(top);
+    ffi::swap(&mut own);
 }
 
 // --- a struct of an extension
@@ -211,7 +237,7 @@ fn call(vm: &mut Vm, a: Args, n: usize) -> Result {
         let args = vm.new_array(args);
         vm.push_root(args);
         let w = word(vm, args);
-        let r = run(vm, a, method, m, &[w], this);
+        let r = run(vm, a, method, m, &mut [w], this);
         vm.pop_root();
         return r;
     }
@@ -220,15 +246,15 @@ fn call(vm: &mut Vm, a: Args, n: usize) -> Result {
         for (i, w) in few[..a.argc].iter_mut().enumerate() {
             *w = word(vm, vm.arg(&a, i));
         }
-        return run(vm, a, method, m, &few[..a.argc], this);
+        return run(vm, a, method, m, &mut few[..a.argc], this);
     }
-    let many: Vec<Word> = (0..a.argc).map(|i| word(vm, vm.arg(&a, i))).collect();
-    run(vm, a, method, m, &many, this)
+    let mut many: Vec<Word> = (0..a.argc).map(|i| word(vm, vm.arg(&a, i))).collect();
+    run(vm, a, method, m, &mut many, this)
 }
 
 /// Enters C.  The objects of `argv` and `this` are rooted by the caller.
 #[inline(always)]
-fn run(vm: &mut Vm, a: Args, method: u32, m: CMethod, argv: &[Word], this: Word) -> Result {
+fn run(vm: &mut Vm, a: Args, method: u32, m: CMethod, argv: &mut [Word], this: Word) -> Result {
     vm.check_native_stack()?;
     if vm.ec.cext.frames.is_empty() {
         vm.ec.cext.base = native_sp();
@@ -238,7 +264,7 @@ fn run(vm: &mut Vm, a: Args, method: u32, m: CMethod, argv: &[Word], this: Word)
     if errinfo != Value::NIL {
         vm.push_root(errinfo);
     }
-    vm.ec.cext.frames.push(CFrame { a, method, kw: a.kw, break_tag: 0, buffers: None });
+    vm.ec.cext.frames.push(CFrame { a, method, kw: a.kw, break_tag: 0, buffers: None, argv: (argv.as_ptr().expose_provenance(), argv.len()) });
     let r = ffi::enter(vm, m.f, m.arity, argv, this);
     vm.ec.cext.frames.pop();
     let errinfo = if errinfo != Value::NIL { vm.pop_root() } else { Value::NIL };
@@ -290,11 +316,14 @@ pub(crate) fn alloc_func(vm: &Vm, c: ClassId) -> Option<usize> {
 #[inline(never)]
 pub(crate) fn allocate(vm: &mut Vm, c: ClassId, top: usize) -> Result {
     let f = alloc_func(vm, c).expect("a class without an allocator");
-    with_frame(vm, top, |vm, a| run(vm, a, 0, CMethod { f, arity: 0 }, &[], Value::class(c).raw()))
+    with_frame(vm, top, |vm, a| run(vm, a, 0, CMethod { f, arity: 0 }, &mut [], Value::class(c).raw()))
 }
 
 /// `rb_obj_alloc`: an instance of `c` without `initialize`, whatever its `allocate` is.
 fn instance_of(vm: &mut Vm, c: ClassId, top: usize) -> Result {
+    if vm.classes[c.0 as usize].is_module {
+        return err(ClassId::TYPE_ERROR, "wrong argument type Module (expected Class)");
+    }
     with_frame(vm, top, |vm, a| {
         vm.ec.regs[a.at] = Value::class(c);
         crate::builtins::class_allocate(vm, a)
@@ -331,7 +360,7 @@ pub(crate) fn load(vm: &mut Vm, path: &str, top: usize) -> Result {
     vm.cext.libs.push((path.to_string(), lib));
     // Arity -3: gcx_enter calls a function without arguments and value (first: `rb_cObject` ... too).
     let arity = if first { -4 } else { -3 };
-    with_frame(vm, top, |vm, a| run(vm, a, 0, CMethod { f, arity }, &[], Value::NIL.raw()))
+    with_frame(vm, top, |vm, a| run(vm, a, 0, CMethod { f, arity }, &mut [], Value::NIL.raw()))
 }
 
 /// Puts `m` in the class `c`, as `rb_define_method` does.
@@ -341,8 +370,44 @@ fn define(vm: &mut Vm, c: ClassId, mid: Sym, f: usize, arity: i32, vis: crate::v
     }
     let b = builtin_of(vm, f, arity)?;
     vm.check_class_frozen(c)?;
-    vm.set_method(c, mid, Method::Builtin(b, arity.max(-1), c, mid), vis);
+    let name = if matches!(vm.lookup(c, mid), Some(Method::Builtin(..))) { mid.hiding() } else { mid };
+    vm.set_method(c, mid, Method::Builtin(b, arity.max(-1), c, name), vis);
     vm.method_added(c, mid, top)
+}
+
+/// The method `mid` of the core's class `c` as garuby defined it (its own, or what it inherits).
+fn core_method(vm: &Vm, c: ClassId, mid: Sym) -> Option<Method> {
+    let own = |c: ClassId| vm.cext.replaced.get(&(c, mid)).or_else(|| vm.methods.get(&(c, mid)).filter(|_| !vm.user_defined(c, mid))).copied().filter(|m| !matches!(m, Method::Undef | Method::ZSuper));
+    own(c).or_else(|| vm.ancestors(c).into_iter().find_map(own))
+}
+
+/// `was`, a method of the core, is about to be replaced by the program's.
+pub(crate) fn keep_core(vm: &mut Vm, c: ClassId, mid: Sym, was: Method) { vm.cext.replaced.entry((c, mid)).or_insert(was); }
+
+/// A class or module `name` of `outer`, made or found, as `rb_define_class_under` does; `sup` None: a module.
+fn define_class(vm: &mut Vm, outer: ClassId, name: Sym, sup: Option<ClassId>, top: usize) -> Result<ClassId> {
+    let is_module = sup.is_none();
+    if vm.own_constant(outer, name, top)?.is_none() {
+        let c = vm.new_class(outer, name, sup, is_module);
+        if let Some(s) = sup {
+            vm.hook(Value::class(s), crate::vm::INHERITED, Value::class(c), top)?;
+        }
+        return Ok(c);
+    }
+    let v = vm.own_constant(outer, name, top)?.expect("a constant");
+    let path = if outer == ClassId::OBJECT { name.name() } else { format!("{}::{}", vm.class_display(outer), name.name()) };
+    let c = match v.kind() {
+        Kind::Class(c) if vm.classes[c.0 as usize].is_module == is_module => c,
+        k => {
+            let what = if let Kind::Class(c) = k { if vm.classes[c.0 as usize].is_module { "Module".into() } else { "Class".into() } } else { crate::builtins::operand_name(vm, v) };
+            return err(ClassId::TYPE_ERROR, format!("{path} is not a {} ({what})", if is_module { "module" } else { "class" }));
+        }
+    };
+    match (sup, vm.classes[c.0 as usize].superclass) {
+        // (CRuby's words, the two the wrong way round)
+        (Some(s), Some(was)) if s != was => err(ClassId::TYPE_ERROR, format!("superclass mismatch for class {path} ({} is given but was {})", vm.class_display(was), vm.class_display(s))),
+        _ => Ok(c),
+    }
 }
 
 fn class_arg(vm: &Vm, w: Word) -> Result<ClassId> {

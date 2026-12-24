@@ -77,7 +77,19 @@ pub fn intern(name: &str) -> Sym {
 /// The Symbol of that name, if there is one.
 pub fn find_sym(name: &str) -> Option<Sym> { SYMS.lock().unwrap().ids.get(name).map(|&i| Sym(i)) }
 
+/// Ends the name in the record of a C extension's method that hides a builtin of garuby (`Sym::hiding`).
+const HIDING: char = '\u{200b}';
+
 impl Sym {
+    /// The name for the record (`Method::Builtin`) of a C extension's method that hides a builtin
+    /// of this name: whoever asks "is it still garuby's own" compares the name there.
+    pub(crate) fn hiding(self) -> Sym { intern(&format!("{}{HIDING}", self.name())) }
+    /// The name a method is called by: without what `hiding` added.
+    pub(crate) fn plain(self) -> Sym {
+        let n = self.name();
+        n.strip_suffix(HIDING).map_or(self, intern)
+    }
+
     pub fn name(self) -> String { SYMS.lock().unwrap().names[self.0 as usize].clone() }
 }
 

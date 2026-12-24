@@ -11,13 +11,19 @@ use std::ffi::{CStr, c_char, c_void};
 // unsafe 1: the functions of gcext.c, which build.rs compiles into the program.
 unsafe extern "C" {
     fn gcx_init(api: *const api::Api, names: *const c_char) -> i32;
-    fn gcx_enter(f: usize, arity: i32, argc: i32, argv: *const Word, this: Word, out: *mut Word) -> i32;
+    fn gcx_enter(f: usize, arity: i32, argc: i32, argv: *mut Word, this: Word, out: *mut Word) -> i32;
     fn gcx_open(path: *const c_char, init: *const c_char, error: *mut *const c_char) -> usize;
     fn gcx_symbol(lib: usize, name: *const c_char) -> usize;
     fn gcx_mark(dmark: usize, p: usize);
     fn gcx_free(d: *const super::CData);
-    fn gcx_swap_top(top: usize) -> usize;
+    fn gcx_swap(fiber: *mut FiberState);
 }
+
+/// What gcext.c has of a fiber in thread-local variables: the innermost setjmp, the calls of
+/// `rb_exec_recursive` running.
+#[repr(C)]
+#[derive(Default)]
+pub(super) struct FiberState([usize; 2]);
 
 thread_local! {
     /// The VM whose extension code ran last; null while a `dmark` or `dfree` runs.
@@ -33,14 +39,14 @@ pub(super) fn init(api: &'static api::Api, names: &'static CStr) -> bool {
 }
 
 /// Calls the extension's function at `f`: its value, or None if it raised (`CextVm::pending`).
-pub(super) fn enter(vm: &mut Vm, f: usize, arity: i32, argv: &[Word], this: Word) -> Option<Word> {
+pub(super) fn enter(vm: &mut Vm, f: usize, arity: i32, argv: &mut [Word], this: Word) -> Option<Word> {
     let mut out = 0;
     // (not put back after: a fiber that ends its call would take it from another's that runs)
     VM.set((vm as *mut Vm).cast());
     // unsafe 3: `f` was given with its arity by the extension.  `vm` is not used here until C
     // returns; the functions C calls borrow it (`vm()`).  A longjmp ends in gcx_enter: no
     // Rust frame is skipped.
-    let raised = unsafe { gcx_enter(f, arity, argv.len() as i32, argv.as_ptr(), this, &mut out) };
+    let raised = unsafe { gcx_enter(f, arity, argv.len() as i32, argv.as_mut_ptr(), this, &mut out) };
     (raised == 0).then_some(out)
 }
 
@@ -125,15 +131,6 @@ pub(super) fn trace(c: &mut Collector, dmark: usize, data: usize) {
     VM.set(vm);
 }
 
-/// `rb_gc_mark`: nothing outside of a `dmark`, as CRuby's.
-pub(super) fn mark(w: Word) {
-    let c = TRACER.get();
-    if !c.is_null() {
-        // unsafe 9: `trace`'s argument, which waits for the `dmark` to return.
-        unsafe { &mut *c.cast::<Collector>() }.mark_word(w);
-    }
-}
-
 /// Frees the struct of `d`, whose object is dead, as its `dfree` says.
 pub(super) fn free(d: &super::CData) {
     let vm = VM.replace(std::ptr::null_mut());
@@ -159,8 +156,23 @@ pub(super) fn symbol(lib: usize, name: &CStr) -> usize {
     unsafe { gcx_symbol(lib, name.as_ptr()) }
 }
 
-/// Around a switch of fibers: the innermost setjmp of C is the fiber's own.
-pub(super) fn swap_top(top: usize) -> usize {
-    // unsafe 14: a variable of gcext.c; `top` is what this gave before.
-    unsafe { gcx_swap_top(top) }
+/// Trades the fiber's part of gcext.c's state for `s`: before and after a switch of fibers.
+pub(super) fn swap(s: &mut FiberState) {
+    // unsafe 14: two variables of gcext.c; what they get is what this gave before, or zeros.
+    unsafe { gcx_swap(s) }
 }
+
+/// The collector whose `dmark` runs.
+pub(super) fn tracer<'a>() -> Option<&'a mut Collector> {
+    let c = TRACER.get();
+    // unsafe 9: `trace`'s argument, which waits for the `dmark` to return.
+    (!c.is_null()).then(|| unsafe { &mut *c.cast::<Collector>() })
+}
+
+thread_local! {
+    /// Variables that a `dfree` took back (`rb_gc_unregister_address`): the next collection
+    /// takes them from the list, before it reads any.
+    static TAKEN_BACK: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+pub(super) fn take_back(at: usize) { TAKEN_BACK.with_borrow_mut(|l| l.push(at)) }
+pub(super) fn taken_back() -> Vec<usize> { TAKEN_BACK.with_borrow_mut(std::mem::take) }

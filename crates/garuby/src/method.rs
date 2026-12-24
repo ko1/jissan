@@ -126,7 +126,7 @@ pub fn define(vm: &mut Vm) {
         vm.def(class, "original_name", 0, |vm, a| {
             let d = data(vm, &a);
             Ok(Value::symbol(match d.entry {
-                Method::Func(_, _, n, _) | Method::Builtin(_, _, _, n) | Method::Proc(_, _, n) => n,
+                Method::Func(_, _, n, _) | Method::Builtin(_, _, _, n) | Method::Proc(_, _, n) => n.plain(),
                 _ => d.mid,
             }))
         });

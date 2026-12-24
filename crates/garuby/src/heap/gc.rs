@@ -61,6 +61,19 @@ impl Collector {
         }
     }
 
+    /// The object of the handle `w`, wherever it is while the collection runs: its kind and the
+    /// address of its fields.  For a `dmark` that looks into an object.
+    pub(crate) fn peek(&self, w: u64) -> Option<(Kind, usize)> {
+        let mut a = self.handles.get(w).filter(|v| v.is_ref())?.addr();
+        if (self.from_base..self.from_top).contains(&a) && rd::<u8>(a + OFF_FLAGS) & FORWARDED != 0 {
+            a = rd(a);
+        }
+        Some((*KINDS.get(rd::<u8>(a + OFF_KIND) as usize)?, a + OFF_SLOTS))
+    }
+
+    /// The struct of the T_DATA `w` (a handle).
+    pub(crate) fn peek_data(&self, w: u64) -> Option<*mut u8> { self.peek(w).filter(|p| p.0 == Kind::Data).map(|p| rd(p.1)) }
+
     /// Marks the handles that are roots for ever.
     pub fn mark_permanent(&mut self) {
         for i in 0..self.handles.permanent().len() {

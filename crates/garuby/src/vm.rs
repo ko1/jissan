@@ -1344,6 +1344,7 @@ impl<'p> Vm<'p> {
 
     /// `Owner#name`, `Owner.name` for a singleton method of a class, `name` for one of another object.
     fn method_label(&self, owner: ClassId, mid: Sym) -> String {
+        let mid = mid.plain();
         let k = &self.classes[owner.0 as usize];
         match k.attached {
             Some(a) => format!("{}.{}", self.class_name(a), mid.name()),
@@ -1542,7 +1543,16 @@ impl<'p> Vm<'p> {
     /// A new class or module, the constant `name` of `under`.
     pub(crate) fn new_class(&mut self, under: ClassId, name: Sym, superclass: Option<ClassId>, is_module: bool) -> ClassId {
         let c = ClassId(self.classes.len() as u32);
-        let full = if under == ClassId::OBJECT { name.name() } else { format!("{}::{}", self.class_name(under), name.name()) };
+        if self.class_name(under).is_empty() {
+            // (a module made by Module.new)
+            self.resolve_anon_name(under);
+        }
+        // Under a module that has no name yet it has none either: it is looked for when asked.
+        let full = match self.class_name(under) {
+            _ if under == ClassId::OBJECT => name.name(),
+            "" => String::new(),
+            u => format!("{u}::{}", name.name()),
+        };
         self.classes.push(Class { name: full, superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new(), frozen: false, slots_hint: 0, alloc: None });
         self.add_meta(c);
         self.link_meta(c);
@@ -2772,10 +2782,14 @@ impl<'p> Vm<'p> {
         if self.track_defs {
             if self.internal_load > 0 {
                 if self.user_defs.contains_key(&(c, mid)) {
+                    crate::cext::keep_core(self, c, mid, m);
                     return;
                 }
-            } else {
-                self.user_defs.insert((c, mid), ());
+            } else if self.user_defs.insert((c, mid), ()).is_none()
+                && let Some(&was) = self.methods.get(&(c, mid))
+            {
+                // What a C extension means by `rb_str_append` stays garuby's.
+                crate::cext::keep_core(self, c, mid, was);
             }
         }
         if self.added_syms.contains(&mid) {
@@ -2937,8 +2951,10 @@ impl<'p> Vm<'p> {
     /// The program's `respond_to_missing?` of `recv` answers true for `name` (`defined?(recv.name)`;
     /// what it raises is "not defined").
     fn responds_missing(&mut self, recv: Value, name: Sym, private: bool) -> bool {
-        match self.lookup(self.class_of(recv), intern("respond_to_missing?")) {
-            None | Some(Method::Builtin(..)) => false,
+        let missing = intern("respond_to_missing?");
+        match self.lookup(self.class_of(recv), missing) {
+            _ if self.is_default(self.class_of(recv), missing) => false,
+            None => false,
             Some(m) => self.call(m, recv, &[Value::symbol(name), Value::bool(private)], NO_BLOCK, self.ec.sp).is_ok_and(Value::truthy),
         }
     }
@@ -3832,14 +3848,32 @@ impl<'p> Vm<'p> {
         }
     }
 
+    /// `send_kw`; `public`: as a call with an explicit receiver, which finds no private or protected method.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn send_as(&mut self, recv: Value, mid: Sym, args: &[Value], blk: Blk, kw: bool, public: bool, top: usize) -> Result {
+        if public && let Some((_, vis @ (Visibility::Private | Visibility::Protected), _)) = self.lookup_entry(self.class_of(recv), mid) {
+            return self.method_missing(recv, mid, args, blk, kw, top, Self::missing_of(vis));
+        }
+        self.send_kw(recv, mid, args, blk, kw, top)
+    }
+
+    /// The constant `name` of `c` itself (a core one that is made at its first use is made).
+    pub(crate) fn own_constant(&mut self, c: ClassId, name: Sym, top: usize) -> Result<Option<Value>> {
+        if c == ClassId::OBJECT {
+            self.lazy_names(name);
+            self.lazy_lib_const(name, top).transpose()?;
+        }
+        Ok(self.classes[c.0 as usize].constants.get(&name).copied())
+    }
+
     /// `send_kw` with the block `p` (a Proc, a Symbol, nil), as `recv.mid(*args, &p)`.
-    pub(crate) fn send_with_proc(&mut self, recv: Value, mid: Sym, args: &[Value], p: Value, kw: bool, top: usize) -> Result {
+    pub(crate) fn send_with_proc(&mut self, recv: Value, mid: Sym, args: &[Value], p: Value, kw: bool, public: bool, top: usize) -> Result {
         let h = self.push_passed_block(p)?;
         if h == TO_PROC {
             let class = self.class_name(self.real_class(self.class_of(p)));
             return err(ClassId::TYPE_ERROR, format!("wrong argument type {class} (expected Proc)"));
         }
-        let r = self.send_kw(recv, mid, args, h, kw, top);
+        let r = self.send_as(recv, mid, args, h, kw, public, top);
         if h == NO_BLOCK { r } else { self.after_block_call(r, h) }
     }
 
@@ -3854,7 +3888,7 @@ impl<'p> Vm<'p> {
 
     pub(crate) fn frame_depth(&self) -> u32 { self.ec.frames.len() as u32 }
     /// The method of the frame `depth` counts to (None: 0).
-    pub(crate) fn method_at(&self, depth: u32) -> Option<(ClassId, Sym)> { self.ec.frames.get((depth as usize).wrapping_sub(1)).and_then(|f| f.method()) }
+    pub(crate) fn method_at(&self, depth: u32) -> Option<(ClassId, Sym)> { self.ec.frames.get((depth as usize).wrapping_sub(1)).and_then(|f| f.method()).map(|(c, m)| (c, m.plain())) }
 
     /// Runs `f` as a builtin that was called with nil and no arguments at `top`.
     pub(crate) fn with_no_args(&mut self, top: usize, blk: Blk, f: impl FnOnce(&mut Self, Args) -> Result) -> Result {
@@ -4434,11 +4468,20 @@ impl<'p> Vm<'p> {
         own(INITIALIZE_DUP, self.send_lookup(class, INITIALIZE_DUP)) && own(INITIALIZE_COPY, self.send_lookup(class, INITIALIZE_COPY))
     }
 
+    /// Is `mid` in `c` garuby's own builtin of that name, or no method?
+    pub(crate) fn is_default(&self, c: ClassId, mid: Sym) -> bool {
+        match self.lookup(c, mid) {
+            None => true,
+            Some(Method::Builtin(_, _, _, m)) => m == mid,
+            Some(_) => false,
+        }
+    }
+
     /// Does `x` respond to the public method `mid` (rb_respond_to)?  Calls a `respond_to?` of the program's.
     pub(crate) fn responds_to(&mut self, x: Value, mid: Sym, top: usize) -> Result<bool> {
         let (class, ask) = (self.class_of(x), intern("respond_to?"));
         match self.send_lookup(class, ask) {
-            Some(Method::Builtin(..)) if self.send_lookup(class, mid).is_none() => Ok(false),
+            Some(Method::Builtin(_, _, _, m)) if m == ask && self.send_lookup(class, mid).is_none() => Ok(false),
             Some(_) => Ok(self.send(x, ask, &[Value::symbol(mid)], top)?.truthy()),
             None => Ok(self.send_lookup(class, mid).is_some()),
         }
@@ -5679,7 +5722,7 @@ impl<'p> Vm<'p> {
                     && let Err(e) = self.check_private_const(c, name)
                 {
                     // (a `const_missing` of the program is asked first)
-                    if !self.lookup(self.class_of(Value::class(c)), intern("const_missing")).is_some_and(|m| !matches!(m, Method::Builtin(..))) {
+                    if self.is_default(self.class_of(Value::class(c)), intern("const_missing")) {
                         return Err(e);
                     }
                     let v = self.const_missing(c, name, e, top)?;
@@ -5897,7 +5940,7 @@ impl<'p> Vm<'p> {
     /// `x.to_ary` / `x.to_a` (rb_check_funcall: a `respond_to?` or `method_missing` of the
     /// program is asked), None if `x` has none.  A GC point.
     fn check_conversion(&mut self, x: Value, name: &str, top: usize) -> Result<Option<Value>> {
-        let builtin = |vm: &Self, name: &str| matches!(vm.lookup(vm.class_of(x), intern(name)), None | Some(Method::Builtin(..)));
+        let builtin = |vm: &Self, name: &str| vm.is_default(vm.class_of(x), intern(name));
         let m = self.lookup(self.class_of(x), intern(name));
         if builtin(self, "respond_to?") && (m.is_some() || builtin(self, "method_missing")) {
             return m.map(|m| self.call(m, x, &[], NO_BLOCK, top)).transpose();

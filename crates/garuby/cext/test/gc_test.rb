@@ -18,6 +18,7 @@ t(:rescue) { T.rescue { raise "in #{_1}" } }
 t(:rescue_none) { T.rescue { 1 } }
 t(:protect) { T.protect { raise KeyError, "k" } }
 t(:protect_none) { T.protect { 1 } }
+t(:leave_errinfo_in_rescue) { begin; raise "outer"; rescue; [T.leave_errinfo, $!, (begin; raise "next"; rescue => e; e.cause; end)]; end }
 t(:block) { T.block(%w[a b c]) }
 t(:foreach) { T.foreach({ a: "x", "b" => [1], 3 => nil }) }
 h = { a: 1 }

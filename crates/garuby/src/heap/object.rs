@@ -182,7 +182,7 @@ pub enum Kind {
     Slots,
 }
 
-const KINDS: [Kind; 19] = [
+pub(super) const KINDS: [Kind; 19] = [
     Kind::Plain,
     Kind::Array,
     Kind::String,
@@ -485,6 +485,8 @@ pub struct Heap {
     /// collection, which treats an entry as part of its object.
     side: FxMap<usize, Vec<Value>>,
     pub stats: GcStats,
+    /// The bytes that C code has got: the length each String had when the NUL after it was written.
+    terminated: FxMap<usize, usize>,
     /// The handles of the objects a C extension has seen.
     pub handles: Handles,
 }
@@ -496,6 +498,7 @@ impl Heap {
         let soft_limit = (base + cfg.threshold_min).min(space.end());
         Heap {
             handles: Handles::default(),
+            terminated: FxMap::default(),
             top: base,
             limit: if cfg.stress > 0 { base } else { soft_limit },
             soft_limit,
@@ -637,16 +640,27 @@ impl Heap {
             wr(a + OFF_FLAGS, flags | LARGE);
             b
         };
-        wr(p + len, 0u8);
+        // Once for a length: C may have written past it since (it sets the length after).
+        if self.terminated.insert(p, len) != Some(len) {
+            wr(p + len, 0u8);
+        }
         p
+    }
+
+    /// The NUL after String `v`, whose bytes `string_pinned` gave, whatever C or Ruby wrote there.
+    pub fn string_terminate(&mut self, v: Value) {
+        let a = self.expect(v, Kind::String);
+        wr(rd::<usize>(a + INDEXED_PTR) + Self::len_at(a), 0u8);
     }
 
     /// The length of String `v` is `n`, within its capacity (C code wrote the bytes).
     pub fn string_set_len(&mut self, v: Value, n: usize) {
         let a = self.expect(v, Kind::String);
         let p: usize = rd(a + INDEXED_PTR);
-        assert!(n < block_cap(p) * 8 || n <= Self::len_at(a), "a String of {n} bytes in a buffer of {}", block_cap(p) * 8);
+        assert!(n < block_cap(p) * 8, "a String of {n} bytes in a buffer of {}", block_cap(p) * 8);
         wr(a + INDEXED_LEN, Value::from_len(n));
+        wr(p + n, 0u8);
+        self.terminated.insert(p, n);
     }
 
     /// A block of `cap` words in the space, or on the large list: (its payload, large?).
@@ -1280,6 +1294,9 @@ impl Heap {
     #[inline]
     pub fn with_string<R>(&mut self, v: Value, f: impl FnOnce(&mut StrBuf) -> R) -> R {
         let a = self.expect(v, Kind::String);
+        if !self.terminated.is_empty() {
+            self.terminated.remove(&rd(a + INDEXED_PTR));
+        }
         f(&mut Buf::new(self, a))
     }
 
@@ -1345,6 +1362,7 @@ impl Heap {
     pub fn string_truncate(&mut self, v: Value, n: usize) {
         let a = self.expect(v, Kind::String);
         if n < Self::len_at(a) {
+            self.terminated.remove(&rd(a + INDEXED_PTR));
             wr(a + INDEXED_LEN, Value::from_len(n));
         }
     }
@@ -1463,6 +1481,7 @@ impl Heap {
                 live += LARGE_PREFIX + block_cap(p.addr()) * 8;
                 self.larges.push(p);
             } else {
+                self.terminated.remove(&p.addr());
                 Self::free_large(p);
             }
         }

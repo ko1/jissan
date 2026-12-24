@@ -1094,8 +1094,10 @@ fn alloc_kind(vm: &Vm, c: ClassId) -> Option<HeapKind> {
 #[cold]
 #[inline(never)]
 fn new_data(vm: &mut Vm, c: ClassId, a: Args) -> Result {
-    if crate::cext::alloc_func(vm, c).is_none_or(|f| f == 0) {
-        return err(ClassId::NO_METHOD_ERROR, format!("undefined method 'new' for class {}", vm.class_display(c)));
+    match crate::cext::alloc_func(vm, c) {
+        None => return err(ClassId::NO_METHOD_ERROR, format!("undefined method 'new' for class {}", vm.class_display(c))),
+        Some(0) => return err(ClassId::TYPE_ERROR, format!("allocator undefined for {}", vm.class_display(c))),
+        Some(_) => {}
     }
     let obj = crate::cext::allocate(vm, c, a.top())?;
     let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
@@ -1419,6 +1421,9 @@ fn dup_with(vm: &mut Vm, a: Args, hook: Option<Sym>) -> Result {
         return if let Kind::Class(c) = r.kind() { dup_class(vm, c, hook.is_some(), a.top()) } else { Ok(r) };
     }
     let class = vm.real_class(vm.heap.class(r));
+    if crate::cext::alloc_func(vm, class) == Some(0) {
+        return err(ClassId::TYPE_ERROR, format!("allocator undefined for {}", vm.class_display(class)));
+    }
     // What a constructor is handed is a root of its allocation; `r` is read again after it.
     let copy = match vm.heap.kind(r) {
         HeapKind::Plain => vm.new_object(class),
@@ -3778,9 +3783,16 @@ pub(crate) fn check_funcall_arg<const N: usize>(vm: &mut Vm, a: &Args, i: usize,
 
 /// `rb_check_funcall` on what `recv` reads (a root: it is read again after each call).
 pub(crate) fn check_funcall<const N: usize>(vm: &mut Vm, recv: impl Fn(&Vm) -> Value, name: &str, argv: impl Fn(&Vm) -> [Value; N], top: usize) -> Result<Option<Value>> {
+    check_funcall_id(vm, recv, intern(name), argv, top)
+}
+
+/// `check_funcall` of any number of arguments.
+pub(crate) fn check_funcall_id<A>(vm: &mut Vm, recv: impl Fn(&Vm) -> Value, mid: Sym, argv: impl Fn(&Vm) -> A, top: usize) -> Result<Option<Value>>
+where
+    A: AsRef<[Value]>,
+{
     gc_point!(vm);
-    let mid = intern(name);
-    let call = |vm: &mut Vm| vm.send(recv(vm), mid, &argv(vm), top);
+    let call = |vm: &mut Vm| vm.send(recv(vm), mid, argv(vm).as_ref(), top);
     let class = vm.class_of(recv(vm));
     let respond_to = intern("respond_to?");
     let mut responds = false;

@@ -42,7 +42,7 @@ object を生かすもの:
 
 | VALUE がある所 | 生きるか | CRuby では |
 |---|---|---|
-| C の変数・引数・register・`alloca`（拡張の関数が動いている間） | 生きる（stack を読む） | 同じ |
+| C の変数・引数・`argv` の配列（拡張が書き換えたものも）・register・`alloca`（拡張の関数が動いている間） | 生きる（stack を読む） | 同じ |
 | 呼び出しをまたぐもの: `rb_ensure`・`rb_rescue2`・`rb_block_call`・`rb_hash_foreach`・`st_foreach` を呼んで待っている関数の変数 | 生きる。間に Ruby や別の C が動いていても、待っている frame は同じ stack の上にある | 同じ |
 | 切り替えられて止まっている Fiber の、拡張の変数 | その Fiber が生きていれば生きる（Fiber の stack も読む） | 同じ |
 | `ALLOCV` の buffer、`RARRAY_CONST_PTR` の写し | 生きる（garuby が持ち、中を読む）。method が終わると buffer ごと無くなる | 同じ |
@@ -83,7 +83,7 @@ object を生かすもの:
 - `GARUBY_GC_STRESS`・fresh-ranges・`GARUBY_GC_STRESS_CALLS` はそのまま効く。
 - `GC.start` は、拡張が読まれていればその場で回収する（ふつうは次の割り当てまで待つ）。
 - `RUBY_TYPED_EMBEDDABLE` の struct は `dfree` の後に garuby が解放する（CRuby が埋め込まなかったときと同じ）。
-- `dmark` や `dfree` の中で object を作ろうとしたら、文言を出して止める。
+- `dmark` の中では `RB_TYPE_P` と T_DATA の struct を見られる。`RARRAY_LEN` は 0 を返す（要素は Array が自分で印を付ける）。`dfree` の中の `rb_gc_unregister_address` は次の GC で効く。ほかの API を呼んだら、文言を出して止める。
 
 ## 3. 文字列と配列の中身の番地
 
@@ -97,9 +97,9 @@ object を生かすもの:
 
 garuby の heap には、4 KiB 以上の中身を置く動かない block（`LARGE`）がすでにある。小さい String も、番地を取られたときにこの block へ移すだけで、collector は変えない。
 
-- 移すときに 1 byte 余分に取り、末尾に NUL を置く（garuby の String は NUL で終わらない）。`rb_str_set_len` も NUL を置く。
+- 移すときに 1 byte 余分に取り、末尾に NUL を置く（garuby の String は NUL で終わらない）。`rb_str_set_len` も置く。2 度目からは、長さが変わったときだけ置く: 拡張は長さを変える前にその先へ書いていることがある（`rb_str_buf_new` → `RSTRING_PTR(s)[i] = c` → `rb_str_set_len`）。`StringValueCStr` はいつも置く。
 - 文字列が伸びて block が変わると番地も変わる（CRuby と同じ）。`rb_str_locktmp` は何もしない。
-- `RARRAY_CONST_PTR` は要素の VALUE の写しで、その C の呼び出しが終わるまで有効。**`RARRAY_PTR` に書いても Array には届かない**（koruby と同じ制限）。書き戻しは `RARRAY_ASET` / `rb_ary_store` で行う。socket と io/console が使う `rb_ary_ptr_use_start` / `_end` は、end で書き戻せるので段 3 で足す。
+- `RARRAY_CONST_PTR` は要素の VALUE の写しで、その C の呼び出しが終わるまで有効。同じ Array には同じ場所を返し、中身を今の要素にする（loop の中で毎回呼ぶ拡張のため）。**`RARRAY_PTR` に書いても Array には届かない**（koruby と同じ制限）。書き戻しは `RARRAY_ASET` / `rb_ary_store` で行う。socket と io/console が使う `rb_ary_ptr_use_start` / `_end` は、end で書き戻せるので段 3 で足す。
 - `rb_ary_new_from_values` は渡された VALUE を 1 回写す。`RARRAY_LEN`・`RARRAY_AREF`・`RSTRUCT_GET` は関数呼び出し（費用は 8 章）。header に object の配置を書けば速くなるが、`unsafe` を拡張の側へ増やすことになるので今はしない。
 
 **小さい String を移す費用**: 作ったばかりの String の番地を 1 回取ると約 560 命令（malloc と解放を含む、8 章の `ptr_new` と `ptr` の差から組み込みの literal の分を引いた見積もり）。railsbench の記録（`tables/needs.tsv`）では、拡張の呼び出しは 1 リクエストに約 44 回（openssl 22・sqlite3 15・digest 5・json 2）。1 回に 2 つ移すとしても 5 万命令ほどなので、「GC が起きない間だけ番地を貸す」速い形は作らない。`erb/escape`・`cgi/escape` は記録に回数が出ていないので、段 2 で build したときに数え直す。
@@ -145,11 +145,24 @@ Rust: cext::call  →  C: gcx_enter（setjmp）→ 拡張の関数 → C: rb_fun
 
 strscan・stringio・monitor は garuby の自前のものを使い、この層に載せない（strscan は Onigmo の構造体を直接触る。docs/rails-plan.md）。
 
+### 5.1 C の API が呼ぶ method
+
+CRuby の `rb_str_append` や `rb_hash_aset` は、利用者が `String#<<` や `Hash#[]=` を上書きしていても、元の処理をする（ActiveSupport の SafeBuffer・HashWithIndifferentAccess がこれに頼る）。`gcext.c` は 2 つを使い分ける。
+
+- `CORE*`: その class の garuby 自身の method を直接呼ぶ。利用者が上書きした分は、上書きされる時に元の記録を取っておく（`CextVm::replaced`）。
+- `SEND*`: CRuby も method を呼ぶ所（`rb_inspect`・`rb_equal`・`to_s`・`coerce` など）。
+
+逆に、拡張が組み込みの method を上書きすることもある（`rb_define_method(k, "hash", ..)`）。garuby の中には「組み込みの method なら既定の動き」とみなして近道をする所がある。拡張の method が既にある組み込みを隠すときは、method の記録の名前に印を付け、近道の側は名前を比べる（`Sym::hiding`・`Vm::is_default`）。backtrace や `Method#name` には出ない。
+
 ## 7. 守れないこと
 
 - `RBASIC(obj)->flags` のように object の中を直接読む拡張は build で落ちる。
 - `RARRAY_PTR` への書き込みは届かない（3 章）。
 - `rb_thread_call_without_gvl` は、いまは普通に呼ぶだけ（int-1 と束 6 の後に作る）。
+- `Method` でない所の違いは `cext/test/known-diff.txt`。
+- 拡張が `rb_protect` の後に例外を消さずに戻ると、CRuby は（`rescue` の外で）`$!` にそれを見せる。garuby は消す: 残すと、後で `rb_errinfo` を見る拡張（sqlite3 の `step`）が古い例外を投げ直す。
+- `rb_str_locktmp` は二重の lock を断るだけで、garuby の method は lock を見ない。
+- 整数以外の Range の反復（`rb_define_method` の `succ` を使うもの、Date の範囲）は garuby 本体にまだ無い。
 - encoding の API は、String ごとの encoding（enc-1）が入るまで UTF-8 として答える。
 
 ## 8. 実測
@@ -160,18 +173,30 @@ strscan・stringio・monitor は garuby の自前のものを使い、この層�
 
 | 1 回の中身 | CRuby | garuby | garuby `--jit` | koruby |
 |---|---:|---:|---:|---:|
-@@TABLE@@
+| 組み込み（`s.frozen?`。C を呼ばない） | 111 | 302 | 228 | 196 |
+| 引数 0 で nil を返す（`nop0`） | 184 | 511 | 437 | 533 |
+| String 1 つを受けて返す | 201 | 574 | 504 | 681 |
+| arity −1、引数 2 | 219 | 591 | 520 | 708 |
+| `RSTRING_LEN` | 202 | 609 | 539 | 695 |
+| `RSTRING_PTR`（同じ String） | 206 | 711 | 641 | 713 |
+| `RSTRING_PTR`（毎回新しい String） | 578 | 1600 | 1353 | 1429 |
+| `rb_str_new` | 576 | 739 | 665 | 917 |
+| `rb_funcallv`（Ruby の空の method） | 709 | 1061 | 996 | 872 |
+| `rb_yield` | 722 | 1157 | 1177 | 751 |
+| 100 要素を `RARRAY_LEN` + `RARRAY_AREF` で足す | 908 | 10917 | 10847 | 5305 |
+| `TypedData_Get_Struct` して足す | 207 | 595 | 521 | 581 |
+| `X.new`（allocator が C） | 1410 | 2713 | 2390 | 1987 |
 
-- 呼び出しそのもの（`nop0` − 組み込み）は、CRuby +73、garuby +@@D@@、koruby +337。
+- 呼び出しそのもの（`nop0` − 組み込み）は、CRuby +73、garuby +209、koruby +337。
 - garuby の内訳: Rust の側（引数を handle に、frame の記録、`$!`）が約 130、setjmp と関数の振り分けが約 90。
 - 配列の要素を 1 つずつ読むのは、`RARRAY_LEN` と `RARRAY_AREF` が 1 回約 54 命令。koruby の約 2 倍。
 - 時間は測っていない。
 
 ### 8.2 拡張を使わない program
 
-@@NOEXT@@
+`tools/bench_counts.sh` の 13 本 × 2（`--jit` 無し・有り）を master 8554ab9 と比べた（b11a1e4。最後の版の値は関門の記録）。増えた中でいちばん大きいのは Optcarrot の +0.034 %（`--jit` で +0.040 %）、減ったのは alloc_small の −1.06 %（−1.78 %）と binary_trees の −0.19 %（−0.18 %）。ほかは ±0.09 % 以内。減った理由は調べていない（コードの並びが変わったためと見ている）。起動（`p 1`）は +18 千命令。
 
 ### 8.3 API の数
 
-`rb_*` / `ruby_*` を @@API@@ 個公開している。railsbench の 24 個の拡張が要る 487 のうち、@@HAVE@@ がある。足りない @@LACK@@ は段 2・3 で足す（`cext/test/coverage.sh` が拡張ごとの残りを出す）。
+`rb_*` / `ruby_*` を 622 個公開している。railsbench の 24 個の拡張が要る 487 のうち、375 がある。足りない 112 は段 2・3 で足す（`cext/test/coverage.sh` が拡張ごとの残りを出す）。
 encoding・Thread・IO の関数には、名前はあるが中身が仮のものがある（7 章）。「ある」は「CRuby と同じに動く」ではない。試験で CRuby と比べたのは `cext/test/` の範囲。

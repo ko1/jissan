@@ -25,13 +25,15 @@ struct Entry {
     identity: Cell<Identity>,
     /// Reached in the collection running.
     marked: bool,
+    /// A root for ever (it is in `permanent`).
+    kept: bool,
 }
 
 #[derive(Default)]
 pub struct Handles {
     cells: Vec<Entry>,
     free: Vec<u32>,
-    /// Handles that are roots for ever (`rb_gc_register_mark_object`).
+    /// Handles and classes that are roots for ever (`rb_gc_register_mark_object`).
     permanent: Vec<u64>,
 }
 
@@ -47,13 +49,13 @@ impl Handles {
     pub(super) fn add(&mut self, v: Value, identity: Identity) -> u32 {
         if let Some(i) = self.free.pop() {
             let e = &mut self.cells[i as usize];
-            (e.value, e.marked) = (v, false);
+            (e.value, e.marked, e.kept) = (v, false, false);
             e.identity.set(identity);
             return i;
         }
         let i = self.cells.len() as u32;
         assert!(i & HANDLE == 0, "garuby: too many handles");
-        self.cells.push(Entry { value: v, word: 1 << GEN_SHIFT | (i as u64 + 1) << INDEX_SHIFT, identity: Cell::new(identity), marked: false });
+        self.cells.push(Entry { value: v, word: 1 << GEN_SHIFT | (i as u64 + 1) << INDEX_SHIFT, identity: Cell::new(identity), marked: false, kept: false });
         i
     }
 
@@ -73,10 +75,16 @@ impl Handles {
     #[inline(always)]
     pub fn get(&self, h: u64) -> Option<Value> { self.cells.get(((h >> INDEX_SHIFT) as u32).wrapping_sub(1) as usize).filter(|e| e.word == h).map(|e| e.value) }
 
+    /// The object of `h`, or the class that the word `h` is, lives for ever.
     pub fn keep(&mut self, h: u64) {
-        if self.find(h).is_some() && !self.permanent.contains(&h) {
-            self.permanent.push(h);
+        match self.find(h) {
+            Some(i) if std::mem::replace(&mut self.cells[i].kept, true) => return,
+            Some(_) => {}
+            // (a singleton class is released when nothing names it)
+            None if Value::from_raw(h).as_class().is_some() && !self.permanent.contains(&h) => {}
+            None => return,
         }
+        self.permanent.push(h);
     }
 
     /// Marks the cell of `h`: its number and its reference (from before the collection), once.

@@ -11,3 +11,11 @@ enc_conv: enc-1
 protect_yield_raise: Errno::EPIPE is not there
 nogvl_read: IO.pipe and Thread (rails-1d, bundle 6)
 nogvl_read_alone: IO.pipe (rails-1d)
+rv marshal: Marshal
+rv fmt: enc-1 (a String that ends within a character)
+g3 pnew: Proc#parameters of a C function's block
+g3 sym: CRuby lets C write to the String of a Symbol
+g3 os: ObjectSpace.each_object
+g3 bt: the frame of Proc#call
+g3 caller_loc: the frame of Proc#call
+g4 hidden: rb_obj_clone of a class
