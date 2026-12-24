@@ -2252,7 +2252,7 @@ fn range(vm: &mut Vm) {
         }
         if !b.is_fixnum() && vm.bignum_of(b).is_none() && a.blk != NO_BLOCK {
             // Strings and any object with `+` / `<=>`: late.rb
-            return crate::structs::late_load(vm, a, "__step_generic");
+            return crate::structs::late_load(vm, a, "Range", "__step_generic");
         }
         if !vm.is_integer(st) {
             return crate::builtins::coerce_failed(vm, &a, "Integer");

@@ -409,7 +409,7 @@ pub fn define(vm: &mut Vm) {
     vm.def(float, "round", -1, |vm, a| {
         let x = recv_f(vm, &a);
         if a.kw {
-            return crate::structs::late_load(vm, a, "__round_kw");
+            return crate::structs::late_load(vm, a, "Float", "__round_kw");
         }
         if a.argc > 1 {
             return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..1)", a.argc));
@@ -425,7 +425,7 @@ pub fn define(vm: &mut Vm) {
                 return Ok(vm.recv(&a));
             }
             if nd > 14 {
-                return crate::structs::late_load(vm, a, "__round_kw");
+                return crate::structs::late_load(vm, a, "Float", "__round_kw");
             }
             let s = 10f64.powi(nd as i32);
             let mut f = (x * s).round();
