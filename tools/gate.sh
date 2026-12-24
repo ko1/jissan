@@ -31,11 +31,11 @@ while [ $# -gt 0 ]; do
   esac
 done
 case $LEVEL in
-  quick) STAGES="static build cargo checksum mt-plain mt-jit30 fuzz";;
-  jit)   STAGES="static build cargo checksum rbcheck mt-plain mt-jit1 mt-jit30 mt-exit mt-jitnoopt fuzz";;
-  gc)    STAGES="static build cargo checksum gcbuild gcmodes mt-plain mt-stress mt-jitstress fuzz";;
-  full)  STAGES="static build cargo checksum rbcheck gcbuild gcmodes mt-plain mt-jit1 mt-jit30 mt-exit mt-jitnoopt mt-noopt mt-stress mt-jitstress spec btest spec-jit rbexp fuzz";;
-  lang)  STAGES="static build cargo checksum mt-plain mt-noopt spec btest rbexp fuzz";;
+  quick) STAGES="static build cargo checksum cext mt-plain mt-jit30 fuzz";;
+  jit)   STAGES="static build cargo checksum cext rbcheck mt-plain mt-jit1 mt-jit30 mt-exit mt-jitnoopt fuzz";;
+  gc)    STAGES="static build cargo checksum gcbuild gcmodes cext mt-plain mt-stress mt-jitstress fuzz";;
+  full)  STAGES="static build cargo checksum rbcheck gcbuild gcmodes cext mt-plain mt-jit1 mt-jit30 mt-exit mt-jitnoopt mt-noopt mt-stress mt-jitstress spec btest spec-jit rbexp fuzz";;
+  lang)  STAGES="static build cargo checksum cext mt-plain mt-noopt spec btest rbexp fuzz";;
   *) usage;;
 esac
 # quick runs rubyharness only for a --cat
@@ -142,6 +142,18 @@ st_gcbuild() {
   (cd "$T" && CARGO_TARGET_DIR=$D/target-chk heavy cargo build --release --features garuby/gc_check) > "$D/out/gcbuild.txt" 2>&1 || { echo "build failed: out/gcbuild.txt"; return 1; }
   cp "$D/target-chk/release/garuby" "$D/garuby-chk" && echo "md5 $(md5sum < "$D/garuby-chk" | cut -c1-10)"
 }
+# C extensions (docs/cext.md): the API tests, json and racc against CRuby; with the checking build too if the level made one
+st_cext() {
+  local r=0 x
+  "$T/crates/garuby/cext/test/run.sh" "$G" "$D/out/cext" "$RUBY" > "$D/out/cext.txt" 2>&1 || r=1
+  x=$(grep -c '^cext [a-z+ ]*[a-z-]*:' "$D/out/cext.txt")
+  if [ -x "$D/garuby-chk" ]; then
+    CHECKING=1 LIMIT=1200 "$T/crates/garuby/cext/test/run.sh" "$D/garuby-chk" "$D/out/cext-chk" "$RUBY" > "$D/out/cext-chk.txt" 2>&1 || r=1
+    x="$x + checking build $(grep -c '^cext [a-z+ ]*[a-z-]*:' "$D/out/cext-chk.txt")"
+  fi
+  echo "$x runs; $(cat "$D"/out/cext.txt "$D"/out/cext-chk.txt 2> /dev/null | grep '^cext: ' | sort -u | head -4 | tr '\n' ' ')"
+  [ $r = 0 ]
+}
 # gc_root_*, jit_* : the checking build, and the plain one with small heaps (docs/gc.md "Validation")
 st_gcmodes() {
   local f t c=$D/garuby-chk
@@ -205,7 +217,9 @@ f=${@: -1}
 m=$(md5sum < "$f" | cut -c1-12)
 mkdir -p "$L.log/out" "$L.log/rc"
 e=$(mktemp)
-"$@" 2> "$e" | tee "$L.log/out/$m.o"; rc=${PIPESTATUS[0]}
+# (`timeout` ends this script; a GARUBY that rescues the TERM's exception would run on for ever: it goes with its parent)
+with=; command -v setpriv > /dev/null && with="setpriv --pdeathsig KILL"
+$with "$@" 2> "$e" | tee "$L.log/out/$m.o"; rc=${PIPESTATUS[0]}
 exc=0; pan=0
 grep -aqE ':[0-9]+:in .*\([A-Z][A-Za-z:]*\)$' "$e" && exc=1
 if grep -aq 'panicked at' "$e"; then
@@ -274,7 +288,7 @@ R=$D/results.tsv; touch "$R"; RC=0
 for s in $STAGES; do
   d=$D/done/$s; [ $s = fuzz ] && d=$d-$SEEDS   # quick's seeds do not stand for jit's
   if [ -f "$d" ]; then echo "-- $s: passed before"; continue; fi
-  case $s in checksum|rbcheck|gcmodes|mt-*|spec|btest|spec-jit|fuzz) [ -x "$G" ] || { echo "-- $s: no garuby-new (stage build)"; printf '%s\tFAIL\t0\tno garuby-new\n' "$s" >> "$R"; RC=1; continue; };; esac
+  case $s in checksum|rbcheck|gcmodes|cext|mt-*|spec|btest|spec-jit|fuzz) [ -x "$G" ] || { echo "-- $s: no garuby-new (stage build)"; printf '%s\tFAIL\t0\tno garuby-new\n' "$s" >> "$R"; RC=1; continue; };; esac
   echo "-- $s ($(date +%H:%M:%S))"
   t0=$SECONDS
   msg=$("st_$s"); rc=$?

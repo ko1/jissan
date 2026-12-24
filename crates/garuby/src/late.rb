@@ -318,7 +318,7 @@ class Range
   def __step_generic(st, &blk)
     b = self.begin
     e = self.end
-    if (String === b || Symbol === b) && Integer === st
+    if (String === b || Symbol === b) && Integer === st && st.bit_length <= 62
       raise ArgumentError, "step can't be negative" if st < 0
       raise ArgumentError, "step can't be 0" if st == 0
       i = 0

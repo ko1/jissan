@@ -75,6 +75,10 @@ Then the spaces trade places.  **Every reference changes at every collection**: 
   Rust code suspended there uses no heap value it read before (docs/frames.md 8.3);
 * what the allocation was handed for the object it is about to make (`heap::Pending`,
   ASTrust's `pending`; docs/heap2.md 6.8): those values are not in any register;
+* where a C extension runs (docs/cext.md): the handles that its native stack and registers
+  may hold, the variables it registered, and what the `dmark` of a struct marks.  Only words
+  that are a handle in use count, and only from the innermost Rust frame up to the outermost
+  call of an extension; the rule for Rust code does not change;
 * the `self` and the environment of each block on the context's `blocks`;
 * constants, global variables, the instance variables of classes, the top-level `self`;
 * the context's `roots` (`Vm::push_root`), where builtins keep values across calls.

@@ -1,0 +1,110 @@
+# Lines of api_test.rb whose difference from CRuby is garuby's own lack, not the layer's (label: why).
+types: File.open (rails-1d)
+enc_chars_euc: String#encode to EUC-JP
+enc_chars_sjis: String#encode to Shift_JIS
+enc_conv: String#encode to EUC-JP
+protect_yield_raise: Errno::EPIPE is not there
+nogvl_read: IO.pipe and Thread (rails-1d, bundle 6)
+nogvl_read_alone: IO.pipe (rails-1d)
+rv marshal: Marshal
+g3 pnew: Proc#parameters of a C function's block
+g3 sym: CRuby lets C write to the String of a Symbol
+g3 os: ObjectSpace.each_object
+g3 bt: the frame of Proc#call
+g3 caller_loc: the frame of Proc#call
+g4 hidden: rb_obj_clone of a class
+rep2 rb_block_proc identity: rb_block_proc makes a Proc each time (todo)
+rep2 rb_iter_break in times: rb_iter_break out of a method that is no block (todo)
+# the programs of the second review (adv*): read one by one there; the list is of 2026-12-24
+adv1 block_call3: words, or a small lack (docs/todo.md)
+adv1 evs: words, or a small lack (docs/todo.md)
+adv1 finalizer: ObjectSpace.define_finalizer
+adv1 marsh: Marshal
+adv1 untyped_wrong: words, or a small lack (docs/todo.md)
+adv1 wrong6: words, or a small lack (docs/todo.md)
+adv2 amut 7: which change of a frozen or iterated object raises
+adv2 amut 8: which change of a frozen or iterated object raises
+adv2 canyto: words, or a small lack (docs/todo.md)
+adv2 cdef: words, or a small lack (docs/todo.md)
+adv2 cextend: words, or a small lack (docs/todo.md)
+adv2 cget: words, or a small lack (docs/todo.md)
+adv2 ckind: words, or a small lack (docs/todo.md)
+adv2 cnew: words, or a small lack (docs/todo.md)
+adv2 const: words, or a small lack (docs/todo.md)
+adv2 cpath: words, or a small lack (docs/todo.md)
+adv2 cset: words, or a small lack (docs/todo.md)
+adv2 during: words, or a small lack (docs/todo.md)
+adv2 fc: words, or a small lack (docs/todo.md)
+adv2 heach_frozen: words, or a small lack (docs/todo.md)
+adv2 hmut 1: which change of a frozen or iterated object raises
+adv2 hmut 2: which change of a frozen or iterated object raises
+adv2 hmut 3: which change of a frozen or iterated object raises
+adv2 hmut 4: which change of a frozen or iterated object raises
+adv2 inum -8: words of the RangeError, `0x` and negative bases of rb_cstr_to_inum
+adv2 inum 0: words of the RangeError, `0x` and negative bases of rb_cstr_to_inum
+adv2 lock: words, or a small lack (docs/todo.md)
+adv2 malloc: words, or a small lack (docs/todo.md)
+adv2 marsh: Marshal
+adv2 mexc: words, or a small lack (docs/todo.md)
+adv2 msys: words, or a small lack (docs/todo.md)
+adv2 mtimeint: words, or a small lack (docs/todo.md)
+adv2 n_dbl 3: words of the RangeError, `0x` and negative bases of rb_cstr_to_inum
+adv2 n_ll 3: words of the RangeError, `0x` and negative bases of rb_cstr_to_inum
+adv2 n_size 2: words of the RangeError, `0x` and negative bases of rb_cstr_to_inum
+adv2 n_size 3: words of the RangeError, `0x` and negative bases of rb_cstr_to_inum
+adv2 n_toint_obj: words of the RangeError, `0x` and negative bases of rb_cstr_to_inum
+adv2 n_uint 1: words of the RangeError, `0x` and negative bases of rb_cstr_to_inum
+adv2 n_uint 2: words of the RangeError, `0x` and negative bases of rb_cstr_to_inum
+adv2 n_uint 3: words of the RangeError, `0x` and negative bases of rb_cstr_to_inum
+adv2 n_ull 2: words of the RangeError, `0x` and negative bases of rb_cstr_to_inum
+adv2 n_ull 3: words of the RangeError, `0x` and negative bases of rb_cstr_to_inum
+adv2 n_ulong 2: words of the RangeError, `0x` and negative bases of rb_cstr_to_inum
+adv2 n_ushort 1: words of the RangeError, `0x` and negative bases of rb_cstr_to_inum
+adv2 n_ushort 2: words of the RangeError, `0x` and negative bases of rb_cstr_to_inum
+adv2 n_ushort 3: words of the RangeError, `0x` and negative bases of rb_cstr_to_inum
+adv2 nbig2: words of the RangeError, `0x` and negative bases of rb_cstr_to_inum
+adv2 ncmpint: words, or a small lack (docs/todo.md)
+adv2 pack ls2c: nails of rb_integer_pack (NotImplementedError)
+adv2 pack ls_be: nails of rb_integer_pack (NotImplementedError)
+adv2 pack ls_le: nails of rb_integer_pack (NotImplementedError)
+adv2 pack ms2c: nails of rb_integer_pack (NotImplementedError)
+adv2 pack ms_be: nails of rb_integer_pack (NotImplementedError)
+adv2 pack ms_lsw: nails of rb_integer_pack (NotImplementedError)
+adv2 pack native: nails of rb_integer_pack (NotImplementedError)
+adv2 pmethod: words, or a small lack (docs/todo.md)
+adv2 pnew: words, or a small lack (docs/todo.md)
+adv2 rvals: words, or a small lack (docs/todo.md)
+adv2 sbig: words, or a small lack (docs/todo.md)
+adv2 substr: words, or a small lack (docs/todo.md)
+adv2 ycheck: words, or a small lack (docs/todo.md)
+adv2 yid_bad: words, or a small lack (docs/todo.md)
+adv3 blockp: words, or a small lack (docs/todo.md)
+adv3 callkw: words, or a small lack (docs/todo.md)
+adv3 enum: words, or a small lack (docs/todo.md)
+adv3 mm: words, or a small lack (docs/todo.md)
+adv3 raiser: words, or a small lack (docs/todo.md)
+adv5 patched rb_Float(s): a method of the program that one of the two does not call
+adv5 patched rb_Integer(s): a method of the program that one of the two does not call
+adv5 patched rb_eql(s,t)?Qtrue: a method of the program that one of the two does not call
+adv5 patched rb_hash(s)==0?Qnil: a method of the program that one of the two does not call
+adv5 patched rb_marshal_dump(s,Qnil): Marshal
+adv5 patched rb_obj_clone(s): a method of the program that one of the two does not call
+adv5 patched rb_str_encode(s,rb_enc_from_encoding(rb_utf8_encoding()),0,Qnil): a method of the program that one of the two does not call
+adv5 patched rb_str_split(s,"b"): a method of the program that one of the two does not call
+adv5 patchedF rb_Integer(s): a method of the program that one of the two does not call
+adv5 sing (rb_exc_raise(s),Qnil): a method of the program that one of the two does not call
+adv5 sing rb_obj_method(s,ID2SYM(rb_intern("name"))): a method of the program that one of the two does not call
+adv5 sing rb_singleton_class(s): a method of the program that one of the two does not call
+adv5 sub rb_Hash(s): a method of the program that one of the two does not call
+adv5 sub rb_Integer(s): a method of the program that one of the two does not call
+adv5 sub rb_funcallv_kw(rb_cObject,rb_intern("kwt"),1,&s,1): a method of the program that one of the two does not call
+adv5 sub rb_hash(s)==0?Qnil: a method of the program that one of the two does not call
+adv5 sub rb_marshal_dump(s,Qnil): Marshal
+adv5 sub rb_obj_clone(s): a method of the program that one of the two does not call
+adv5 sub rb_str_encode(s,rb_enc_from_encoding(rb_utf8_encoding()),0,Qnil): a method of the program that one of the two does not call
+adv5 sub rb_str_resurrect(s): a method of the program that one of the two does not call
+adv5 sub rb_str_split(s,"b"): a method of the program that one of the two does not call
+adv5 sub rb_str_to_interned_str(s): a method of the program that one of the two does not call
+date parse: look-behind in a Regexp (bundle 3)
+date _parse: look-behind in a Regexp (bundle 3)
+date many: look-behind in a Regexp (bundle 3)

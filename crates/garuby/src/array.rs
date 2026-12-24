@@ -1943,10 +1943,85 @@ fn sum_head(vm: &mut Vm, a: Args) -> Result {
     Ok(if i == 0 { init } else if float_mode { vm.new_float(f + c) } else { Value::fixnum(acc).unwrap() })
 }
 
-/// For a Range of Strings: the same method sent to the Array of its elements (None for any other Range).
+/// Is `b` the start of a Range that goes from one element to the next by `succ`: no number, String or
+/// Symbol, for which there are faster ways (a String without an end has none)?
+fn by_succ(vm: &mut Vm, b: Value, e: Value, top: usize) -> Result<bool> {
+    let other = b.is_object() && !vm.is_integer(b) && vm.float_of(b).is_none() && (vm.str(b).is_none() || e == Value::NIL);
+    Ok(other && vm.responds_to(b, intern("succ"), top)?)
+}
+
+/// Calls `f` with each element of the Range at `at` in `roots`, by `succ` and `<=>`, until it gives false.
+fn walk(vm: &mut Vm, at: usize, top: usize, mut f: impl FnMut(&mut Vm, Value) -> Result<bool>) -> Result<()> {
+    let (b, _, excl) = range_parts(vm, vm.root(at));
+    let x = vm.push_root(b);
+    let r = loop {
+        let e = range_parts(vm, vm.root(at)).1;
+        // (as CRuby's r_less: no order is the end)
+        let c = if e == Value::NIL { Some(Ordering::Less) } else {
+            match compare_or_none(vm, vm.root(x), e, top) {
+                Ok(c) => c,
+                Err(e) => break Err(e),
+            }
+        };
+        if !(c == Some(Ordering::Less) || c == Some(Ordering::Equal) && !excl) {
+            break Ok(());
+        }
+        match f(vm, vm.root(x)) {
+            Ok(true) if c == Some(Ordering::Less) => {}
+            Ok(_) => break Ok(()),
+            Err(e) => break Err(e),
+        }
+        match vm.send(vm.root(x), intern("succ"), &[], top) {
+            Ok(n) => vm.ec.roots[x] = n,
+            Err(e) => break Err(e),
+        }
+    };
+    vm.ec.roots.truncate(x);
+    r
+}
+
+/// The first `n` (all: None) elements of the receiver, a Range by `succ`, as an Array.
+fn walked(vm: &mut Vm, a: &Args, n: Option<usize>) -> Result {
+    let at = vm.push_root(vm.recv(a));
+    let arr = vm.new_array(vec![]);
+    let to = vm.push_root(arr);
+    let mut left = n.unwrap_or(usize::MAX);
+    let r = if left == 0 { Ok(()) } else {
+        walk(vm, at, a.top(), |vm, x| {
+            vm.heap.array_push(vm.root(to), x);
+            left -= 1;
+            Ok(left > 0)
+        })
+    };
+    let arr = vm.root(to);
+    vm.ec.roots.truncate(at);
+    r.map(|()| arr)
+}
+
+/// The method of `a` sent to the Array `arr` of the elements.
+fn on_array(vm: &mut Vm, a: &Args, name: &str, arr: Value) -> Result {
+    let r = vm.push_root(arr);
+    let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(a, i)).collect();
+    let res = vm.send_kw(vm.root(r), intern(name), &args, a.blk, a.kw, a.top());
+    vm.pop_root();
+    res
+}
+
+/// For a Range of Strings or of objects with `succ`: the same method sent to the Array of its elements (None for any other Range).
 fn via_array(vm: &mut Vm, a: &Args, name: &str) -> Result<Option<Value>> {
     let (b, e, excl) = range_parts(vm, vm.recv(a));
-    let Some(u) = string_range(vm, b, e, excl, a.top())? else { return Ok(None) };
+    let Some(u) = string_range(vm, b, e, excl, a.top())? else {
+        let first = name == "first";
+        if first && a.argc == 0 || !first && e == Value::NIL || !by_succ(vm, b, e, a.top())? {
+            return Ok(None);
+        }
+        let n = if first { usize::try_from(num2long(vm, a, 0)?).ok() } else { None };
+        if first && n.is_none() {
+            return err(ClassId::ARGUMENT_ERROR, "negative array size (or size too big)");
+        }
+        let arr = walked(vm, a, n)?;
+        return on_array(vm, a, name, arr).map(Some);
+    };
     // (`first(n)` makes no more than it gives)
     let (pieces, en) = if name == "first" && a.argc == 1 && vm.arg(a, 0).is_fixnum() && vm.arg(a, 0).as_fixnum() >= 0 {
         let en = u.enc;
@@ -1955,14 +2030,8 @@ fn via_array(vm: &mut Vm, a: &Args, name: &str) -> Result<Option<Value>> {
         all_pieces(u)?
     };
     let arr = strings_array(vm, pieces, en, b);
-    let r = vm.push_root(arr);
-    let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(a, i)).collect();
-    let res = vm.send_kw(vm.root(r), intern(name), &args, a.blk, a.kw, a.top());
-    vm.pop_root();
-    res.map(Some)
+    on_array(vm, a, name, arr).map(Some)
 }
-
-/// An Array of new Strings (each allocated while the Array is rooted).
 
 /// All the pieces of a Range, if they are not too many.
 fn all_pieces(u: crate::strings::Upto) -> Result<(Vec<Vec<u8>>, Enc)> {
@@ -2023,6 +2092,11 @@ fn range_minmax(vm: &mut Vm, a: &Args, is_max: bool) -> Result {
         v.truncate(n as usize);
         return Ok(strings_array(vm, v, en, range_parts(vm, vm.recv(a)).0));
     }
+    if (generic || a.argc > 0) && by_succ(vm, b, e, top)? {
+        let arr = walked(vm, a, None)?;
+        return on_array(vm, a, if is_max { "max" } else { "min" }, arr);
+    }
+    let (b, e, _) = range_parts(vm, vm.recv(a));
     if is_max && !has_blk && let Some((from, Some(last))) = crate::bignum::big_range(vm, b, e, excl) && vm.is_integer(e) {
         if a.argc == 0 {
             return Ok(if last.cmp(&from).is_lt() { Value::NIL } else { vm.new_integer(last) });
@@ -2278,6 +2352,13 @@ fn range(vm: &mut Vm) {
         }
         let hi = vm.range_hi(e, excl).filter(|_| b.is_fixnum());
         let Some(hi) = hi else {
+            if by_succ(vm, b, e, a.top())? {
+                let at = vm.push_root(vm.recv(&a));
+                let r = walk(vm, at, a.top(), |vm, x| vm.yield_block(&a, &[x]).map(|_| true));
+                vm.ec.roots.truncate(at);
+                return r.map(|()| vm.recv(&a));
+            }
+            let b = range_parts(vm, vm.recv(&a)).0;
             return err(ClassId::TYPE_ERROR, format!("can't iterate from {}", class_label(vm, b)));
         };
         let mut i = b.as_fixnum();
@@ -2401,6 +2482,9 @@ fn range(vm: &mut Vm) {
         }
         if let Some((from, last)) = crate::bignum::big_range(vm, b, e, excl) {
             return crate::bignum::range_take(vm, from, last, None);
+        }
+        if e != Value::NIL && by_succ(vm, b, e, a.top())? {
+            return walked(vm, &a, None);
         }
         let all = vm.range_to_a(vm.recv(&a))?;
         Ok(vm.new_array(all))

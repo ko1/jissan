@@ -1,0 +1,8 @@
+[2026, 12, 24, 1, 2, 3, 0, false]
+[2026, 1, 1, 0, 0, 0, 0, false]
+[2026, 2, 3, 0, 0, 0, 0, false]
+[2026, 1, 1, 0, 0, 1, 500, false]
+[2026, 12, 24, 1, 2, 3, 0, false]
+wrong number of arguments (given 0, expected 1..8)
+mon out of range
+argument out of range

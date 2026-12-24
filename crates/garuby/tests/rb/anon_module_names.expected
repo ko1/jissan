@@ -1,0 +1,13 @@
+M1::B
+"M1::B"
+M1::B
+#<Module:0x>::C
+M2::C
+"M2::C"
+"M2"
+"M3"
+"M3::B"
+"M3"
+[false, false, false, false, false, false]
+undefined method 'new' for class Float
+undefined method 'new' for class Integer

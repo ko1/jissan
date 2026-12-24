@@ -177,7 +177,12 @@ pub(crate) fn shift(vm: &mut Vm, x: &BigInt, y: &BigInt, right: bool) -> Result 
 
 /// Integer `x op y` with an Integer `y`, when one is a Bignum or a Fixnum `op` overflowed.
 pub(crate) fn binop(vm: &mut Vm, a: &Args, op: &str) -> Result {
-    let (x, y) = (vm.big_of(vm.recv(a)).unwrap(), vm.big_of(vm.arg(a, 0)).unwrap());
+    let Some(x) = vm.big_of(vm.recv(a)) else {
+        // (a T_DATA whose class a C extension derived from Integer)
+        let class = vm.class_display(vm.class_of(vm.recv(a)));
+        return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("need to define '{op}' in {class}"));
+    };
+    let y = vm.big_of(vm.arg(a, 0)).unwrap();
     int_op(vm, op, &x, &y)
 }
 
