@@ -1,15 +1,8 @@
-/home/ko1/ruby/rubyharness/t/hand/garuby_time_local_1224.rb: --> /home/ko1/ruby/rubyharness/t/hand/garuby_time_local_1224.rb
-
-unexpected 'rescue', ignoring it
-
-> 3  f = ->(t) { [t.year, t.mon, t.day, t.hour, t.min, t.sec, t.usec, t.utc?] }
-> 4  p f[Time.local(2026, 12, 24, 1, 2, 3)], f[Time.local(2026)], f[Time.mktime(2026, "feb", 3)], f[Time.local(2026, 1, 1, 0, 0, 1, 500)]
-> 5  p f[Time.local(3, 2, 1, 24, 12, 2026, nil, nil, nil, nil)]
-> 6  [-> { Time.local }, -> { Time.local(2026, 13) }, -> { Time.local(2026, 1, 32) }].each { |x| x.call; rescue ArgumentError => e; puts e.message }
-
-/home/ko1/ruby/rubyharness/t/hand/garuby_time_local_1224.rb:6: syntax error found (SyntaxError)
-  4 | p f[Time.local(2026, 12, 24, 1, 2, 3)], f[Time.local(2026)], f[Time.mktime(2026, "feb", 3)], f[Time.local(2026 ...
-  5 | p f[Time.local(3, 2, 1, 24, 12, 2026, nil, nil, nil, nil)]
-> 6 | ... rescue ArgumentError => e; puts e.me ...
-    |     ^~~~~~ unexpected 'rescue', ignoring it
-
+[2026, 12, 24, 1, 2, 3, 0, false]
+[2026, 1, 1, 0, 0, 0, 0, false]
+[2026, 2, 3, 0, 0, 0, 0, false]
+[2026, 1, 1, 0, 0, 1, 500, false]
+[2026, 12, 24, 1, 2, 3, 0, false]
+wrong number of arguments (given 0, expected 1..8)
+mon out of range
+argument out of range
