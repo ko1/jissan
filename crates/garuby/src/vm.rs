@@ -2984,6 +2984,20 @@ impl<'p> Vm<'p> {
             let what = if is_module { "module" } else { "class" };
             return err_named(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", old.name(), self.class_label(c)), old, Value::class(c));
         };
+        // An alias in a refinement of a class's method is the refinement's: `super` in it calls that
+        // method.  (A module's goes on from the module.)
+        let taken = |vm: &Vm, owner: ClassId| vm.refined_class(c).is_some() && vm.refined_class(owner).is_none() && !vm.classes[owner.0 as usize].is_module;
+        let m = match m {
+            Method::Func(id, owner, n, cref) if taken(self, owner) => {
+                self.label_owners.entry((id.0, c)).or_insert(owner);
+                Method::Func(id, c, n, cref)
+            }
+            Method::Proc(i, owner, n) if taken(self, owner) => {
+                let p = self.bmethods[i as usize];
+                self.bmethod(p, c, n)
+            }
+            m => m,
+        };
         self.set_method(c, new, m, vis);
         self.method_added(c, new, top)
     }

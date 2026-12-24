@@ -8,7 +8,7 @@ C 拡張の gem を、ソースを変えずに garuby の `ruby.h` で build し
 | `crates/garuby/cext/include/` | 拡張に見せる header（`ruby.h` と、それを読むだけの `ruby/*.h`） |
 | `crates/garuby/cext/gcext.c` | `rb_*` の C の側: 可変引数、setjmp / longjmp、型の変換と誤りの文言、`st_table` |
 | `crates/garuby/src/cext/mod.rs` | Rust の側の本体（safe）: 呼び出し、method の登録、T_DATA、読み込み |
-| `crates/garuby/src/cext/ffi.rs` | C との境目。この層の `unsafe` は全部ここ（docs/unsafe.md 5） |
+| `crates/garuby/src/cext/ffi.rs` | C との境目。この層の `unsafe` は全部ここ（docs/unsafe.md 6） |
 | `crates/garuby/src/heap/handles.rs` | handle の表（safe） |
 | `crates/garuby/cext/build.sh`、`cext/test/` | 拡張を build する script、試験 |
 
@@ -202,6 +202,22 @@ CRuby の `rb_str_append` や `rb_hash_aset` は、利用者が `String#<<` や 
 - garuby の内訳: Rust の側（引数を handle に、frame の記録、`$!`）が約 130、setjmp と関数の振り分けが約 90。
 - 配列の要素を 1 つずつ読むのは、`RARRAY_LEN` と `RARRAY_AREF` が 1 回約 54 命令。koruby の約 2 倍。
 - 時間は測っていない。
+
+**本物の拡張の、引数なしの method**: `Digest::SHA256#digest_length`（10 万回の差、ループを引いた値、2026-12-25。garuby は段 2 の木、koruby の値は ideas `koruby-cext-call-boundary` から）。
+
+| | CRuby | garuby | garuby `--jit` | koruby |
+|---|---:|---:|---:|---:|
+| `digest_length` | 483 | 1021 | 948 | 1067 |
+| `update("abc")` | 835 | 1704 | 1634 | — |
+| `Digest::SHA256.hexdigest("abc")` | 11576 | 20891 | 20394 | — |
+
+koruby が railsbench で見つけた余計な仕事は、この設計には無いか安い:
+
+- Class と Module（koruby では包む回数の約 1/4）は即値なので、包まない。
+- 同じ object を包み直すとき（koruby では 68 %。別の呼び出しでの Statement・Digest・Cipher と、同じ呼び出しの中）は、header の語が handle の番号を持つので、表を引かずに 1 語読むだけ。呼び出しごとの「持ち直し」と、抜けるときの「離す」も無い（1.1）。
+- Encoding は C の側では番号で、object を包むのは `rb_enc_from_encoding` のときだけ。
+
+残る固定費の減らし方の案（段 2。まだ測っていない）: `digest_length` の中身は `rb_ivar_get` など C の API の呼び出しで、`api.rs` の `ivar_get`（`try_get_ivar` を含む）が大きい。呼び出しの側は、(1) `$!` を nil のときは書かない、(2) 引数 0〜3 の形ごとに `gcx_enter` の振り分けを省く、(3) 例外を投げない関数（ほとんどの読み取り）には要らない `setjmp` を、`rb_*` が最初に投げうる所まで遅らせる。(3) は C の frame を越えて戻る先が要るので、できるかどうかから確かめる。
 
 ### 8.2 拡張を使わない program
 

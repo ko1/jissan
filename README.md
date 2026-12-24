@@ -65,10 +65,11 @@ compared with CRuby's.
 These are the thirteen programs the work was aimed at, not a sample of Ruby programs.  With
 `--jit` garuby is slower than monoruby on Optcarrot only.  garuby does less than the others: it
 has no threads.  The numbers are from before Strings had an encoding, which is not measured in time
-(docs/encoding.md 7 has instructions), and from before it looked for interrupts (signals;
-[docs/interrupts.md](docs/interrupts.md)), which costs two instructions a turn of a loop in machine
-code: 0 to 9 % of the cycles on these programs, about 0.6 % on Optcarrot
-(`~/ruby/src/trials/2026-12-24-garuby-interrupt-check/`).  Without `--jit`, garuby is slower than CRuby's interpreter on binary_trees.  Method,
+(docs/encoding.md 7 has instructions), and from before it looked for
+interrupts (signals; [docs/interrupts.md](docs/interrupts.md)), which costs, in cycles with
+`--jit`, 0.1 % on Optcarrot, 9 % on yield, 3 % on inline_getter, 2 % on blocks and under 0.5 %
+on the others (`~/ruby/src/trials/2026-12-24-garuby-interrupt-check/`); the rest is not measured.
+Without `--jit`, garuby is slower than CRuby's interpreter on binary_trees.  Method,
 spread and raw output:
 `~/ruby/src/trials/2026-12-24-garuby-string-builtins/sp4/`.
 
@@ -100,8 +101,8 @@ registers, so the collector looks at one place and needs no stack maps.  [docs/g
 
 ## What runs
 
-Checked by [rubyharness](docs/coverage.md) (differential tests against CRuby master): 440,072
-output lines match and 485,924 do not (2026-12-23, 3,357 files, no crash, 3 timeouts).  A file
+Checked by [rubyharness](docs/coverage.md) (differential tests against CRuby master): 471,255
+output lines match and 472,472 do not (2026-12-24, 3,485 files, no crash, no timeout).  A file
 that stops at something missing loses all its later lines, so the second number is mostly what
 is listed below.
 

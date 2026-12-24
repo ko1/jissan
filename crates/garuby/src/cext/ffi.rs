@@ -1,5 +1,5 @@
 //! The border to C of the layer for C extensions (docs/cext.md): all its `unsafe`, one operation
-//! each, numbered as in docs/unsafe.md 5.  gcext.c calls the functions of `Api`; what they do is
+//! each, numbered as in docs/unsafe.md 6.  gcext.c calls the functions of `Api`; what they do is
 //! in mod.rs (safe).
 
 use super::{Word, api};
