@@ -49,13 +49,14 @@ design.md 3 の基本方針から:
 
 いまの garuby は、割り込みの検査・Thread・signal・String ごとの encoding が無い分、身軽で得をしている。比べる前に、相手と同じ仕事をするようにする。
 
-順番（lead の案。railsbench に何が要るかの調査〔rails-0、trials `2026-12-24-garuby-rails-gap`〕が出たら直す）:
+順番（rails-0 の調査〔2026-12-24〕で直した。束・大きさ・途中の目標は docs/rails-plan.md）:
 
-1. **割り込みの検査**: loop の戻りと呼び出しに入れ、`trap` と Ctrl-C（Interrupt）を動かす。費用をベンチごとに出す。速さの数字に直接効くので最初
-2. **Thread**: Fiber の上に、同時に 1 本だけ動く形。Mutex・Queue・ConditionVariable
-3. **String ごとの encoding**: いちばん大きい止まり（todo、why.rb で約 130 本）。String の速い道（str-1）を保てるかを測りながら
-4. **足りない組み込みと標準ライブラリ**: `File.open`・`autoload`・`Marshal`・C 拡張の代わり（json・date ほか）。ruby/spec と、下のベンチを動かすのに要る順
-5. **refinement**（user 2026-12-24「あと refinement とかの対応かなあ」）: `refine`・`using`・`import_methods`。`using` が効く範囲の呼び出しだけを別の命令（または `opt_*` を出さない send）にして、使わないコードの道は変えない。前後の命令数で確かめる。4 と並べて進めてよい
+1. **走っているもの**: 割り込みの検査と trap（int-1）、refinement（ref-1、user 2026-12-24「あと refinement とかの対応かなあ」。使わないコードの道は変えない）、String ごとの encoding（enc-1）
+2. **束 1**: autoload・const_added・include の hook・Module のサブクラス・ruby2_keywords（中核、ref-1 の後）と、File / Dir / IO（並べてよい）
+3. **正規表現の本物**（束 3）: 中核と重ならず、いちばん大きいので早く始める
+4. **C 拡張の代わり**（束 4: OpenSSL・sqlite3・YAML・JSON）と、encoding の残り（束 2）、Pathname・date ほか（束 5）
+5. **Thread**（束 6、int-1 の後）: railsbench で要る本物の Thread は、接続プールの見回り 1 本だけ
+6. **つなぐ**（束 7）: 当て木を全部外し、bundler を通して、手を加えない railsbench を動かす
 
 作り方の原則（user 2026-12-24「意味を損なわず『よくある形だけを、最小限の手順で済ませている』ようにコンパイルできるなら一番です」）: 機能を足しても、よくある形の機械語に検査を足さない。前提（再定義されていない・割り込みが無い・TracePoint が無い・refinement の範囲の外）を置いてコンパイルし、崩れたら無効化（patch point・上限の書き換え）か side exit でインタプリタに戻す。意味は省かない。呼び出しに触る機能は、fib・tak・Optcarrot の 1 回あたりの命令数を前後で出す
 

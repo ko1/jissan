@@ -10,6 +10,16 @@
 
 ## いまの作業と次
 
+- [ ] `[P1][M]` 要旨: rails 束 1A〜C（docs/rails-plan.md）。`autoload`・`const_added`、`append_features` ほかの hook、`class K < Module` の `new`、`ruby2_keywords`。brief と再現は trials `2026-12-24-garuby-rails-gap` の `briefs/bundle-1-module-hooks.md`・`repro/core1.rb`。ref-1 の merge の後。下の `ruby2_keywords`・「無い機能」の項と同じもの。
+- [ ] `[P1][M]` 要旨: rails 束 1D。`File.open`・`Dir.glob`・IO の object、`IOError` ほかの定数 46 個、小さい method。同 `repro/file1.rb`。rails-1d が作業中。
+- [ ] `[P1][M]` 要旨: rails 束 2、encoding の残り（enc-1 の後）。byte 単位の `read(n)` と `unpack`、UTF-16LE / BE、`encode(xml: :attr)`、`Random.urandom` の長さ。確かめ: tzinfo の全時間帯が読める。
+- [ ] `[P1][L]` 要旨: rails 束 3、正規表現の本物。railsbench の 1,078 個のうち 63 個がコンパイルできず、step の上限にも当たる（エラー表示の道で 1 回）。同 `tables/regexps.txt`・`tools/check_regexps.rb`。下の「本物の Regexp をいつ作るか」の答えにあたる。
+- [ ] `[P1][L]` 要旨: rails 束 4、C 拡張の代わり（方式は user に確認中）。4A OpenSSL・Digest・escape、4B sqlite3、4C psych、4D json。使われる method の一覧は同 `tables/needs.tsv`。
+- [ ] `[P2][M]` 要旨: rails 束 5。Pathname（`require "pathname"` は通るが `Pathname.new("/a")` が ArgumentError）、date・bigdecimal、nokogiri ほかの骨組み。
+- [ ] `[P2][L]` 要旨: rails 束 6、Thread（int-1 の後）。Fiber の上に 1 本ずつ、`Queue`・thread variable・Fiber storage、`WeakKeyMap` と finalizer。下の「Thread を入れるか」と同じもの。
+- [ ] `[P2][L]` 要旨: rails 束 7、つなぐ。当て木を全部外す（同 `tables/shims.md`）、rubygems / bundler、prism の gem、`Marshal`。確かめ: 手を加えない railsbench。
+- [ ] `[P2][S]` 要旨: `tools/gate.sh` に shimgate の段（当て木つき railsbench、9〜15 秒）を path の引数で足す（docs/rails-plan.md「関門の段の候補」）。
+- [ ] `[P2][S]` 要旨: ruby-bench で見つけた小さい違い（rails-0 12-24）。`String.new(capacity: 5)` #=> TypeError (expected: `""`)（str_concat・string_malloc_pressure）。`:a.name.equal?(:a.name)` #=> `false` (expected: `true`)（symbol-name-ractor）。`IO#tty?` が無い（rubocop）。`Module#set_temporary_name` が無い（sequel）。
 - [ ] `[P1][L]` 要旨: インライン化（O6、docs/jit-inline.md、docs/jit-opt.md 4.5）の残り。小さいメソッド（段 1〜3）・`yield`（段 4）・`times` / `each` / `map`（段 5）は済み（同 7〜9 章）。残り: (1) 複製した本体の中に残る call（定数・`Integer#>>`・省略可能な引数・`Class#new`・`send(:sym)`、`render_pixel` は 55 op で Optcarrot の call の 16 %）。再帰は対象外。(2) block を呼ぶ builtin の `step`・`upto`・`each_with_index`・`Range#each`（Optcarrot の `main_loop` は `0.step(248, 8)` で、block が 86・108 op と大きく call が残るので、(1) が要る）。(3) prelude の `inject`・`map`（Range）: block の中の `yield` が call のまま残る（blocks の残りの大半、1 回約 260 命令）。(4) `begin` の中の send、`&b`、Array を分配する block。builtin が呼ぶ block で `BlockCall` を使うのは引数 1 個の 5 つだけ（旧 L40・L56 (1)・L57 (1)(2)）。
 - [ ] `[P1][M]` 要旨: alloc_small の残り、String の操作の機械語の側（str-1 の束 2）。本体は済み（`--jit` 9.146G → 4.066G 命令、ZJIT 6.13G。時間は未計測）。残りは helper と send の経路: 1 回あたり `+` 379・`dup` 322・式展開 679（`to_s` と `concat_strings` が `other_op` を通る）・`bytesize` / `empty?` / `to_s` 208〜223（YJIT 5〜9）・`==` 273。案: `DIRECT_*` に `to_s`・`concat_strings`・String の `+` を足す、`size` / `bytesize` / `empty?` / `<<`（余裕があるとき）を機械語に。ASCII の印を header の flags に持てば長い String の `size`・`[]` が毎回数えずに済む（変更は `Heap` の数か所に集まっている）。束 1 で増えたもの: `size` 82 → 95（`char_len` の ASCII でない場合を別の関数に出す）、`s << 65` 978 → 1,028。JIT の中核に触るので int-1 と順番を合わせる。
 - [ ] `[P1][M]` 要旨: Optcarrot の monoruby との差の残り（内訳: `~/ruby/src/trials/2026-12-24-garuby-optcarrot-gap/README.md`。①〜⑤ は済み、定常 1 フレーム 49.0M → 約 37.9M 命令、monoruby 16.6M、⑥ shape の検査の使い回しと ⑦ `render_pixel` の inline 化も済み、約 30.8M）。残り: ⑧ ivar の型、⑨ Symbol の send を site の小さい表で、⑩ block つき `step` / `each` の inline 化。
