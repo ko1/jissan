@@ -42,7 +42,7 @@ koruby の **blop**（BLocking OPeration。user 2026-12-24）を、saruby が Ru
 - **`O_NONBLOCK` にする fd**: `IO.pipe` の両端、popen の親の側、socket。標準の stream はしない（open file description をほかの process と共有する）。子には blocking の fd を渡す。
 - **park 規律**: buffer は `IoData` の中（GC の heap の外）。`Read` には空の buffer を渡し、返ってから足す。String の byte への参照を待ちをまたいで持たない。
 - **signal**: `Poll` と `Timer` は、handler を走らせて（`check_ints_at`）待ち続ける。`Read` / `Write` は `EINTR` で**返る**: 呼んだ側が buffer を `IoData` に戻し、handler を走らせ、object を取り直して最初から試す。handler が同じ IO を閉じても、同じ IO に書いても、GC が object を動かしてもよい（待っている `Write` が、handler の後に古い buffer を書くことがない）。
-- **signal の取りこぼし**は `ppoll` の sigmask で防ぐ: signal を止めてから「来ているか」を見て、`ppoll` が眠るときだけ通す。眠る所が pump 1 か所なので、これで全部に効く（前の案の timer は要らない）。数え上げの確認: `~/ruby/src/trials/2026-12-24-garuby-interrupt-check/blop_model.py`。
+- **signal の取りこぼし**は `ppoll` の sigmask で防ぐ: signal を止めてから「来ているか」を見て、`ppoll` が眠るときだけ通す。眠る所が pump 1 か所なので、これで全部に効く（前の案の timer は要らない）。数え上げの確認: `~/ruby/src/trials/2026-12-25-garuby-blop/blop_model.py`。
 - **Thread（束 6）が入る所**: `Vm::park(id, top)`。今は「signal を見る → pump → 済んだか」の loop。Thread では、済むまでほかの Thread に切り替え、run queue が空のときだけ pump する。`blop_wait` を呼ぶ側は変わらない。
 
 | Ruby | blop |

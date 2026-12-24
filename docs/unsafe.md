@@ -15,7 +15,7 @@
 | `crates/garuby/src/heap/`（heap4-e の改名までは `heap2/`） | 21 | 22 | 生メモリの上のヒープ（下の 4 章。`mem.rs` 11、`object.rs` 10、`gc.rs`・`buf.rs`・`data.rs`・`config.rs`・`tests.rs` 0）。heap4-c（H1b の commit C）からインタプリタのヒープ（`Vm::heap`、docs/heap2.md 6.10） |
 | `crates/bassan` | 0 | 0 | `#![forbid(unsafe_code)]` |
 | `crates/garuby/src/jit/enter.rs` | 12 | 12 | JIT: 機械語の呼び出し 1（J3 の garuby 側）、機械語が呼ぶ入口の `&mut *vm` 8（J4a〜c と、jit3-calls の J4a'・J4g・J4h、jit3-builtin の J4i・J4j。J4j は macro `op_entries!` の中の 1 つで、展開すると入口 18 個）、side exit が保存したレジスタの slice 1（J4d）、frame の記録の生ポインタ 1（J4e）、frame stack の `set_len` 1（J4f。下の 3.3） |
-| `crates/garuby/src/io_fd.rs` | 19 | 18 | IO の system call（下の 6 章、IO1〜IO14）。rails1d の 2 つ（`OwnedFd::from_raw_fd` と `mkfifo`）を作り直した |
+| `crates/garuby/src/io_fd.rs` | 20 | 19 | IO の system call（下の 6 章、IO1〜IO14）。rails1d の 2 つ（`OwnedFd::from_raw_fd` と `mkfifo`）を作り直した |
 | ほかの garuby のファイル | 0 | 0 | `lib.rs` の `#![deny(unsafe_code)]`。`allow` は `prism`・`fiber_os`・`signal_os`・`heap`（heap4-e までは `heap2`）・`io_fd`（rails1d）と `jit::enter`（`jit/mod.rs` の宣言）の 6 モジュールだけ。KASSAN・builder・lowering・helper の本体（`jit/rt.rs`）は safe |
 | `crates/jissan/src/mem.rs` | 9 | 6 | JIT の実行可能メモリと生成コードへの入口（下の 3 章） |
 | `crates/garuby/src/signal_os.rs` | 11 | 10 | signal の登録・待ち・インタプリタが読む表（下の 5 章、int-1。io-2 が `KICK` の登録を足した） |
@@ -263,7 +263,7 @@ io-2（docs/io.md）の前 115（int-1 の後）→ 後は下の 6 章。
 | IO2 | `lend`: 番号を `ManuallyDrop<File>` として 1 回だけ使う | 閉じない・持たない。開いていない番号は system call が EBADF を返す。read・write・pread・pwrite・fstat・ftruncate・fsync・fchmod・fchown・isatty はこれ 1 つを通る |
 | IO3 | path を取る呼び出し（`open`・`mkfifo`・`utimensat`・`faccessat`） | `&CStr` は NUL で終わり、呼び出しの間生きている |
 | IO4 | `close` | 番号。まだその番号を使う者がいれば EBADF か、次にその番号を取った file に当たる。それはプログラムの誤りで CRuby と同じ。garuby は std の `OwnedFd` の番号を外に出さない |
-| IO5・IO6・IO10・IO11 | `lseek`・`dup3`・`flock`・`umask` | 数だけ |
+| IO5・IO6・IO10・IO11 | `lseek`・`shutdown`（IO5）、`dup3`・`flock`・`umask` | 数だけ |
 | IO7 | `fcntl` | 引数が数の command だけ（`IO#fcntl` は許す番号の表を通る） |
 | IO8 | `ioctl` | 渡された buffer の後に 256 byte の余白を置く（CRuby と同じ考え）。それより多く書く request は、CRuby でも同じく壊れる。**守らせていない決まり** |
 | IO9 | `pipe2`・`waitpid` | 自分の変数への番地 |

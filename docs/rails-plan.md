@@ -22,7 +22,7 @@
 | 束 | 中身 | 大きさ | 中核 | 先に要るもの | 途中の目標 |
 |---|---|---|---|---|---|
 | 1A〜C | autoload・const_added、include の hook、Module のサブクラス、ruby2_keywords | M | はい | ref-1 の merge | `repro/core1.rb` |
-| 1D | File / Dir / IO、定数、小さい method | M | いいえ | | `repro/file1.rb`、logger・rack が読める |
+| 1D | File / Dir / IO、定数、小さい method。**できた**（io-2、docs/io.md）: 束 D の当て木を外した `explore/shim-io2.rb` で railsbench の 100 リクエストが CRuby と同じ | M | いいえ | | `repro/file1.rb`、logger・rack が読める |
 | 2 | encoding の残り: byte の IO と unpack、UTF-16LE / BE への変換、`encode(xml:)`、urandom | M | String | enc-1 | tzinfo の全時間帯が読める、mail・marcel |
 | 3 | 正規表現の本物（後読み・atomic・possessive・`\G`・`\k`・`\g`・`&&`・`\p{}`、step の上限なし） | L | いいえ | encoding の形 | `tables/regexps.txt` の 1,078 個が CRuby と同じ可否、uri・erubi・liquid |
 | 4a | C API の互換層、段 1: 仕組み（handle・pin・例外・`.kompat.so` の build と `require`）と、最初の拡張の racc（cparse）・json | L | はい（GC の root） | | 試験用の拡張が CRuby と同じ出力、ruby-json |
