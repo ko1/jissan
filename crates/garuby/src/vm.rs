@@ -2922,6 +2922,19 @@ impl<'p> Vm<'p> {
             let what = if is_module { "module" } else { "class" };
             return err_named(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", old.name(), self.class_label(c)), old, Value::class(c));
         };
+        // An alias in a refinement of a method of the class it refines is the refinement's: `super` in it
+        // calls that method.
+        let m = match m {
+            Method::Func(id, owner, n, cref) if self.refined_class(c).is_some() && self.refined_class(owner).is_none() => {
+                self.label_owners.entry((id.0, c)).or_insert(owner);
+                Method::Func(id, c, n, cref)
+            }
+            Method::Proc(i, owner, n) if self.refined_class(c).is_some() && self.refined_class(owner).is_none() => {
+                let p = self.bmethods[i as usize];
+                self.bmethod(p, c, n)
+            }
+            m => m,
+        };
         self.set_method(c, new, m, vis);
         self.method_added(c, new, top)
     }
