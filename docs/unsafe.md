@@ -15,11 +15,12 @@
 | `crates/garuby/src/heap/`（heap4-e の改名までは `heap2/`） | 21 | 22 | 生メモリの上のヒープ（下の 4 章。`mem.rs` 11、`object.rs` 10、`gc.rs`・`buf.rs`・`data.rs`・`config.rs`・`tests.rs` 0）。heap4-c（H1b の commit C）からインタプリタのヒープ（`Vm::heap`、docs/heap2.md 6.10） |
 | `crates/bassan` | 0 | 0 | `#![forbid(unsafe_code)]` |
 | `crates/garuby/src/jit/enter.rs` | 12 | 12 | JIT: 機械語の呼び出し 1（J3 の garuby 側）、機械語が呼ぶ入口の `&mut *vm` 8（J4a〜c と、jit3-calls の J4a'・J4g・J4h、jit3-builtin の J4i・J4j。J4j は macro `op_entries!` の中の 1 つで、展開すると入口 18 個）、side exit が保存したレジスタの slice 1（J4d）、frame の記録の生ポインタ 1（J4e）、frame stack の `set_len` 1（J4f。下の 3.3） |
-| ほかの garuby のファイル | 0 | 0 | `lib.rs` の `#![deny(unsafe_code)]`。`allow` は `prism`・`fiber_os`・`heap`（heap4-e までは `heap2`）と `jit::enter`（`jit/mod.rs` の宣言）の 4 モジュールだけ。KASSAN・builder・lowering・helper の本体（`jit/rt.rs`）は safe |
+| ほかの garuby のファイル | 0 | 0 | `lib.rs` の `#![deny(unsafe_code)]`。`allow` は `prism`・`fiber_os`・`heap`（heap4-e までは `heap2`）と `jit::enter`（`jit/mod.rs` の宣言）、`cext::ffi`（`cext/mod.rs` の宣言）の 5 モジュールだけ。KASSAN・builder・lowering・helper の本体（`jit/rt.rs`）は safe |
+| `crates/garuby/src/cext/ffi.rs` | 15 | 15 | C 拡張の互換層と C の境目（下の 5 章、cext-1） |
 | `crates/jissan/src/mem.rs` | 9 | 6 | JIT の実行可能メモリと生成コードへの入口（下の 3 章） |
 | ほかの jissan のファイル | 0 | 0 | `lib.rs` の `#![deny(unsafe_code)]`。`allow` は `mem` の 1 モジュールだけ。TOSSAN（LIR）・検証器・レジスタ割り付け・アセンブラ・emitter は safe |
 
-合計 55 キーワード（garuby 46 + jissan 9）。fiber_os でキーワードが操作より 1 つ多いのは、naked 関数 `switch_stack` が `#[unsafe(naked)]` と `unsafe extern "C" fn` の 2 つを持つため。heap で操作が 1 つ多いのは、#6 が 1 つの block で `mprotect` と `madvise` を呼ぶため。
+合計 70 キーワード（garuby 61 + jissan 9。cext-1 の前は 55）。fiber_os でキーワードが操作より 1 つ多いのは、naked 関数 `switch_stack` が `#[unsafe(naked)]` と `unsafe extern "C" fn` の 2 つを持つため。heap で操作が 1 つ多いのは、#6 が 1 つの block で `mprotect` と `madvise` を呼ぶため。
 
 関門の `grep -rn unsafe crates/*/src | wc -l` は属性とコメントの行も数える: heap1-newheap の前 38（jit-s1 の後）→ 後 79（+41 = heap2 のキーワードの行 19 + `// unsafe N:` のコメント 19 + doc コメント 2〔`mod.rs`・`object.rs`〕+ `lib.rs` の `allow` 1）。
 
@@ -42,6 +43,8 @@ heap4-a（H1b の commit A、docs/heap2.md 6.7）の前 95 → 後 101（+6 = `o
 heap4-c（H1b の commit C・D）の前 101 → 後 102（+1 = `object.rs` の「docs/unsafe.md 4, #22」を指すコメント 1 行。`unsafe` のキーワードは増えていない）。commit C（ヒープの切り替え）は 101 のまま。D で足した検査なしの accessor は、新しい `unsafe` ブロックではなく既存の #12〜#15（`rd`・`wr`・`slice`・`slice_mut`）を呼ぶ safe な関数で、守らせていない決まりが 1 つ増えた（4.1 の 7、台帳では #22 と呼ぶ）。
 
 `grep -rn unsafe crates/*/src | wc -l`（属性とコメントの行も数える、lead がマージのたびに比べる数）: jit-s1 の前 29 → 後 38（+9 = `mem.rs` のキーワード 7 行 + `lib.rs` の `deny` と `allow` の 2 行）。
+
+cext-1（C 拡張の互換層、docs/cext.md）の前 102 → 後 135（+33 = `cext/ffi.rs` のキーワード 15 行・`// unsafe N:` のコメント 15 行・先頭の doc コメント 2 行、`cext/mod.rs` の `allow` 1 行）。`heap/` のキーワードは増えていない（handle の表 `handles.rs` は safe。中身を動かさない `string_pinned` は既存の #12〜#16 を呼ぶ）。
 
 ## 2. Fiber: 機械スタックと切り替え（`fiber_os.rs`）
 
@@ -226,3 +229,41 @@ docs/jit.md 4.6 の表との違い: J3 は `garuby::jit::enter` に置く予定�
 heap3-checks で、整数をポインタに戻す所を 10 → 6 にした（Miri の integer-to-pointer cast の警告の場所の数も 10 → 6）。`EXTERNAL` の payload は object の語に `Box` のポインタとして置き（`*mut u8` で読み書き。`copy_words` は `copy_nonoverlapping` なので provenance ごと写る）、large block と `Backing::Alloc` の space は `raw_alloc` が返したポインタを large list と `Space` が持って `raw_free` に返す。`mmap` の space も `Space::ptr` から `with_addr` で `mprotect` / `madvise` / `munmap` に渡す。
 
 残る 6 つ（#12〜#16 の `rd`・`wr`・`slice`・`slice_mut`・`copy_words` の 2）は `with_exposed_provenance` のまま。heap4-a で #20・#21（`inline_ref`・`inline_mut`）が同じ形で加わり、Miri の警告の場所は 8 つ。理由: 参照（`Value`）は object のアドレスそのもので、ヒープの語にも JIT の生成コードにも整数として入る（docs/heap2.md 4.1）。strict provenance にするには、アクセスのたびにアドレスを「その memory を指すポインタ」の `with_addr` にする必要があり、(1) `Heap` の space の base（と large block ごとのポインタ）を accessor・collector の全経路に渡すと、release build で accessor 1 回に base の load が 1 つ増える（今の `obj` は release では load しない）、(2) `top` / `limit` をポインタにして bump の経路だけ strict にしても、`Value` から読む側は (1) と同じ。large block は space の外の別の割り当てなので、1 つの base からは作れない（ヒープの語 `Indexed::ptr` にポインタとして置けば読めるが、そこを読む `rd` が先に exposed）。どれも性能の経路（`rd` / `wr`）の命令数を増やすので入れていない。`-Zmiri-strict-provenance` では最初の `wr`（object.rs:216、`Heap::header`）で止まる（unsupported operation）。exposed provenance は Rust の決めた意味のある操作で、UB ではない: Miri はどの exposed な割り当てでもない所への読み書きは捕まえ、どの割り当てかの取り違え（隣の割り当てに入る添字の誤り）は捕まえない。
+
+## 5. C 拡張の互換層（`crates/garuby/src/cext/ffi.rs`）
+
+設計は docs/cext.md。`unsafe` はこの 1 ファイルだけで、C から呼ばれる関数の本体（`api.rs`）、呼び出し・登録・T_DATA（`mod.rs`）、handle の表（`heap/handles.rs`）は safe。
+
+**この層には、Rust の外にも検査されないコードがある**: `cext/gcext.c`（約 1,900 行の C）と、拡張そのもの。拡張は渡された番地に何でも書けるので、読んだ時点で garuby のメモリ安全性は拡張を信じることになる（CRuby と同じ）。`gcext.c` には object の配置を書かず、heap の中は必ず `api.rs` の関数で触る。
+
+番号はコードのコメント（`// unsafe N:`）と同じ。
+
+| # | 場所 | 操作 | なぜ safe Rust で書けないか | safe な代わりの案 | 代償 |
+|---:|---|---|---|---|---|
+| 1 | `unsafe extern "C" { gcx_* }` | gcext.c の関数の宣言 | 外部関数の宣言 | 無し（C の拡張を呼ぶ以上要る） | — |
+| 2 | `init` | 関数の表を C に渡す | FFI。番地を C が持ち続ける | `rb_*` ごとに `#[unsafe(no_mangle)]` で公開する | A: 約 65 個の `unsafe` の属性になる |
+| 3 | `enter` | 拡張の関数を呼ぶ | Rust がコンパイルしていないコードの呼び出し | — | — |
+| 4 | `vm` | `&mut *p` で VM を得る（C から呼ばれた関数） | 生ポインタの参照外し。J4a と同じ立場 | thread-local の `RefCell<Vm>` | A: `run` の `&mut self` と両立しない（J4a と同じ） |
+| 5・6 | `words`・`bytes` | C の（番地、長さ）を slice に | C のメモリ | 1 語ずつ C の関数で読む | A: 引数 1 つごとに C の呼び出し。`unsafe` は 1 のまま残る |
+| 7 | `read` | 登録された C の変数と、C の stack の語を読む | Rust のオブジェクトではないメモリ | frame が受け取った handle を全部記録し、抜けるまで生かす（最初の設計） | M: 1 回の長い呼び出しで捨てた object が全部残る（docs/cext.md 1.2） |
+| 8 | `mark_running_stack` の `asm!` | callee-saved の register を読む | asm | C の `__builtin_unwind_init` | A: C の側に移るだけ |
+| 9 | `mark` | 回収中の `Collector` を得る（`rb_gc_mark`） | 生ポインタの参照外し | `dmark` に list を作らせ、戻ってから印を付ける | A: 印ごとに 1 語の追加と `Vec` の伸び。可能だが、得るものは `unsafe` 1 つ |
+| 10・15 | `trace`・`free` | 拡張の `dmark` / `dfree` を呼ぶ | #3 と同じ | — | — |
+| 11・12・13 | `open`・`symbol` | `dlopen`・`dlerror`・`dlsym` | FFI | `libloading` crate | A: `unsafe` が crate の中に移るだけ |
+| 14 | `swap_top` | C の thread-local を入れ替える（Fiber の切り替え） | FFI | — | — |
+
+### 5.1 守らせていること / いないこと
+
+検査している: 壊れた VALUE・死んだ object の VALUE（世代の照合、panic）。String / Array / Hash でないものをそうとして使うこと（panic）。C と Rust の関数の表のずれ（読み込み時に名前を全部比べる。型のずれは見えない）。garuby 用でない `.so`（印の symbol）。`dmark` / `dfree` の中の API（止める）。
+
+検査していない（決まりとして守る）こと:
+
+1. **longjmp は Rust のフレームをまたがない**: 飛ぶのは `gcext.c` の `jump` だけで、行き先はいちばん内側の `setjmp`。Rust から C へ入る所は `gcx_enter` だけで、必ず `setjmp` する。拡張が自分で `longjmp` する形は守れない。
+2. **api.rs の関数は、番地で受け取ったものを戻る前に読み終える**（#5・#6 の slice を持ち越さない）。
+3. **C が呼び出している間、Rust は VM を触らない**（#3・#4。J3・J4 と同じ）。
+4. **拡張の作った thread から `rb_*` を呼ばない**: thread-local が無いので止まる（検査になっている）。
+
+### 5.2 確かめたこと
+
+- `cext/test/run.sh`: docs/cext.md と docs/tests.md。わざと壊した版の結果は docs/tests.md「検出力の記録」。
+- Miri では流していない（C を呼ぶ）。

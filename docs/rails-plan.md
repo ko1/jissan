@@ -23,7 +23,7 @@
 | 1D | File / Dir / IO、定数、小さい method | M | いいえ | | `repro/file1.rb`、logger・rack が読める |
 | 2 | encoding の残り: byte の IO と unpack、UTF-16LE / BE への変換、`encode(xml:)`、urandom | M | String | enc-1 | tzinfo の全時間帯が読める、mail・marcel |
 | 3 | 正規表現の本物（後読み・atomic・possessive・`\G`・`\k`・`\g`・`&&`・`\p{}`、step の上限なし） | L | いいえ | encoding の形 | `tables/regexps.txt` の 1,078 個が CRuby と同じ可否、uri・erubi・liquid |
-| 4a | C API の互換層、段 1: 仕組み（handle・pin・例外・`.kompat.so` の build と `require`）と、最初の拡張の racc（cparse）・json | L | はい（GC の root） | | 試験用の拡張が CRuby と同じ出力、ruby-json |
+| 4a | C API の互換層、段 1: 仕組み（handle・pin・例外・`.garuby.so` の build と `require`）と、最初の拡張の racc（cparse）・json | L | はい（GC の root） | | 試験用の拡張が CRuby と同じ出力、ruby-json |
 | 4b | 段 2: sqlite3・bigdecimal・digest・psych・date・openssl・`cgi/escape`・`erb/escape` | L | いいえ | 4a、文字列の中身は 2、openssl は 1D の IO | ActiveRecord の 1 query、暗号化 cookie を CRuby と相互に読める |
 | 4c | 段 3: nokogiri・etc・zlib・io/console・io/nonblock・socket | M〜L | いいえ | 4b、1D | `require "rails"` が骨組みなしで通る |
 | 5 | Pathname（CRuby のものも大半が Ruby） | S | いいえ | 1D | `repro` に足す |
@@ -50,7 +50,7 @@
 
 ## C 拡張: C API の互換層
 
-拡張の C を、garuby の `ruby.h` で build し直した `.kompat.so` を読む。拡張に渡す `VALUE` は動かない handle で、GC が中の参照を書き換える。
+拡張の C を、garuby の `ruby.h` で build し直した `.garuby.so` を読む（koruby の `.kompat.so` とは ABI が違う。docs/cext.md 6）。拡張に渡す `VALUE` は動かない handle で、GC が中の参照を書き換える。
 手本は koruby（`~/ruby/astro/sample/koruby/docs/c_ext_api_design.md`、`builtins/cext.c` 3,914 行 + ヘッダ 1,362 行、C）。gem の C と、その先のライブラリは CRuby と同じものなので、同じ仕事を比べられる。
 
 railsbench が読む拡張は 24 個で、要る C API は合わせて 487 関数。次の順に足すと、増える数は（累計、`tables/capi-cumulative.tsv`）:

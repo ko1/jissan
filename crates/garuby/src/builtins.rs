@@ -765,7 +765,12 @@ fn classes(vm: &mut Vm) {
             return Ok(Value::NIL);
         }
         vm.resolve_anon_name(c);
-        if vm.class_name(c).is_empty() { Ok(Value::NIL) } else { Ok(vm.new_string(vm.class_name(c).as_bytes().to_vec())) }
+        if !vm.class_name(c).is_empty() {
+            return Ok(vm.new_string(vm.class_name(c).as_bytes().to_vec()));
+        }
+        // A constant of a module that has no name yet: the module as it shows, for now.
+        let n = vm.class_display(c);
+        Ok(if n.contains(">::") { vm.new_string(n.into_bytes()) } else { Value::NIL })
     });
     // A class with no name yet (`Struct.new(...)` before `X = `) shows as `#<Class:0x...>`.
     let to_s: Builtin = |vm, a| {

@@ -24,36 +24,66 @@ garuby の object は GC で動く。拡張の C は VALUE を C の変数・sta
 | undef | 0x34 | 0x24 | `Qundef` を 0x34 に |
 | class・module | 即値（`番号 << 8 \| 0x2c`） | object | `SPECIAL_CONST_P` は偽を返す。`STATIC_SYM_P` は下 8 bit を見る |
 
-**heap の object は handle で渡す。** handle は表の番号（`(番号 + 1) << 3`。下 3 bit が 0 で、0 ではない）。
+**heap の object は handle で渡す。** handle は、表の番号と世代を 1 語にしたもの（`世代 << 35 | (番号 + 1) << 3`）。下 3 bit が 0 で、世代は 1 から始まるので、即値とは重ならない。
 
 | | koruby | garuby | 理由 |
 |---|---|---|---|
-| handle の値 | cell の番地 | 表の番号 | 中身を取るのが範囲検査つきの配列参照になり、`unsafe` が要らない。壊れた VALUE は未定義動作でなく panic になる |
-| object → handle | hash の表。GC のたびに作り直す | object の header の `identity` の語に番号を置き、flag を立てる。元の identity は表の側に移す | 同じ object は必ず同じ handle（`==` で比べられる）。引くのは load 2 回で、作り直しが無い |
-| frame が持つ handle | frame ごとの列と、cell の参照数 | 文脈（`Ctx`）ごとの 1 本の stack。frame が抜けたら切り詰める | 抜ける処理が 1 回の truncate。Fiber の切り替えで文脈ごと入れ替わる |
+| handle の値 | cell の番地 | 表の番号 + 世代 | 中身を取るのが配列参照になり、`unsafe` が要らない。使い回した番号の古い handle は世代で見分ける |
+| object → handle | hash の表。GC のたびに作り直す | object の header の `identity` の語に番号を置く（最上位 bit が印）。元の identity は表に移す | 引くのは load 2 回で、作り直しが無い |
+| C の変数にある handle | frame ごとの列に全部記録し、抜けるまで生かす | GC のときに拡張の C stack と register を保守的に読む | 1 回の長い呼び出しの途中でも回収できる。受け取るたびの記録が要らない |
 
-### 寿命
+### 1.1 handle の寿命
 
-- **handle は object が生きている間ずっと同じ。** 死んだ object の handle は、その GC で空きに戻る。
-- **LOCAL**: 拡張の method が動いている間にその method が受け取った object は root（引数と self は register が root）。method が抜けると root でなくなる。
-- **PERM**: `rb_gc_register_mark_object` したもの。class は即値なので要らない。
-- **登録した番地**（`rb_gc_register_address`・`rb_global_variable`）: GC のたびに C の変数を読み、その handle の object を root にする。
-- **それ以外**（構造体に置いただけのもの）は `dmark` の `rb_gc_mark` が届いたときだけ生きる。CRuby と同じ決まり。
+**object が生きている間、handle は 1 つで変わらない。** 番号が空くのは、その object が死んだ GC だけ。C の frame を抜けたことや、`dmark` が届いたかどうかでは空かない。だから拡張は VALUE を `==` で比べてよい。
 
-1 回の C の呼び出しの中で受け取った handle は、その呼び出しが終わるまで全部生きる。1 回の呼び出しで大量の object を捨てながら回る拡張は、CRuby より memory を使う（koruby も同じ）。
+空いた番号は次の object が使う。そのとき世代を 1 つ増やすので、**古い handle が別の object を指すことはない**。使えば「a C extension used the dead VALUE」で止まる。照合は 1 語の比較で、どの build でも行う（検査 build だけにしていない）。世代は 29 bit で、同じ番号を 5 億回使うと 1 周する。
+
+object を生かすもの:
+
+| VALUE がある所 | 生きるか | CRuby では |
+|---|---|---|
+| C の変数・引数・register・`alloca`（拡張の関数が動いている間） | 生きる（stack を読む） | 同じ |
+| 呼び出しをまたぐもの: `rb_ensure`・`rb_rescue2`・`rb_block_call`・`rb_hash_foreach`・`st_foreach` を呼んで待っている関数の変数 | 生きる。間に Ruby や別の C が動いていても、待っている frame は同じ stack の上にある | 同じ |
+| 切り替えられて止まっている Fiber の、拡張の変数 | その Fiber が生きていれば生きる（Fiber の stack も読む） | 同じ |
+| `ALLOCV` の buffer、`RARRAY_CONST_PTR` の写し | 生きる（garuby が持ち、中を読む）。method が終わると buffer ごと無くなる | 同じ |
+| `rb_gc_register_address`・`rb_global_variable` した変数 | 生きる | 同じ |
+| `rb_gc_register_mark_object` したもの | ずっと生きる | 同じ |
+| T_DATA の struct で、`dmark` が `rb_gc_mark` するもの | T_DATA が生きていれば生きる | 同じ |
+| struct や `xmalloc` した領域に置いただけで、`dmark` しないもの | **死ぬ。** 次に使うと上の文言で止まる | 死ぬ。ただし番地の再利用次第で、たまたま動いて見える |
+
+`RB_GC_GUARD` の要否も CRuby と同じ（compiler が変数を消せば見えない）。
+
+### 1.2 1 回の長い呼び出し
+
+最初の設計は「frame が受け取った handle を全部記録し、抜けるまで生かす」だった（koruby と同じ）。json の parse や sqlite の loop のように 1 回の呼び出しが長いと、捨てた object も handle も溜まる。koruby は handle が 2^17 個増えるごとに GC を頼んでいるが、frame が持つ分は減らない。
+これを撤回し、stack を読む形にした。世代があるので、stack の 1 語が「いま使われている handle と全部の bit で一致するか」を確かめられ、偶然の一致はほとんど無い。
+
+実測: 1 回の C の呼び出しで `rb_str_new` を捨てながら回すと、10 万回でも 2,000 万回でも最大 16 MB。同じ測り方で 100 万個を持ち続けると 121 MB になる（測り方が増加を見られることの確認）。
+
+### 1.3 identity の語
+
+`object_id`・`compare_by_identity`・object の既定の `hash` は、どれも `Heap::identity` を通る。handle を持つ object では、そこが表の値を返す。
+
+- `object_id` は handle の有無と前後で変わらない。
+- `dup` は新しい header を作るので、identity も handle も引き継がない。
+- WeakMap を作るときも `Heap::identity` を使えばよい。
+- header の `flags` は使わない。String の `flags` の bit 5〜6 は enc-1 の coderange が使う。JIT は割り当てで identity を 0 と書くだけなので、ぶつからない。
 
 ## 2. GC とのつなぎ
 
 `Heap` が handle の表を持ち、回収の間は `Collector` に移す（`externals`・`side` と同じ扱い）。
 
-1. root: 動いている文脈の LOCAL、到達した Fiber の LOCAL、PERM、登録した番地。handle ごとに 1 回だけ `forward` し、印を付ける。
+1. root: 動いている拡張の stack と register、到達した Fiber の stack、frame の buffer、登録した番地、ずっと生かすもの。handle ごとに 1 回だけ `forward` し、印を付ける。拡張が動いていない文脈の stack は読まない。
 2. T_DATA（`Kind::Data`）に届いたら `dmark` を呼ぶ。中の `rb_gc_mark(h)` は 1 と同じ処理。
 3. 最後に表を 1 回歩く: 印があるか object が写されていれば新しい番地に、なければ空きに戻す。
 
 - `dcompact` は呼ばない（拡張が持つのは handle なので変わらない）。`rb_gc_location` は引数を返す。write barrier は何もしない（世代別ではない）。
 - `dfree` は object が死んだ回収の終わりに呼ぶ（`RUBY_TYPED_FREE_IMMEDIATELY` の有無によらない）。終了時に残ったものも呼ぶ。CRuby と同じく、中で Ruby の API を呼んではいけない。
 - handle を 1 つ作るたびに heap に費用を付ける（`Heap::charge`）。handle だけが増えても回収が来る。
-- 検査: 検査 build は死んだ handle の番号を使い回さず、使ったら「a dead handle」で止める。`GARUBY_GC_STRESS`・fresh-ranges・`GARUBY_GC_STRESS_CALLS` はそのまま効く。
+- `GARUBY_GC_STRESS`・fresh-ranges・`GARUBY_GC_STRESS_CALLS` はそのまま効く。
+- `GC.start` は、拡張が読まれていればその場で回収する（ふつうは次の割り当てまで待つ）。
+- `RUBY_TYPED_EMBEDDABLE` の struct は `dfree` の後に garuby が解放する（CRuby が埋め込まなかったときと同じ）。
+- `dmark` や `dfree` の中で object を作ろうとしたら、文言を出して止める。
 
 ## 3. 文字列と配列の中身の番地
 
@@ -69,7 +99,10 @@ garuby の heap には、4 KiB 以上の中身を置く動かない block（`LAR
 
 - 移すときに 1 byte 余分に取り、末尾に NUL を置く（garuby の String は NUL で終わらない）。`rb_str_set_len` も NUL を置く。
 - 文字列が伸びて block が変わると番地も変わる（CRuby と同じ）。`rb_str_locktmp` は何もしない。
-- `RARRAY_CONST_PTR` は要素の handle の写しで、その C の呼び出しが終わるまで有効。**書いても Array には届かない**（koruby と同じ制限）。`RARRAY_LEN`・`RARRAY_AREF`・`RSTRUCT_GET` は関数。
+- `RARRAY_CONST_PTR` は要素の VALUE の写しで、その C の呼び出しが終わるまで有効。**`RARRAY_PTR` に書いても Array には届かない**（koruby と同じ制限）。書き戻しは `RARRAY_ASET` / `rb_ary_store` で行う。socket と io/console が使う `rb_ary_ptr_use_start` / `_end` は、end で書き戻せるので段 3 で足す。
+- `rb_ary_new_from_values` は渡された VALUE を 1 回写す。`RARRAY_LEN`・`RARRAY_AREF`・`RSTRUCT_GET` は関数呼び出し（費用は 8 章）。header に object の配置を書けば速くなるが、`unsafe` を拡張の側へ増やすことになるので今はしない。
+
+**小さい String を移す費用**: 作ったばかりの String の番地を 1 回取ると約 560 命令（malloc と解放を含む、8 章の `ptr_new` と `ptr` の差から組み込みの literal の分を引いた見積もり）。railsbench の記録（`tables/needs.tsv`）では、拡張の呼び出しは 1 リクエストに約 44 回（openssl 22・sqlite3 15・digest 5・json 2）。1 回に 2 つ移すとしても 5 万命令ほどなので、「GC が起きない間だけ番地を貸す」速い形は作らない。`erb/escape`・`cgi/escape` は記録に回数が出ていないので、段 2 で build したときに数え直す。
 
 ## 4. 例外と、C のフレームを飛び越える動き
 
@@ -86,20 +119,20 @@ Rust: cext::call  →  C: gcx_enter（setjmp）→ 拡張の関数 → C: rb_fun
 - `break`・`throw`・`return`（ブロックから）も garuby では `Err` なので同じ道を通る。
 - `rb_protect`: 捕まえたものを `$!`（`rb_errinfo`）に object として置く。jump も garuby の `ensure` と同じ object の形にする。`rb_jump_tag` はそれを投げ直す。`rb_ensure`・`rb_rescue2` も同じ部品。
 - `rb_iter_break` は `rb_block_call` が置いた `catch` への `throw`（koruby と同じ）。
-- **Fiber**: 拡張の frame と LOCAL は `Ctx` にあるので一緒に入れ替わる。`setjmp` の列の先頭（C の thread-local）は、切り替えの前後で退避して戻す。
+- **Fiber**: 拡張の frame の記録は `Ctx` にあるので一緒に入れ替わる。`setjmp` の列の先頭（C の thread-local）は、切り替えの前後で退避して戻す。
 
 可変引数の関数（`rb_raise`・`rb_funcall`・`rb_sprintf`・`rb_scan_args`・`rb_struct_define`）は stable の Rust で定義できない。どれも `gcext.c` に書き、prism と同じ `cc` で binary に入れる。
 
 ## 5. method の登録と呼び出し
 
-`rb_define_method` の関数は、普通の組み込み（`Method::Builtin`）として登録する。組み込みの関数には「どの method か」が渡らないので、番号だけが違う小さい関数を 4,096 個用意し、番号で（C の関数、arity）を引く（koruby と同じ。garuby では const generics で書く）。
+`rb_define_method` の関数は、普通の組み込み（`Method::Builtin`）として登録する。組み込みの関数には「どの method か」が渡らないので、番号だけが違う小さい関数を 4,096 個用意し、番号で（C の関数、arity）を引く（koruby と同じ。garuby では const generics で書く。番地の表にすると起動のたびに 4,096 個の再配置が走る〔+5 万命令〕ので、`match` で選ぶ）。
 
 - `Method` の種類は増えない。interpreter・JIT・`alias`・`define_method`・`Method#==` は手を入れずに動く。
 - arity は −2〜15。同じ（関数、arity）には同じ番号を使う。4,096 を超えたら NotImplementedError。
 - `rb_call_super` は、いま動いている組み込みの frame の（class、名前）から先を探す。
-- allocator（`rb_define_alloc_func`）は class の表に置き、`Class#new`・`allocate`・`dup`・`clone` が見る。JIT は `Kind::Plain` の class しか割り当てを inline しないので、そのままで正しい。
+- allocator（`rb_define_alloc_func`）は class の表に置き、`Class#new`・`allocate`・`dup`・`clone` が見る。`Class#new` では「作れる種類が無い」という既存の遅い分岐の先にあり、ふつうの class の道は変わらない。JIT は `Kind::Plain` の class しか割り当てを inline しないので、そのままで正しい。
 
-**費用の目標**: 引数 0 の C の method 1 回が、同じことをする garuby の組み込み + 100 命令以内。koruby は未計測と書いている。実測は 8 章。
+**費用の目標**は、引数 0 の C の method 1 回が、garuby の組み込み + 100 命令以内だった。**届いていない**（+約 210。8 章）。
 
 ## 6. 読み込みと build
 
@@ -121,4 +154,24 @@ strscan・stringio・monitor は garuby の自前のものを使い、この層�
 
 ## 8. 実測
 
-（段 1 の終わりに書く）
+### 8.1 呼び出しの費用
+
+開発機、`perf stat -e instructions:u`、20 万回と空のループの差を 1 回あたりにしたもの、3 回の最小（`cext/test/bench.rb`、2026-12-24）。同じ `bench.c` をそれぞれの header で build した。
+
+| 1 回の中身 | CRuby | garuby | garuby `--jit` | koruby |
+|---|---:|---:|---:|---:|
+@@TABLE@@
+
+- 呼び出しそのもの（`nop0` − 組み込み）は、CRuby +73、garuby +@@D@@、koruby +337。
+- garuby の内訳: Rust の側（引数を handle に、frame の記録、`$!`）が約 130、setjmp と関数の振り分けが約 90。
+- 配列の要素を 1 つずつ読むのは、`RARRAY_LEN` と `RARRAY_AREF` が 1 回約 54 命令。koruby の約 2 倍。
+- 時間は測っていない。
+
+### 8.2 拡張を使わない program
+
+@@NOEXT@@
+
+### 8.3 API の数
+
+`rb_*` / `ruby_*` を @@API@@ 個公開している。railsbench の 24 個の拡張が要る 487 のうち、@@HAVE@@ がある。足りない @@LACK@@ は段 2・3 で足す（`cext/test/coverage.sh` が拡張ごとの残りを出す）。
+encoding・Thread・IO の関数には、名前はあるが中身が仮のものがある（7 章）。「ある」は「CRuby と同じに動く」ではない。試験で CRuby と比べたのは `cext/test/` の範囲。

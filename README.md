@@ -116,7 +116,8 @@ is listed below.
 
 Not there: encodings other than UTF-8 per String (`force_encoding`, `encode`), refinements,
 Thread (beyond a stub), Ractor, Marshal, `ObjectSpace.each_object`, `TracePoint`, `autoload`, C
-extensions (so `json`, `date`, `ripper`, ...).  The Regexp engine is a stand-in (no look-behind,
+extensions but those built for garuby (docs/cext.md: `cext/build-ext.sh` has `json` and `racc` so
+far).  The Regexp engine is a stand-in (no look-behind,
 for one).  Builtins are added only as needed; what is known to be missing or different is in
 [docs/todo.md](docs/todo.md).
 
