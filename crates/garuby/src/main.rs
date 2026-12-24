@@ -2,6 +2,21 @@ use garuby::{compile, prism, vm};
 use std::os::unix::ffi::OsStringExt;
 use std::process::exit;
 
+/// The buffered stdout.  A write to a closed pipe ends the process (CRuby raises Errno::EPIPE there; the
+/// builtins ignore write errors, so `loop { puts }` would spin for ever once its reader is gone).
+struct Stdout(std::io::BufWriter<std::io::Stdout>);
+
+impl std::io::Write for Stdout {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> { self.0.write(b).inspect_err(epipe) }
+    fn flush(&mut self) -> std::io::Result<()> { self.0.flush().inspect_err(epipe) }
+}
+
+fn epipe(e: &std::io::Error) {
+    if e.kind() == std::io::ErrorKind::BrokenPipe {
+        std::process::exit(1);
+    }
+}
+
 const USAGE: &str = "usage: garuby [--dump | --dump-code] [--no-opt] [--jit] [-I DIR]... [-r LIB]... (FILE | -e SOURCE) [ARGUMENT...]\n  -I DIR       put DIR before the others in $LOAD_PATH (as CRuby: -IDIR too, several in order)\n  -r LIB       require LIB before the script (as CRuby: -rLIB too, several in order)\n  --dump       print the BASSAN code instead of running it\n  --dump-code  print the linear code the interpreter runs\n  --no-opt     compile without the opt_* instructions: their sends instead (also GARUBY_NO_OPT=1)\n  --jit        compile the functions called often to machine code (also GARUBY_JIT=1)\n  --jit-threshold=N  the calls, or loop turns, before a function is compiled (default 30; also GARUBY_JIT_THRESHOLD=N); only with --jit\n  --jit-code-size=N  MiB of machine code (default 64); --jit-dump=kassan,tossan,asm  print what is compiled (to stderr)\n  GARUBY_JIT_STATS=1 (2: all counters) reports at the end; GARUBY_JIT_EXIT_STRESS=N takes every N-th side exit\n  GARUBY_JIT_EXIT_LIMIT=N  a side exit taken N times: its function is compiled again (default 100, twice that each time, 3 times in all; 0: never)\n  GARUBY_JIT_HEAP=0  heap reads and writes by helpers, not in line (docs/jit.md 5.14)";
 
 fn main() {
@@ -124,7 +139,7 @@ fn main() {
         if dump || dump_code {
             return Ok(());
         }
-        let out = Box::new(std::io::BufWriter::new(std::io::stdout()));
+        let out = Box::new(Stdout(std::io::BufWriter::new(std::io::stdout())));
         let mut vm = vm::Vm::new(st, out, heap_cfg);
         let jit_stats = jit.stats != 0;
         vm.set_jit(jit);
