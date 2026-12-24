@@ -382,7 +382,7 @@ impl Enc {
     /// one before is whole.
     pub fn ends_at(self, s: &[u8], i: usize) -> bool {
         let h = self.head(s, i);
-        h == i || h + self.step(&s[h..]) == i
+        h == i || h + self.whole_step(&s[h..]) == i
     }
 
     /// Where the character that has byte `i` of `s` starts (`rb_enc_left_char_head`).

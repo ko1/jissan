@@ -1,0 +1,14 @@
+[:k1, [:k1, [1, 5]]]
+[:r, [:k1, [1, 5]]]
+[:d, [:d, :none]]
+:s
+[:k1, [:k1, [1, 1]]]
+in 'K1#bt'
+"#<refinement:K1@R>"
+[:k1, [1, 1]]
+nil
+nil
+nil
+:p1
+[Co, :qux, [:Ms, [:Oo]]]
+[Oo, :foo, [:Oo]]

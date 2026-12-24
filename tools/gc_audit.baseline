@@ -666,9 +666,13 @@
 2 strings.rs natives: `r` enc_check
 1 strings.rs natives: `string` num2long
 1 strings.rs natives: `val` enc_check
+1 strings.rs pad: `block` collect
 1 strings.rs pad: `e` check_recv
 1 strings.rs pad: `f` check_recv
+1 strings.rs pad: `l` collect
+1 strings.rs pad: `n` collect
 1 strings.rs pad: `own_enc` own_arg
+1 strings.rs pad: `r` collect
 1 strings.rs pieces_array: `r` new_string_part
 1 strings.rs split: `ps` each_piece
 1 strings.rs tr: `from` check_recv
@@ -690,6 +694,8 @@
 1 structs.rs xsh_run: `out` check_ints_at
 1 structs.rs xsh_run: `pipe` check_ints_at
 1 vm.rs alias_method: `is_module` load_late_for
+1 vm.rs alias_method: `m` taken
+1 vm.rs alias_method: `taken` taken
 1 vm.rs block_arg0: `r` check_array_type
 1 vm.rs block_args: `code` block_arg0
 1 vm.rs block_args: `given` block_arg0

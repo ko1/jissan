@@ -2803,6 +2803,7 @@ impl<'a> Compiler<'a> {
         for (i, p) in parts.iter().enumerate() {
             // `#{"a"}`, and `#{"a#{x}"}` at the end, are parts of this one, as in CRuby (its two
             // concatstrings in a row become one): which ones are shows in the encoding.
+            let part = p;
             let mut lone = false;
             let p = match &p.kind {
                 Kind::EmbeddedStatementsNode { statements: Some(b) } => match &b.kind {
@@ -2821,8 +2822,11 @@ impl<'a> Compiler<'a> {
             };
             let v = match &p.kind {
                 Kind::InterpolatedStringNode { parts } => {
-                    // Its empty text at the start makes a US-ASCII String before it one of this encoding.
-                    if !lone && !vals.is_empty() && lits.last().is_some_and(Vec::is_empty) && !is_text(&parts[0]) {
+                    // Its text at the start is apart from the one before it: an empty one makes a US-ASCII
+                    // String before it one of this encoding, and one that is not ASCII comes after that.
+                    let other = |p: &Node| text_of(p).is_some_and(|t| !t.is_ascii());
+                    let apart = if lits.last().is_some_and(Vec::is_empty) { text_of(&parts[0]).is_none() } else { !std::ptr::eq(p, part) && parts.iter().take_while(|p| text_of(p).is_some()).any(other) };
+                    if !lone && !vals.is_empty() && apart {
                         vals.push(self.string_lit(cx, b"", self.enc, true));
                         lits.push(Vec::new());
                     }
@@ -2830,6 +2834,12 @@ impl<'a> Compiler<'a> {
                     continue;
                 }
                 Kind::StringNode { unescaped } => {
+                    // (`#{""}` is a text too: it makes a US-ASCII String before it one of this encoding)
+                    if unescaped.is_empty() && !std::ptr::eq(p, part) && !vals.is_empty() && lits.last().is_some_and(Vec::is_empty) {
+                        vals.push(self.string_lit(cx, b"", self.enc, true));
+                        lits.push(Vec::new());
+                        continue;
+                    }
                     // The encoding of the literal parts is one: the first's that is not ASCII.
                     let e = self.lit_enc(p.flags);
                     if !unescaped.is_ascii() && enc.is_some_and(|x| x != e) {
@@ -4215,10 +4225,16 @@ fn has_splat(a: Option<&Node>) -> bool {
 }
 
 /// A part of an interpolation that is a literal text: `a` or `#{"a"}`.
-fn is_text(p: &Node) -> bool {
+fn text_of<'b>(p: &'b Node) -> Option<&'b [u8]> {
     match &p.kind {
-        Kind::StringNode { .. } => true,
-        Kind::EmbeddedStatementsNode { statements: Some(b) } => matches!(&b.kind, Kind::StatementsNode { body } if body.len() == 1 && matches!(body[0].kind, Kind::StringNode { .. })),
-        _ => false,
+        Kind::StringNode { unescaped } => Some(unescaped),
+        Kind::EmbeddedStatementsNode { statements: Some(b) } => match &b.kind {
+            Kind::StatementsNode { body } if body.len() == 1 => match &body[0].kind {
+                Kind::StringNode { unescaped } => Some(unescaped),
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => None,
     }
 }

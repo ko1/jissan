@@ -31,7 +31,7 @@ class Rational < Numeric
     # CRuby's read_rat: [sign] num [/ num], num = digits [. digits] [e [sign] digits]; `strict` (Kernel#Rational)
     # takes surrounding white space only, else (String#to_r) the longest valid prefix (0 if none).
     def __parse(s, strict)
-      s = s.__send__(:__number).b
+      given, s = s, s.__send__(:__number).b
       i = 0
       i += 1 while i < s.size && " \t\n\v\f\r".include?(s[i])
       neg = false
@@ -51,7 +51,7 @@ class Rational < Numeric
       end
       if strict
         i += 1 while i < s.size && " \t\n\v\f\r".include?(s[i])
-        raise ArgumentError, "invalid value for convert(): #{s.inspect}" if n.nil? || i < s.size
+        raise ArgumentError, "invalid value for convert(): #{given.inspect}" if n.nil? || i < s.size
       end
       return __new(0, 1) unless r
       neg ? -r : r
