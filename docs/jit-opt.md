@@ -1,9 +1,8 @@
 # garuby JIT: the optimizer (stage 5)
 
-Status (2026-12-24, master c69ed6a): **built: O1 (section 7), O3 (8, 9), O7 (10), and the first
-half of O5 (heap accesses in line; docs/jit.md 5.14 to 5.16)**.  O6 is designed in
-docs/jit-inline.md.  Not begun: the second half of O5 (one shape test per region, loads
-forwarded), O2, O4, O8, O9, O10.  Sections 1 to 6 are the design as written on 2026-12-23
+Status (2026-12-24, master c69ed6a): **built: O1 (section 7), O3 (8, 9), O7 (10), O5 but for
+forwarding loads (heap accesses in line: docs/jit.md 5.14 to 5.16; one shape test: 12)**.  O6 is in
+docs/jit-inline.md.  Not begun: loads forwarded, O2, O4, O8, O9, O10.  Sections 1 to 6 are the design as written on 2026-12-23
 from the machine code of master 8d24686 (the JIT of stage 3: docs/jit.md 5.9): their counts are
 of that code.  A list of all optimizations by level: docs/optimizations.md.  docs/jit.md 6 lists stage 5 as (a)–(h); this memo orders them by what the breakdown
 says and cuts them into bundles a team can take.  Names: KASSAN (HIR), TOSSAN (LIR).
@@ -997,3 +996,85 @@ the builder keeps to that.
 **Not done.**  The tests of `Vm::redefined` in line (`[]`, `[]=`, `<<`, `size`: a load and a test each): as patch points they need a
 snapshot each, and a patch point after every op with an effect, for half of about 1M a frame.  A String literal of a `when`
 is made each time (about 200 instructions).
+
+## 12. One shape test of an object until something may change it (oc-6, 2026-12-24)
+
+**Counted first** (exact counts, frames 60 to 90 of Optcarrot, master ea1eb91): 1,900,694 tests of an instance variable's
+object a frame, 3 instructions each.  They could be about 0.35M: one after each entry of a body (159K), native call (129K)
+and helper (61K).
+
+**The fact** is "the object of the value `v` has the shape word S" (or S and the class C: `attr_*`).  It is one of the
+value, so it is known wherever the value is, in clones too: a clone of a method sent to `self` has the caller's value for its
+own `self`.
+
+**What ends it.**  A shape or a class changes only while the interpreter's code, a helper that calls Ruby code, or a set
+that adds a variable runs.  So `freeze`, `remove_instance_variable`, `instance_variable_set`, a singleton class, an
+assignment in another method or block, by whatever name the object goes there, are all inside an instruction with an effect,
+and that ends **every** fact, not only those of the values it names: two values may be one object.
+
+| instruction | facts after it |
+|---|---|
+| `heap` get or set of a variable that the object has, `heap` ops on Arrays and environments, typed ops, guards, `iter_*` | as before: they change no shape |
+| `interp` of an op that runs no Ruby code and sets no variable (`Kfunc::plain`: literals, environments, reads of `self`'s variables) | as before |
+| any other `interp`, `call`, `attr`, `float_* or interp`, `finish` | none, but for those tested again (below) |
+| the definition of `v` | none of `v` (a loop's next turn defines it again) |
+| a block's start | those that hold at the end of every way in; none of its own parameters |
+| the entry of a function, also of a loop's body (OSR) | none |
+
+The collector moves objects and changes no shape number, but one bit: `SHAPE_EXT`, the slots are out of line, is cleared.  No
+fact is of a word with that bit.  The address is not remembered: the value is read from its register after a call as before.
+
+**Tested again on the slow path only.**  Most instructions with an effect have a usual case in line without one (`a[i]`,
+`a << x`, `attr_*`, Float ops) and a slow path that joins it.  A fact that held before such an op holds after its usual case,
+so it is the slow path that tests the shape again, at its end: `guard_shape` under a snapshot *after* the op.  The same after
+a `finish`, which is on the rare branch of a clone.  Such a snapshot is the frame at the pc after the op, with its value.
+
+**Which instance variable ops leave.**  An op whose shape test fails goes to its helper today, and the paths join, so nothing
+is known after it.  For the test to count it must leave.  `Ivar` is an op that may be either; the pass makes it
+
+* `heap` without a test (`checked`), if the fact holds before it;
+* `heap` with the test, which leaves, if a later op uses the fact;
+* `interp` as before, if nothing uses it.  So a function with one access has no new exit.
+
+A body left often there is made again (the caches have the new shape by then), and after the second time the function's
+ops are all `interp` (`Jit::shapes_left`).  It is not counted against the function.  A body made while `self`'s slots are out of
+line has no such ops either, and is made again after the next collection.
+
+**The order**: fold, **shapes**, types, redef, dce, repr.  Before redef, because an op that became `heap` has no effect, so
+the patch points after it go.  `GuardShape` is made by this pass only.  `kassan::verify` solves the facts again on the result:
+each `checked` op and each `guard_shape` must have its fact.
+
+**The classification is asked of the objects** (`GARUBY_JIT_CHECK=1`, always in a debug build).  Whether an op may change a
+shape is written once (`Shapes::step`, `Kfunc::plain`, `Build::keeps`), so the verifier agrees with a mistake in it.  With the
+check every access whose test was left out first calls `Vm::jit_check_shape`, which panics if the object has another shape
+or class than was taken for granted.  So every program run with the check (jitfuzz, `make test` with it) tests the
+classification, also where the wrong slot would hold the right value.  Without it the machine code is the same as before.
+
+`opt_ltlt` has a usual case in the helper too (`jit_ltlt`): the push past the capacity, and since str-1 the append to
+a String (`Vm::append_string`).  It writes the String's length, its block's address and the `LARGE` flag, neither the shape
+word nor the class, and calls nothing; a `<<` of the program's, of a subclass or of a singleton class, and a frozen String
+give `MISS` and go the slow path, which tests again (tests/rb/jit_shape_string_push.rb).
+
+The five ops of `plain` besides reads and constants (`NewString`, `NewArray`, `NewEnv`, `NewLambda`, `BlockProc`) were read in vm.rs:
+each allocates, may collect, and calls nothing of the program; `freeze` of a literal is of the new String.
+
+**Tests.**  tests/rb/jit_shape.rb (nine changes by what stands between two uses, in seven forms of code), jit_shape_ops_0 to _3
+(jit_shape_ops/ops.rb: about 200 ops and builtins that may run a method of the program), jit_shape_finish.rb (the rare branch
+of a clone), run.rs `jit_shapes`, unit tests of the pass and the verifier in opt/mod.rs, jitfuzz `shapes` and `shapes_mix`.
+In all of them what changes the shape has run before without a change: a call that never ran is an exit in the machine code,
+and a test of one sees nothing.
+
+**Mutations** (gates/oc-6/, each built and run with the check on): 16 broken versions of the pass, the lowering and the splice.  13
+are found by tests/rb or by the unit tests (facts kept over effects, over calls, over `attr`, over a `begin`'s op, over a `finish`;
+a set taken for a read; the facts of two ways in joined with "or"; no test after a slow path; the wrong pc or a lost value after an
+op or a `finish`; any fact taken for the one needed, which the verifier refuses).  Three change no output and are not thought to be able
+to: `defined` (a definition ends the facts of its value: every way to the definition from the entry has none), `says` and `noclass` (the class of a value is compared
+by an `attr_*` in a clone only, and a class that changes there comes with a patch point of the method).  With one op at a time
+left out of the classification (28 kinds of instruction), 13 of them change what the tests print or make the check panic: all
+that in-line code, sends, blocks, `super`, constants, `to_s`, a splat and definitions of methods come from.  For the others
+(`Not`, `ToArray`, `CheckMatch`, `NewHash`, `NewRange`, `Defined`, class variables, globals and the like) no program here shows it; `Not` and
+`ToArray` were seen by an earlier choice of forms.  They are ops with an effect today.
+
+**What the fuzzer found besides** (seed 1900169, on master too): the literal of `255 < y.to_f` was no value anything read once
+its double stood for it, so an exit before the comparison did not store it, and the interpreter compared what was in the
+register.  `int_to_float` of a constant is made under a snapshot of the comparison now (jit/build.rs; tests/rb/jit_mixed_literal_exit.rb).

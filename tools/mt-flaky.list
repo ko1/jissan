@@ -1,2 +1,6 @@
 # make test lines that change between two runs of the same binary (tools/mt_cmp.rb flaky ..): path/under/t:LINE, one per line.
 # 2026-12-24: one pair of runs of one binary (3,425 programs) gave none (118 programs wrote different bytes; no line was PASS in one run and FAIL in the other).
+# 2026-12-24 (str-1): the size of random bytes, `Random.bytes(5).size` and `Random.urandom(4).size`.  Every String is UTF-8 here
+# (docs/todo.md, no encoding per String), so bytes that happen to be a character count as one; master 864ffd9 gave 3 for the first too.
+hand/cov_fn157_1130.rb:239
+hand/cov_fn237_1130.rb:1772

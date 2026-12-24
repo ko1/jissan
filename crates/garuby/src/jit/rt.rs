@@ -877,6 +877,16 @@ impl<'p> Vm<'p> {
         MISS
     }
 
+    /// `GARUBY_JIT_CHECK=1`: machine code is about to use the instance variables of `r` without a
+    /// test (docs/jit-opt.md 12).  Whether an op may change a shape is decided once, for the pass
+    /// and for `kassan::verify` alike; this asks the object.
+    pub(crate) fn jit_check_shape(&self, r: Value, shape: u32, class: u32) -> u64 {
+        assert!(r.is_object(), "a shape test left out for what is no object: {:#x}", r.raw());
+        let now = (self.heap.shape(r), self.heap.class(r).0);
+        assert!(now.0 == shape && (class == u32::MAX || now.1 == class), "a shape test left out: shape {shape:#x} (class {class:#x}) is taken for granted, the object has {:#x} (class {:#x})", now.0, now.1);
+        0
+    }
+
     /// `opt_eqq`'s cases (`Vm::eqq`).  Else `MISS`.
     #[inline(always)]
     pub(crate) fn jit_eqq(&self, r: Value, x: Value, site: u32) -> u64 { self.eqq(r, x, site).map_or(MISS, |v| Value::bool(v).raw()) }
@@ -1061,6 +1071,17 @@ impl<'p> Vm<'p> {
         }
         let func = code.0;
         let code = self.code(code);
+        // An object has another shape than the body was made for.  Too often: made again (the
+        // caches have the shapes by now), then without ops that leave for it.
+        if e.chain == NO_CHAIN && (e.shape || matches!(code.ops[e.pc as usize].get().unfused(), Op::GetInstanceVariable(..) | Op::SetInstanceVariable(..))) {
+            self.jit.shape_exits += 1;
+            let crate::jit::Entry { limit, func, .. } = self.jit.entries[e.entry as usize];
+            if limit != 0 && e.count + 1 >= limit {
+                *self.jit.shapes_left.entry(func).or_default() += 1;
+                self.jit_retire(e.entry as usize, Retired::Late);
+            }
+            return self.jit_leave(depth - 1);
+        }
         // The patch point of a constant, or a frame of another scope: nothing of types.
         if e.chain == NO_CHAIN && matches!(code.ops[e.pc as usize].get(), Op::GetConstant(..)) {
             let limit = self.jit.entries[e.entry as usize].limit;
@@ -1540,7 +1561,11 @@ impl<'p> Vm<'p> {
         let this = self.ec.regs[base];
         let self_heap = this.is_object() && self.jit_heap_class(class);
         let heap = if self.jit.opts.heap { self.jit_heap_sites(code) } else { Default::default() };
-        Some(crate::jit::build::Sites { callees, self_class, self_heap, attr_sites, attrs, builtins, leaves, known, yield_to, yields, sym_sends, heap, consts, scope: Some(scope), same, clone: None, not: false, yield_calls: Default::default(), block_given: None, block: false })
+        // (a `self` whose slots are out of line has another shape after the next collection)
+        let ext = this.is_object() && self.heap.shape(this) & crate::heap::SHAPE_EXT != 0;
+        self.jit.out_of_line = ext && self.jit.opts.heap && self.jit.opts.opt;
+        let ivars = (self.jit.opts.heap && self.jit.opts.opt && !ext && self.jit.shapes_left.get(&func.0).is_none_or(|n| *n < crate::jit::MAX_SHAPES_LEFT)).then(|| Self::jit_heap(true));
+        Some(crate::jit::build::Sites { callees, self_class, self_heap, attr_sites, attrs, builtins, leaves, known, yield_to, yields, sym_sends, heap, consts, scope: Some(scope), same, ivars, clone: None, not: false, yield_calls: Default::default(), block_given: None, block: false })
     }
 
     /// The helper that the plain send at `site` of a builtin of Array has, by its cache `c`.
@@ -1867,18 +1892,32 @@ impl<'p> Vm<'p> {
             return;
         }
         let shape = self.heap.shape(this);
+        // Not filled, or by an object that had fewer variables than this one: so had this one,
+        // mostly, and another op of the body is made for what it has now.
+        let old = |s: &Self, was: u32| was == crate::shape::NO_SHAPE || (was | shape) & crate::heap::SHAPE_SIDE == 0 && s.shapes.before(was & !crate::shape::BITS, shape & !crate::shape::BITS);
         for (pc, at) in code.ops.iter().enumerate() {
             let slot = |s: &Self| s.shapes.index(shape, code.ivar_name(pc).0);
             match at.get() {
-                Op::GetInstanceVariable(d, crate::shape::NO_SHAPE, _) => at.set(Op::GetInstanceVariable(d, shape, Self::ivar_slot(shape, slot(self)))),
-                Op::GetInstanceVariableBranch(d, crate::shape::NO_SHAPE, _) => at.set(Op::GetInstanceVariableBranch(d, shape, Self::ivar_slot(shape, slot(self)))),
-                Op::SetInstanceVariable(v, crate::shape::NO_SHAPE, _) if !crate::shape::is_frozen(shape) => {
+                Op::GetInstanceVariable(d, was, _) if old(self, was) => at.set(Op::GetInstanceVariable(d, shape, Self::ivar_slot(shape, slot(self)))),
+                Op::GetInstanceVariableBranch(d, was, _) if old(self, was) => at.set(Op::GetInstanceVariableBranch(d, shape, Self::ivar_slot(shape, slot(self)))),
+                Op::SetInstanceVariable(v, was, _) if !crate::shape::is_frozen(shape) && old(self, was) => {
                     if let Some(i) = slot(self) {
                         at.set(Op::SetInstanceVariable(v, shape, Self::ivar_slot(shape, Some(i))));
                     }
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// The bodies made while the slots of their `self` were out of line: after a collection
+    /// that put some in line they are made again (`Sites::ivars`).
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn jit_slots_in_line(&mut self) {
+        for e in std::mem::take(&mut self.jit.made_out_of_line) {
+            self.jit.remade_in_line += 1;
+            self.jit_retire(e as usize, Retired::Late);
         }
     }
 

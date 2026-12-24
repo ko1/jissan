@@ -1,0 +1,110 @@
+value calm 0: [9023, 400, 40] | @a=1 @b=39 @c=40 @log=[]
+value calm 1: [9023, 400, 40] | @a=1 @b=39 @c=40 @log=[]
+value calm 20: [9023, 400, 40] | @a=1 @b=39 @c=40 @log=[]
+value calm 39: [9023, 400, 40] | @a=1 @b=39 @c=40 @log=[]
+value remove 0: [52844, 400, 40] | @b=39 @c=40 @log=[]
+value remove 1: [51746, 400, 40] | @b=39 @c=40 @log=[]
+value remove 20: [30884, 400, 40] | @b=39 @c=40 @log=[]
+value remove 39: [10022, 400, 40] | @b=39 @c=40 @log=[]
+value freeze 0: FrozenError | @a=1 @b=2 @c=1 @log=[]
+value freeze 1: FrozenError | @a=1 @b=0 @c=2 @log=[]
+value freeze 20: FrozenError | @a=1 @b=19 @c=21 @log=[]
+value freeze 39: FrozenError | @a=1 @b=38 @c=40 @log=[]
+value add 0: [9023, 400, 40] | @a=1 @b=39 @c=40 @log=[] @z0=0 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8
+value add 1: [9023, 400, 40] | @a=1 @b=39 @c=40 @log=[] @z0=0 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8
+value add 20: [9023, 400, 40] | @a=1 @b=39 @c=40 @log=[] @z0=0 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8
+value add 39: [9023, 400, 40] | @a=1 @b=39 @c=40 @log=[] @z0=0 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8
+value swap 0: [13684, 400, 40] | @b=39 @c=40 @log=[] @y=5 @a=60
+value swap 1: [13566, 400, 40] | @b=39 @c=40 @log=[] @y=5 @a=60
+value swap 20: [11324, 400, 40] | @b=39 @c=40 @log=[] @y=5 @a=60
+value swap 39: [9082, 400, 40] | @b=39 @c=40 @log=[] @y=5 @a=60
+dropped calm 0: [900, 40] | @a=1 @b=42 @c=40 @log=[]
+dropped calm 1: [900, 40] | @a=1 @b=42 @c=40 @log=[]
+dropped calm 20: [900, 40] | @a=1 @b=42 @c=40 @log=[]
+dropped calm 39: [900, 40] | @a=1 @b=42 @c=40 @log=[]
+dropped remove 0: [4860, 40] | @b=42 @c=40 @log=[]
+dropped remove 1: [4761, 40] | @b=42 @c=40 @log=[]
+dropped remove 20: [2880, 40] | @b=42 @c=40 @log=[]
+dropped remove 39: [999, 40] | @b=42 @c=40 @log=[]
+dropped freeze 0: FrozenError | @a=1 @b=2 @c=1 @log=[]
+dropped freeze 1: FrozenError | @a=1 @b=3 @c=2 @log=[]
+dropped freeze 20: FrozenError | @a=1 @b=22 @c=21 @log=[]
+dropped freeze 39: FrozenError | @a=1 @b=41 @c=40 @log=[]
+dropped add 0: [900, 40] | @a=1 @b=42 @c=40 @log=[] @z0=0 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8
+dropped add 1: [900, 40] | @a=1 @b=42 @c=40 @log=[] @z0=0 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8
+dropped add 20: [900, 40] | @a=1 @b=42 @c=40 @log=[] @z0=0 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8
+dropped add 39: [900, 40] | @a=1 @b=42 @c=40 @log=[] @z0=0 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8
+dropped swap 0: [3260, 40] | @b=42 @c=40 @log=[] @y=5 @a=60
+dropped swap 1: [3201, 40] | @b=42 @c=40 @log=[] @y=5 @a=60
+dropped swap 20: [2080, 40] | @b=42 @c=40 @log=[] @y=5 @a=60
+dropped swap 39: [959, 40] | @b=42 @c=40 @log=[] @y=5 @a=60
+last calm 0: [Integer, 1, 1, 2] | @a=1 @b=2 @c=40 @log=[]
+last calm 1: [Integer, 1, 1, 2] | @a=1 @b=2 @c=40 @log=[]
+last calm 20: [Integer, 1, 1, 2] | @a=1 @b=2 @c=40 @log=[]
+last calm 39: [Integer, 1, 1, 2] | @a=1 @b=2 @c=40 @log=[]
+last remove 0: [Integer, nil, 1, 2] | @b=2 @c=40 @log=[]
+last remove 1: [Integer, nil, 1, 2] | @b=2 @c=40 @log=[]
+last remove 20: [Integer, nil, 1, 2] | @b=2 @c=40 @log=[]
+last remove 39: [Integer, nil, 1, 2] | @b=2 @c=40 @log=[]
+last freeze 0: FrozenError | @a=1 @b=2 @c=0 @log=[]
+last freeze 1: FrozenError | @a=1 @b=2 @c=1 @log=[]
+last freeze 20: FrozenError | @a=1 @b=2 @c=20 @log=[]
+last freeze 39: FrozenError | @a=1 @b=2 @c=39 @log=[]
+last add 0: [Integer, 1, 1, 2] | @a=1 @b=2 @c=40 @log=[] @z0=0 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8
+last add 1: [Integer, 1, 1, 2] | @a=1 @b=2 @c=40 @log=[] @z0=0 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8
+last add 20: [Integer, 1, 1, 2] | @a=1 @b=2 @c=40 @log=[] @z0=0 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8
+last add 39: [Integer, 1, 1, 2] | @a=1 @b=2 @c=40 @log=[] @z0=0 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8
+last swap 0: [Integer, 60, 1, 2] | @b=2 @c=40 @log=[] @y=5 @a=60
+last swap 1: [Integer, 60, 1, 2] | @b=2 @c=40 @log=[] @y=5 @a=60
+last swap 20: [Integer, 60, 1, 2] | @b=2 @c=40 @log=[] @y=5 @a=60
+last swap 39: [Integer, 60, 1, 2] | @b=2 @c=40 @log=[] @y=5 @a=60
+block calm 0: [1720, 40] | @a=1 @b=1720 @c=40 @log=[]
+block calm 1: [1720, 40] | @a=1 @b=1720 @c=40 @log=[]
+block calm 20: [1720, 40] | @a=1 @b=1720 @c=40 @log=[]
+block calm 39: [1720, 40] | @a=1 @b=1720 @c=40 @log=[]
+block remove 0: [45541, 40] | @b=45541 @c=40 @log=[]
+block remove 1: [44443, 40] | @b=44443 @c=40 @log=[]
+block remove 20: [23581, 40] | @b=23581 @c=40 @log=[]
+block remove 39: [2719, 40] | @b=2719 @c=40 @log=[]
+block freeze 0: FrozenError | @a=1 @b=2 @c=0 @log=[]
+block freeze 1: FrozenError | @a=1 @b=4 @c=1 @log=[]
+block freeze 20: FrozenError | @a=1 @b=460 @c=20 @log=[]
+block freeze 39: FrozenError | @a=1 @b=1638 @c=39 @log=[]
+block add 0: [1720, 40] | @a=1 @b=1720 @c=40 @log=[] @z0=0 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8
+block add 1: [1720, 40] | @a=1 @b=1720 @c=40 @log=[] @z0=0 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8
+block add 20: [1720, 40] | @a=1 @b=1720 @c=40 @log=[] @z0=0 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8
+block add 39: [1720, 40] | @a=1 @b=1720 @c=40 @log=[] @z0=0 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8
+block swap 0: [8682, 40] | @b=8682 @c=40 @log=[] @y=5 @a=60
+block swap 1: [8505, 40] | @b=8505 @c=40 @log=[] @y=5 @a=60
+block swap 20: [5142, 40] | @b=5142 @c=40 @log=[] @y=5 @a=60
+block swap 39: [1779, 40] | @b=1779 @c=40 @log=[] @y=5 @a=60
+two calm false 0: [8520, 400] | @a=1 @b=39 @c=0 @log=[] | @a=1 @b=2 @c=40 @log=[]
+two calm false 1: [8520, 400] | @a=1 @b=39 @c=0 @log=[] | @a=1 @b=2 @c=40 @log=[]
+two calm false 20: [8520, 400] | @a=1 @b=39 @c=0 @log=[] | @a=1 @b=2 @c=40 @log=[]
+two calm true 0: [9846, 400] | @a=1 @b=39 @c=40 @log=[] | @a=1 @b=39 @c=40 @log=[]
+two calm true 1: [9846, 400] | @a=1 @b=39 @c=40 @log=[] | @a=1 @b=39 @c=40 @log=[]
+two calm true 20: [9846, 400] | @a=1 @b=39 @c=40 @log=[] | @a=1 @b=39 @c=40 @log=[]
+two remove false 0: [12391, 400] | @a=1 @b=39 @c=0 @log=[] | @b=2 @c=40 @log=[]
+two remove false 1: [12293, 400] | @a=1 @b=39 @c=0 @log=[] | @b=2 @c=40 @log=[]
+two remove false 20: [10431, 400] | @a=1 @b=39 @c=0 @log=[] | @b=2 @c=40 @log=[]
+two remove true 0: [14111, 400] | @b=39 @c=40 @log=[] | @b=39 @c=40 @log=[]
+two remove true 1: [14003, 400] | @b=39 @c=40 @log=[] | @b=39 @c=40 @log=[]
+two remove true 20: [11951, 400] | @b=39 @c=40 @log=[] | @b=39 @c=40 @log=[]
+two freeze false 0: FrozenError | @a=1 @b=0 @c=0 @log=[] | @a=1 @b=2 @c=1 @log=[]
+two freeze false 1: FrozenError | @a=1 @b=1 @c=0 @log=[] | @a=1 @b=2 @c=2 @log=[]
+two freeze false 20: FrozenError | @a=1 @b=20 @c=0 @log=[] | @a=1 @b=2 @c=21 @log=[]
+two freeze true 0: FrozenError | @a=1 @b=2 @c=1 @log=[] | @a=1 @b=2 @c=1 @log=[]
+two freeze true 1: FrozenError | @a=1 @b=0 @c=2 @log=[] | @a=1 @b=0 @c=2 @log=[]
+two freeze true 20: FrozenError | @a=1 @b=19 @c=21 @log=[] | @a=1 @b=19 @c=21 @log=[]
+two add false 0: [8520, 400] | @a=1 @b=39 @c=0 @log=[] | @a=1 @b=2 @c=40 @log=[] @z0=0 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8
+two add false 1: [8520, 400] | @a=1 @b=39 @c=0 @log=[] | @a=1 @b=2 @c=40 @log=[] @z0=0 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8
+two add false 20: [8520, 400] | @a=1 @b=39 @c=0 @log=[] | @a=1 @b=2 @c=40 @log=[] @z0=0 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8
+two add true 0: [9846, 400] | @a=1 @b=39 @c=40 @log=[] @z0=0 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 | @a=1 @b=39 @c=40 @log=[] @z0=0 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8
+two add true 1: [9846, 400] | @a=1 @b=39 @c=40 @log=[] @z0=0 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 | @a=1 @b=39 @c=40 @log=[] @z0=0 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8
+two add true 20: [9846, 400] | @a=1 @b=39 @c=40 @log=[] @z0=0 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 | @a=1 @b=39 @c=40 @log=[] @z0=0 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8
+two swap false 0: [13181, 400] | @a=1 @b=39 @c=0 @log=[] | @b=2 @c=40 @log=[] @y=5 @a=60
+two swap false 1: [13063, 400] | @a=1 @b=39 @c=0 @log=[] | @b=2 @c=40 @log=[] @y=5 @a=60
+two swap false 20: [10821, 400] | @a=1 @b=39 @c=0 @log=[] | @b=2 @c=40 @log=[] @y=5 @a=60
+two swap true 0: [19168, 400] | @b=39 @c=40 @log=[] @y=5 @a=60 | @b=39 @c=40 @log=[] @y=5 @a=60
+two swap true 1: [18932, 400] | @b=39 @c=40 @log=[] @y=5 @a=60 | @b=39 @c=40 @log=[] @y=5 @a=60
+two swap true 20: [14448, 400] | @b=39 @c=40 @log=[] @y=5 @a=60 | @b=39 @c=40 @log=[] @y=5 @a=60

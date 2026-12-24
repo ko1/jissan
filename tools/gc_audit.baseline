@@ -421,6 +421,7 @@
 1 jit/mod.rs compile: `inline` compile
 1 jit/mod.rs compile: `k` jit_inline
 1 jit/mod.rs compile: `l` compile
+1 jit/mod.rs compile: `out_of_line` jit_inline
 1 jit/mod.rs compile: `patch_redef` run
 1 jit/mod.rs compile: `sites` jit_inline
 1 jit/mod.rs compile: `yields` run

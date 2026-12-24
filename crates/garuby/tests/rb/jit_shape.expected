@@ -1,0 +1,1124 @@
+read_call 1 [1, 2, 1, 2, 3, 1]
+  none: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  add: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @z=1
+  add_many: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @n=1
+  remove: [1, 2, nil, 2, 3, nil] | @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  remove_add: [1, 2, 6, 2, 3, 6] | @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  single: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  assign: [1, 2, 70, 80, 3, 70] | @a=70 @b=80 @c=3 @arr=Array @pl=Plain @f=1.5
+  dup: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+write_call 40 [7, 39]
+  none: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=1.5; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=1.5
+  add: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=1.5 @z=1; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=1.5 @z=1
+  add_many: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=1.5 @n=1; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=1.5 @n=1
+  remove: [7, 40] | @b=8 @c=40 @arr=Array @pl=Plain @f=1.5 @a=7; [7, 41] | @b=8 @c=41 @arr=Array @pl=Plain @f=1.5 @a=7
+  remove_add: [7, 40] | @b=8 @c=40 @arr=Array @pl=Plain @f=1.5 @y=5 @a=7; [7, 41] | @b=8 @c=41 @arr=Array @pl=Plain @f=1.5 @y=5 @a=7
+  freeze: FrozenError | @a=40 @b=2 @c=40 @arr=Array @pl=Plain @f=1.5; FrozenError | @a=41 @b=2 @c=41 @arr=Array @pl=Plain @f=1.5
+  single: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=1.5; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=1.5
+  assign: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=1.5; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=1.5
+  dup: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=1.5; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=1.5
+cond_call 1 [1, 1, 1]
+  none: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  add: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @z=1
+  add_many: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @n=1
+  remove: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [nil, 2, 1] | @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  remove_add: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [6, 2, 1] | @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  single: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  assign: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [70, 80, 1] | @a=70 @b=80 @c=3 @arr=Array @pl=Plain @f=1.5
+  dup: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+loop_call 1 [1, 0, 1, 1, 1, 2, 1, 3, 1]
+  none: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Plain @f=1.5
+  add: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Plain @f=1.5 @z=1
+  add_many: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Plain @f=1.5 @n=1
+  remove: [1, 0, 1, 1, 1, 2, nil, 3, nil] | @b=3 @c=3 @arr=Array @pl=Plain @f=1.5
+  remove_add: [1, 0, 1, 1, 1, 2, 6, 3, 6] | @b=3 @c=3 @arr=Array @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5
+  single: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Plain @f=1.5
+  assign: [1, 0, 1, 1, 1, 2, 70, 3, 70] | @a=70 @b=3 @c=3 @arr=Array @pl=Plain @f=1.5
+  dup: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Plain @f=1.5
+times_call 1 [1, 0, 1, 1, 1, 1, 1, 2, 1, 3]
+  none: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  add: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @z=1
+  add_many: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @n=1
+  remove: [1, 0, 1, 1, 1, nil, nil, 2, nil, 3] | @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  remove_add: [1, 0, 1, 1, 1, 6, 6, 2, 6, 3] | @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=0 @c=3 @arr=Array @pl=Plain @f=1.5
+  single: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  assign: [1, 0, 1, 1, 1, 70, 70, 2, 70, 3] | @a=70 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  dup: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+given_call 1 [1, 1, 1, 2, 1, 2]
+  none: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  add: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @z=1
+  add_many: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @n=1
+  remove: NameError | @b=1 @c=3 @arr=Array @pl=Plain @f=1.5
+  remove_add: [1, 1, 6, 2, 6, 2] | @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  single: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  assign: [1, 1, 70, 2, 70, 2] | @a=70 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  dup: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+callee_call 2 [6, 5, 6, 5, 6, 6]
+  none: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5
+  add: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5 @z=1
+  add_many: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5 @n=1
+  remove: [1, 2, nil, 5, 6, 6] | @b=5 @c=3 @arr=Array @pl=Plain @f=1.5 @a=6
+  remove_add: [1, 2, 6, 5, 6, 6] | @b=5 @c=3 @arr=Array @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  single: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5
+  assign: [1, 2, 70, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5
+  dup: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5
+read_other 1 [1, 2, 1, 2, 3, 1]
+  none: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  add: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @z=1
+  add_many: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @n=1
+  remove: [1, 2, nil, 2, 3, nil] | @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  remove_add: [1, 2, 6, 2, 3, 6] | @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  single: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  assign: [1, 2, 70, 80, 3, 70] | @a=70 @b=80 @c=3 @arr=Array @pl=Plain @f=1.5
+  dup: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+write_other 40 [7, 39]
+  none: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=1.5; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=1.5
+  add: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=1.5 @z=1; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=1.5 @z=1
+  add_many: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=1.5 @n=1; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=1.5 @n=1
+  remove: [7, 40] | @b=8 @c=40 @arr=Array @pl=Plain @f=1.5 @a=7; [7, 41] | @b=8 @c=41 @arr=Array @pl=Plain @f=1.5 @a=7
+  remove_add: [7, 40] | @b=8 @c=40 @arr=Array @pl=Plain @f=1.5 @y=5 @a=7; [7, 41] | @b=8 @c=41 @arr=Array @pl=Plain @f=1.5 @y=5 @a=7
+  freeze: FrozenError | @a=40 @b=2 @c=40 @arr=Array @pl=Plain @f=1.5; FrozenError | @a=41 @b=2 @c=41 @arr=Array @pl=Plain @f=1.5
+  single: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=1.5; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=1.5
+  assign: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=1.5; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=1.5
+  dup: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=1.5; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=1.5
+cond_other 1 [1, 1, 1]
+  none: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  add: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @z=1
+  add_many: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @n=1
+  remove: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [nil, 2, 1] | @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  remove_add: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [6, 2, 1] | @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  single: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  assign: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [70, 80, 1] | @a=70 @b=80 @c=3 @arr=Array @pl=Plain @f=1.5
+  dup: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+loop_other 1 [1, 0, 1, 1, 1, 2, 1, 3, 1]
+  none: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Plain @f=1.5
+  add: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Plain @f=1.5 @z=1
+  add_many: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Plain @f=1.5 @n=1
+  remove: [1, 0, 1, 1, 1, 2, nil, 3, nil] | @b=3 @c=3 @arr=Array @pl=Plain @f=1.5
+  remove_add: [1, 0, 1, 1, 1, 2, 6, 3, 6] | @b=3 @c=3 @arr=Array @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5
+  single: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Plain @f=1.5
+  assign: [1, 0, 1, 1, 1, 2, 70, 3, 70] | @a=70 @b=3 @c=3 @arr=Array @pl=Plain @f=1.5
+  dup: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Plain @f=1.5
+times_other 1 [1, 0, 1, 1, 1, 1, 1, 2, 1, 3]
+  none: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  add: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @z=1
+  add_many: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @n=1
+  remove: [1, 0, 1, 1, 1, nil, nil, 2, nil, 3] | @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  remove_add: [1, 0, 1, 1, 1, 6, 6, 2, 6, 3] | @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=0 @c=3 @arr=Array @pl=Plain @f=1.5
+  single: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  assign: [1, 0, 1, 1, 1, 70, 70, 2, 70, 3] | @a=70 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  dup: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+given_other 1 [1, 1, 1, 2, 1, 2]
+  none: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  add: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @z=1
+  add_many: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @n=1
+  remove: NameError | @b=1 @c=3 @arr=Array @pl=Plain @f=1.5
+  remove_add: [1, 1, 6, 2, 6, 2] | @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  single: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  assign: [1, 1, 70, 2, 70, 2] | @a=70 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  dup: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+callee_other 2 [6, 5, 6, 5, 6, 6]
+  none: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5
+  add: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5 @z=1
+  add_many: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5 @n=1
+  remove: [1, 2, nil, 5, 6, 6] | @b=5 @c=3 @arr=Array @pl=Plain @f=1.5 @a=6
+  remove_add: [1, 2, 6, 5, 6, 6] | @b=5 @c=3 @arr=Array @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  single: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5
+  assign: [1, 2, 70, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5
+  dup: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5
+read_inlined 40 [1, 2, 1, 2, 43, 1]
+  none: [1, 2, 1, 2, 4, 1] | @a=1 @b=2 @c=4 @arr=Array @pl=Plain @f=1.5
+  add: [1, 2, 1, 2, 4, 1] | @a=1 @b=2 @c=4 @arr=Array @pl=Plain @f=1.5 @z=1
+  add_many: [1, 2, 1, 2, 4, 1] | @a=1 @b=2 @c=4 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 2, 1, 2, 4, 1] | @a=1 @b=2 @c=4 @arr=Array @pl=Plain @f=1.5 @n=1
+  remove: [1, 2, nil, 2, 4, nil] | @b=2 @c=4 @arr=Array @pl=Plain @f=1.5
+  remove_add: [1, 2, 6, 2, 4, 6] | @b=2 @c=4 @arr=Array @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: [1, 2, 1, 2, 4, 1] | @a=1 @b=2 @c=4 @arr=Array @pl=Plain @f=1.5
+  single: [1, 2, 1, 2, 4, 1] | @a=1 @b=2 @c=4 @arr=Array @pl=Plain @f=1.5
+  assign: [1, 2, 70, 80, 4, 70] | @a=70 @b=80 @c=4 @arr=Array @pl=Plain @f=1.5
+  dup: [1, 2, 1, 2, 4, 1] | @a=1 @b=2 @c=4 @arr=Array @pl=Plain @f=1.5
+write_inlined 40 [7, 40]
+  none: [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=1.5; [7, 42] | @a=7 @b=8 @c=42 @arr=Array @pl=Plain @f=1.5
+  add: [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=1.5 @z=1; [7, 42] | @a=7 @b=8 @c=42 @arr=Array @pl=Plain @f=1.5 @z=1
+  add_many: [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9; [7, 42] | @a=7 @b=8 @c=42 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=1.5 @n=1; [7, 42] | @a=7 @b=8 @c=42 @arr=Array @pl=Plain @f=1.5 @n=1
+  remove: [7, 41] | @b=8 @c=41 @arr=Array @pl=Plain @f=1.5 @a=7; [7, 42] | @b=8 @c=42 @arr=Array @pl=Plain @f=1.5 @a=7
+  remove_add: [7, 41] | @b=8 @c=41 @arr=Array @pl=Plain @f=1.5 @y=5 @a=7; [7, 42] | @b=8 @c=42 @arr=Array @pl=Plain @f=1.5 @y=5 @a=7
+  freeze: FrozenError | @a=40 @b=2 @c=41 @arr=Array @pl=Plain @f=1.5; FrozenError | @a=41 @b=2 @c=42 @arr=Array @pl=Plain @f=1.5
+  single: [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=1.5; [7, 42] | @a=7 @b=8 @c=42 @arr=Array @pl=Plain @f=1.5
+  assign: [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=1.5; [7, 42] | @a=7 @b=8 @c=42 @arr=Array @pl=Plain @f=1.5
+  dup: [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=1.5; [7, 42] | @a=7 @b=8 @c=42 @arr=Array @pl=Plain @f=1.5
+cond_inlined 1 [1, 1, 1]
+  none: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=4 @arr=Array @pl=Plain @f=1.5
+  add: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=4 @arr=Array @pl=Plain @f=1.5 @z=1
+  add_many: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=4 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=4 @arr=Array @pl=Plain @f=1.5 @n=1
+  remove: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [nil, 2, 1] | @b=2 @c=4 @arr=Array @pl=Plain @f=1.5
+  remove_add: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [6, 2, 1] | @b=2 @c=4 @arr=Array @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=4 @arr=Array @pl=Plain @f=1.5
+  single: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=4 @arr=Array @pl=Plain @f=1.5
+  assign: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [70, 80, 1] | @a=70 @b=80 @c=4 @arr=Array @pl=Plain @f=1.5
+  dup: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=4 @arr=Array @pl=Plain @f=1.5
+loop_inlined 1 [1, 0, 1, 1, 1, 2, 1, 3, 1]
+  none: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=4 @arr=Array @pl=Plain @f=1.5
+  add: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=4 @arr=Array @pl=Plain @f=1.5 @z=1
+  add_many: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=4 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=4 @arr=Array @pl=Plain @f=1.5 @n=1
+  remove: [1, 0, 1, 1, 1, 2, nil, 3, nil] | @b=3 @c=4 @arr=Array @pl=Plain @f=1.5
+  remove_add: [1, 0, 1, 1, 1, 2, 6, 3, 6] | @b=3 @c=4 @arr=Array @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=1 @c=4 @arr=Array @pl=Plain @f=1.5
+  single: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=4 @arr=Array @pl=Plain @f=1.5
+  assign: [1, 0, 1, 1, 1, 2, 70, 3, 70] | @a=70 @b=3 @c=4 @arr=Array @pl=Plain @f=1.5
+  dup: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=4 @arr=Array @pl=Plain @f=1.5
+times_inlined 40 [1, 0, 1, 1, 1, 1, 1, 2, 1, 43]
+  none: [1, 0, 1, 1, 1, 1, 1, 2, 1, 4] | @a=1 @b=2 @c=4 @arr=Array @pl=Plain @f=1.5
+  add: [1, 0, 1, 1, 1, 1, 1, 2, 1, 4] | @a=1 @b=2 @c=4 @arr=Array @pl=Plain @f=1.5 @z=1
+  add_many: [1, 0, 1, 1, 1, 1, 1, 2, 1, 4] | @a=1 @b=2 @c=4 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 0, 1, 1, 1, 1, 1, 2, 1, 4] | @a=1 @b=2 @c=4 @arr=Array @pl=Plain @f=1.5 @n=1
+  remove: [1, 0, 1, 1, 1, nil, nil, 2, nil, 4] | @b=2 @c=4 @arr=Array @pl=Plain @f=1.5
+  remove_add: [1, 0, 1, 1, 1, 6, 6, 2, 6, 4] | @b=2 @c=4 @arr=Array @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=0 @c=4 @arr=Array @pl=Plain @f=1.5
+  single: [1, 0, 1, 1, 1, 1, 1, 2, 1, 4] | @a=1 @b=2 @c=4 @arr=Array @pl=Plain @f=1.5
+  assign: [1, 0, 1, 1, 1, 70, 70, 2, 70, 4] | @a=70 @b=2 @c=4 @arr=Array @pl=Plain @f=1.5
+  dup: [1, 0, 1, 1, 1, 1, 1, 2, 1, 4] | @a=1 @b=2 @c=4 @arr=Array @pl=Plain @f=1.5
+given_inlined 1 [1, 1, 1, 2, 1, 2]
+  none: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=5 @arr=Array @pl=Plain @f=1.5
+  add: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=5 @arr=Array @pl=Plain @f=1.5 @z=1
+  add_many: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=5 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=5 @arr=Array @pl=Plain @f=1.5 @n=1
+  remove: NameError | @b=1 @c=5 @arr=Array @pl=Plain @f=1.5
+  remove_add: [1, 1, 6, 2, 6, 2] | @b=2 @c=5 @arr=Array @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=2 @c=4 @arr=Array @pl=Plain @f=1.5
+  single: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=5 @arr=Array @pl=Plain @f=1.5
+  assign: [1, 1, 70, 2, 70, 2] | @a=70 @b=2 @c=5 @arr=Array @pl=Plain @f=1.5
+  dup: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=5 @arr=Array @pl=Plain @f=1.5
+callee_inlined 2 [6, 5, 6, 5, 6, 6]
+  none: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=4 @arr=Array @pl=Plain @f=1.5
+  add: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=4 @arr=Array @pl=Plain @f=1.5 @z=1
+  add_many: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=4 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=4 @arr=Array @pl=Plain @f=1.5 @n=1
+  remove: [1, 2, nil, 5, 6, 6] | @b=5 @c=4 @arr=Array @pl=Plain @f=1.5 @a=6
+  remove_add: [1, 2, 6, 5, 6, 6] | @b=5 @c=4 @arr=Array @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=2 @c=4 @arr=Array @pl=Plain @f=1.5
+  single: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=4 @arr=Array @pl=Plain @f=1.5
+  assign: [1, 2, 70, 5, 6, 6] | @a=6 @b=5 @c=4 @arr=Array @pl=Plain @f=1.5
+  dup: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=4 @arr=Array @pl=Plain @f=1.5
+read_yield 1 [1, 2, 1, 2, 3, 1]
+  none: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  add: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @z=1
+  add_many: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @n=1
+  remove: [1, 2, nil, 2, 3, nil] | @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  remove_add: [1, 2, 6, 2, 3, 6] | @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  single: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  assign: [1, 2, 70, 80, 3, 70] | @a=70 @b=80 @c=3 @arr=Array @pl=Plain @f=1.5
+  dup: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+write_yield 40 [7, 39]
+  none: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=1.5; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=1.5
+  add: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=1.5 @z=1; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=1.5 @z=1
+  add_many: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=1.5 @n=1; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=1.5 @n=1
+  remove: [7, 40] | @b=8 @c=40 @arr=Array @pl=Plain @f=1.5 @a=7; [7, 41] | @b=8 @c=41 @arr=Array @pl=Plain @f=1.5 @a=7
+  remove_add: [7, 40] | @b=8 @c=40 @arr=Array @pl=Plain @f=1.5 @y=5 @a=7; [7, 41] | @b=8 @c=41 @arr=Array @pl=Plain @f=1.5 @y=5 @a=7
+  freeze: FrozenError | @a=40 @b=2 @c=40 @arr=Array @pl=Plain @f=1.5; FrozenError | @a=41 @b=2 @c=41 @arr=Array @pl=Plain @f=1.5
+  single: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=1.5; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=1.5
+  assign: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=1.5; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=1.5
+  dup: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=1.5; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=1.5
+cond_yield 1 [1, 1, 1]
+  none: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  add: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @z=1
+  add_many: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @n=1
+  remove: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [nil, 2, 1] | @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  remove_add: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [6, 2, 1] | @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  single: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  assign: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [70, 80, 1] | @a=70 @b=80 @c=3 @arr=Array @pl=Plain @f=1.5
+  dup: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+loop_yield 1 [1, 0, 1, 1, 1, 2, 1, 3, 1]
+  none: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Plain @f=1.5
+  add: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Plain @f=1.5 @z=1
+  add_many: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Plain @f=1.5 @n=1
+  remove: [1, 0, 1, 1, 1, 2, nil, 3, nil] | @b=3 @c=3 @arr=Array @pl=Plain @f=1.5
+  remove_add: [1, 0, 1, 1, 1, 2, 6, 3, 6] | @b=3 @c=3 @arr=Array @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5
+  single: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Plain @f=1.5
+  assign: [1, 0, 1, 1, 1, 2, 70, 3, 70] | @a=70 @b=3 @c=3 @arr=Array @pl=Plain @f=1.5
+  dup: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Plain @f=1.5
+times_yield 1 [1, 0, 1, 1, 1, 1, 1, 2, 1, 3]
+  none: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  add: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @z=1
+  add_many: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @n=1
+  remove: [1, 0, 1, 1, 1, nil, nil, 2, nil, 3] | @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  remove_add: [1, 0, 1, 1, 1, 6, 6, 2, 6, 3] | @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=0 @c=3 @arr=Array @pl=Plain @f=1.5
+  single: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  assign: [1, 0, 1, 1, 1, 70, 70, 2, 70, 3] | @a=70 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  dup: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+given_yield 1 [1, 1, 1, 2, 1, 2]
+  none: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  add: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @z=1
+  add_many: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @n=1
+  remove: NameError | @b=1 @c=3 @arr=Array @pl=Plain @f=1.5
+  remove_add: [1, 1, 6, 2, 6, 2] | @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  single: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  assign: [1, 1, 70, 2, 70, 2] | @a=70 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  dup: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+callee_yield 2 [6, 5, 6, 5, 6, 6]
+  none: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5
+  add: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5 @z=1
+  add_many: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5 @n=1
+  remove: [1, 2, nil, 5, 6, 6] | @b=5 @c=3 @arr=Array @pl=Plain @f=1.5 @a=6
+  remove_add: [1, 2, 6, 5, 6, 6] | @b=5 @c=3 @arr=Array @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  single: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5
+  assign: [1, 2, 70, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5
+  dup: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5
+read_block 1 [1, 2, 1, 2, 3, 1]
+  none: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  add: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @z=1
+  add_many: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @n=1
+  remove: [1, 2, nil, 2, 3, nil] | @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  remove_add: [1, 2, 6, 2, 3, 6] | @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  single: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  assign: [1, 2, 70, 80, 3, 70] | @a=70 @b=80 @c=3 @arr=Array @pl=Plain @f=1.5
+  dup: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+write_block 40 [7, 39]
+  none: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=1.5; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=1.5
+  add: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=1.5 @z=1; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=1.5 @z=1
+  add_many: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=1.5 @n=1; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=1.5 @n=1
+  remove: [7, 40] | @b=8 @c=40 @arr=Array @pl=Plain @f=1.5 @a=7; [7, 41] | @b=8 @c=41 @arr=Array @pl=Plain @f=1.5 @a=7
+  remove_add: [7, 40] | @b=8 @c=40 @arr=Array @pl=Plain @f=1.5 @y=5 @a=7; [7, 41] | @b=8 @c=41 @arr=Array @pl=Plain @f=1.5 @y=5 @a=7
+  freeze: FrozenError | @a=40 @b=2 @c=40 @arr=Array @pl=Plain @f=1.5; FrozenError | @a=41 @b=2 @c=41 @arr=Array @pl=Plain @f=1.5
+  single: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=1.5; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=1.5
+  assign: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=1.5; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=1.5
+  dup: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=1.5; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=1.5
+cond_block 1 [1, 1, 1]
+  none: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  add: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @z=1
+  add_many: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @n=1
+  remove: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [nil, 2, 1] | @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  remove_add: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [6, 2, 1] | @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  single: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  assign: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [70, 80, 1] | @a=70 @b=80 @c=3 @arr=Array @pl=Plain @f=1.5
+  dup: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+loop_block 1 [1, 0, 1, 1, 1, 2, 1, 3, 1]
+  none: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Plain @f=1.5
+  add: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Plain @f=1.5 @z=1
+  add_many: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Plain @f=1.5 @n=1
+  remove: [1, 0, 1, 1, 1, 2, nil, 3, nil] | @b=3 @c=3 @arr=Array @pl=Plain @f=1.5
+  remove_add: [1, 0, 1, 1, 1, 2, 6, 3, 6] | @b=3 @c=3 @arr=Array @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5
+  single: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Plain @f=1.5
+  assign: [1, 0, 1, 1, 1, 2, 70, 3, 70] | @a=70 @b=3 @c=3 @arr=Array @pl=Plain @f=1.5
+  dup: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Plain @f=1.5
+times_block 1 [1, 0, 1, 1, 1, 1, 1, 2, 1, 3]
+  none: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  add: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @z=1
+  add_many: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @n=1
+  remove: [1, 0, 1, 1, 1, nil, nil, 2, nil, 3] | @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  remove_add: [1, 0, 1, 1, 1, 6, 6, 2, 6, 3] | @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=0 @c=3 @arr=Array @pl=Plain @f=1.5
+  single: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  assign: [1, 0, 1, 1, 1, 70, 70, 2, 70, 3] | @a=70 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  dup: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+given_block 1 [1, 1, 1, 2, 1, 2]
+  none: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  add: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @z=1
+  add_many: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @n=1
+  remove: NameError | @b=1 @c=3 @arr=Array @pl=Plain @f=1.5
+  remove_add: [1, 1, 6, 2, 6, 2] | @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  single: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  assign: [1, 1, 70, 2, 70, 2] | @a=70 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  dup: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+callee_block 2 [6, 5, 6, 5, 6, 6]
+  none: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5
+  add: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5 @z=1
+  add_many: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5 @n=1
+  remove: [1, 2, nil, 5, 6, 6] | @b=5 @c=3 @arr=Array @pl=Plain @f=1.5 @a=6
+  remove_add: [1, 2, 6, 5, 6, 6] | @b=5 @c=3 @arr=Array @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  single: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5
+  assign: [1, 2, 70, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5
+  dup: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5
+read_aref 1 [1, 2, 1, 2, 3, 1]
+  none: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  add: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @z=1
+  add_many: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @n=1
+  remove: [1, 2, nil, 2, 3, nil] | @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  remove_add: [1, 2, 6, 2, 3, 6] | @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  single: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  assign: [1, 2, 70, 80, 3, 70] | @a=70 @b=80 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  dup: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+write_aref 40 [7, 39]
+  none: [7, 40] | @a=7 @b=8 @c=40 @arr=Meddler @pl=Plain @f=1.5; [7, 41] | @a=7 @b=8 @c=41 @arr=Meddler @pl=Plain @f=1.5
+  add: [7, 40] | @a=7 @b=8 @c=40 @arr=Meddler @pl=Plain @f=1.5 @z=1; [7, 41] | @a=7 @b=8 @c=41 @arr=Meddler @pl=Plain @f=1.5 @z=1
+  add_many: [7, 40] | @a=7 @b=8 @c=40 @arr=Meddler @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9; [7, 41] | @a=7 @b=8 @c=41 @arr=Meddler @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [7, 40] | @a=7 @b=8 @c=40 @arr=Meddler @pl=Plain @f=1.5 @n=1; [7, 41] | @a=7 @b=8 @c=41 @arr=Meddler @pl=Plain @f=1.5 @n=1
+  remove: [7, 40] | @b=8 @c=40 @arr=Meddler @pl=Plain @f=1.5 @a=7; [7, 41] | @b=8 @c=41 @arr=Meddler @pl=Plain @f=1.5 @a=7
+  remove_add: [7, 40] | @b=8 @c=40 @arr=Meddler @pl=Plain @f=1.5 @y=5 @a=7; [7, 41] | @b=8 @c=41 @arr=Meddler @pl=Plain @f=1.5 @y=5 @a=7
+  freeze: FrozenError | @a=40 @b=2 @c=40 @arr=Meddler @pl=Plain @f=1.5; FrozenError | @a=41 @b=2 @c=41 @arr=Meddler @pl=Plain @f=1.5
+  single: [7, 40] | @a=7 @b=8 @c=40 @arr=Meddler @pl=Plain @f=1.5; [7, 41] | @a=7 @b=8 @c=41 @arr=Meddler @pl=Plain @f=1.5
+  assign: [7, 40] | @a=7 @b=8 @c=40 @arr=Meddler @pl=Plain @f=1.5; [7, 41] | @a=7 @b=8 @c=41 @arr=Meddler @pl=Plain @f=1.5
+  dup: [7, 40] | @a=7 @b=8 @c=40 @arr=Meddler @pl=Plain @f=1.5; [7, 41] | @a=7 @b=8 @c=41 @arr=Meddler @pl=Plain @f=1.5
+cond_aref 1 [1, 1, 1]
+  none: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Meddler @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  add: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Meddler @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @z=1
+  add_many: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Meddler @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Meddler @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @n=1
+  remove: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Meddler @pl=Plain @f=1.5; [nil, 2, 1] | @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  remove_add: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Meddler @pl=Plain @f=1.5; [6, 2, 1] | @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Meddler @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  single: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Meddler @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  assign: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Meddler @pl=Plain @f=1.5; [70, 80, 1] | @a=70 @b=80 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  dup: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Meddler @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+loop_aref 1 [1, 0, 1, 1, 1, 2, 1, 3, 1]
+  none: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  add: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Meddler @pl=Plain @f=1.5 @z=1
+  add_many: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Meddler @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Meddler @pl=Plain @f=1.5 @n=1
+  remove: [1, 0, 1, 1, 1, 2, nil, 3, nil] | @b=3 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  remove_add: [1, 0, 1, 1, 1, 2, 6, 3, 6] | @b=3 @c=3 @arr=Meddler @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=1 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  single: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  assign: [1, 0, 1, 1, 1, 2, 70, 3, 70] | @a=70 @b=3 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  dup: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Meddler @pl=Plain @f=1.5
+times_aref 1 [1, 0, 1, 1, 1, 1, 1, 2, 1, 3]
+  none: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  add: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @z=1
+  add_many: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @n=1
+  remove: [1, 0, 1, 1, 1, nil, nil, 2, nil, 3] | @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  remove_add: [1, 0, 1, 1, 1, 6, 6, 2, 6, 3] | @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=0 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  single: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  assign: [1, 0, 1, 1, 1, 70, 70, 2, 70, 3] | @a=70 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  dup: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+given_aref 1 [1, 1, 1, 2, 1, 2]
+  none: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  add: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @z=1
+  add_many: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @n=1
+  remove: NameError | @b=1 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  remove_add: [1, 1, 6, 2, 6, 2] | @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  single: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  assign: [1, 1, 70, 2, 70, 2] | @a=70 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  dup: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+callee_aref 2 [6, 5, 6, 5, 6, 6]
+  none: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  add: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Meddler @pl=Plain @f=1.5 @z=1
+  add_many: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Meddler @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Meddler @pl=Plain @f=1.5 @n=1
+  remove: [1, 2, nil, 5, 6, 6] | @b=5 @c=3 @arr=Meddler @pl=Plain @f=1.5 @a=6
+  remove_add: [1, 2, 6, 5, 6, 6] | @b=5 @c=3 @arr=Meddler @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  single: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  assign: [1, 2, 70, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  dup: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Meddler @pl=Plain @f=1.5
+read_aset 1 [1, 2, 1, 2, 3, 1]
+  none: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  add: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @z=1
+  add_many: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @n=1
+  remove: [1, 2, nil, 2, 3, nil] | @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  remove_add: [1, 2, 6, 2, 3, 6] | @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  single: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  assign: [1, 2, 70, 80, 3, 70] | @a=70 @b=80 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  dup: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+write_aset 40 [7, 39]
+  none: [7, 40] | @a=7 @b=8 @c=40 @arr=Meddler @pl=Plain @f=1.5; [7, 41] | @a=7 @b=8 @c=41 @arr=Meddler @pl=Plain @f=1.5
+  add: [7, 40] | @a=7 @b=8 @c=40 @arr=Meddler @pl=Plain @f=1.5 @z=1; [7, 41] | @a=7 @b=8 @c=41 @arr=Meddler @pl=Plain @f=1.5 @z=1
+  add_many: [7, 40] | @a=7 @b=8 @c=40 @arr=Meddler @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9; [7, 41] | @a=7 @b=8 @c=41 @arr=Meddler @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [7, 40] | @a=7 @b=8 @c=40 @arr=Meddler @pl=Plain @f=1.5 @n=1; [7, 41] | @a=7 @b=8 @c=41 @arr=Meddler @pl=Plain @f=1.5 @n=1
+  remove: [7, 40] | @b=8 @c=40 @arr=Meddler @pl=Plain @f=1.5 @a=7; [7, 41] | @b=8 @c=41 @arr=Meddler @pl=Plain @f=1.5 @a=7
+  remove_add: [7, 40] | @b=8 @c=40 @arr=Meddler @pl=Plain @f=1.5 @y=5 @a=7; [7, 41] | @b=8 @c=41 @arr=Meddler @pl=Plain @f=1.5 @y=5 @a=7
+  freeze: FrozenError | @a=40 @b=2 @c=40 @arr=Meddler @pl=Plain @f=1.5; FrozenError | @a=41 @b=2 @c=41 @arr=Meddler @pl=Plain @f=1.5
+  single: [7, 40] | @a=7 @b=8 @c=40 @arr=Meddler @pl=Plain @f=1.5; [7, 41] | @a=7 @b=8 @c=41 @arr=Meddler @pl=Plain @f=1.5
+  assign: [7, 40] | @a=7 @b=8 @c=40 @arr=Meddler @pl=Plain @f=1.5; [7, 41] | @a=7 @b=8 @c=41 @arr=Meddler @pl=Plain @f=1.5
+  dup: [7, 40] | @a=7 @b=8 @c=40 @arr=Meddler @pl=Plain @f=1.5; [7, 41] | @a=7 @b=8 @c=41 @arr=Meddler @pl=Plain @f=1.5
+cond_aset 1 [1, 1, 1]
+  none: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Meddler @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  add: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Meddler @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @z=1
+  add_many: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Meddler @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Meddler @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @n=1
+  remove: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Meddler @pl=Plain @f=1.5; [nil, 2, 1] | @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  remove_add: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Meddler @pl=Plain @f=1.5; [6, 2, 1] | @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Meddler @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  single: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Meddler @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  assign: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Meddler @pl=Plain @f=1.5; [70, 80, 1] | @a=70 @b=80 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  dup: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Meddler @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+loop_aset 1 [1, 0, 1, 1, 1, 2, 1, 3, 1]
+  none: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  add: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Meddler @pl=Plain @f=1.5 @z=1
+  add_many: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Meddler @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Meddler @pl=Plain @f=1.5 @n=1
+  remove: [1, 0, 1, 1, 1, 2, nil, 3, nil] | @b=3 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  remove_add: [1, 0, 1, 1, 1, 2, 6, 3, 6] | @b=3 @c=3 @arr=Meddler @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=1 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  single: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  assign: [1, 0, 1, 1, 1, 2, 70, 3, 70] | @a=70 @b=3 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  dup: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Meddler @pl=Plain @f=1.5
+times_aset 1 [1, 0, 1, 1, 1, 1, 1, 2, 1, 3]
+  none: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  add: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @z=1
+  add_many: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @n=1
+  remove: [1, 0, 1, 1, 1, nil, nil, 2, nil, 3] | @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  remove_add: [1, 0, 1, 1, 1, 6, 6, 2, 6, 3] | @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=0 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  single: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  assign: [1, 0, 1, 1, 1, 70, 70, 2, 70, 3] | @a=70 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  dup: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+given_aset 1 [1, 1, 1, 2, 1, 2]
+  none: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  add: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @z=1
+  add_many: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @n=1
+  remove: NameError | @b=1 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  remove_add: [1, 1, 6, 2, 6, 2] | @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  single: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  assign: [1, 1, 70, 2, 70, 2] | @a=70 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  dup: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+callee_aset 2 [6, 5, 6, 5, 6, 6]
+  none: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  add: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Meddler @pl=Plain @f=1.5 @z=1
+  add_many: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Meddler @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Meddler @pl=Plain @f=1.5 @n=1
+  remove: [1, 2, nil, 5, 6, 6] | @b=5 @c=3 @arr=Meddler @pl=Plain @f=1.5 @a=6
+  remove_add: [1, 2, 6, 5, 6, 6] | @b=5 @c=3 @arr=Meddler @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  single: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  assign: [1, 2, 70, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  dup: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Meddler @pl=Plain @f=1.5
+read_ltlt 1 [1, 2, 1, 2, 3, 1]
+  none: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  add: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @z=1
+  add_many: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @n=1
+  remove: [1, 2, nil, 2, 3, nil] | @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  remove_add: [1, 2, 6, 2, 3, 6] | @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  single: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  assign: [1, 2, 70, 80, 3, 70] | @a=70 @b=80 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  dup: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+write_ltlt 40 [7, 39]
+  none: [7, 40] | @a=7 @b=8 @c=40 @arr=Meddler @pl=Plain @f=1.5; [7, 41] | @a=7 @b=8 @c=41 @arr=Meddler @pl=Plain @f=1.5
+  add: [7, 40] | @a=7 @b=8 @c=40 @arr=Meddler @pl=Plain @f=1.5 @z=1; [7, 41] | @a=7 @b=8 @c=41 @arr=Meddler @pl=Plain @f=1.5 @z=1
+  add_many: [7, 40] | @a=7 @b=8 @c=40 @arr=Meddler @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9; [7, 41] | @a=7 @b=8 @c=41 @arr=Meddler @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [7, 40] | @a=7 @b=8 @c=40 @arr=Meddler @pl=Plain @f=1.5 @n=1; [7, 41] | @a=7 @b=8 @c=41 @arr=Meddler @pl=Plain @f=1.5 @n=1
+  remove: [7, 40] | @b=8 @c=40 @arr=Meddler @pl=Plain @f=1.5 @a=7; [7, 41] | @b=8 @c=41 @arr=Meddler @pl=Plain @f=1.5 @a=7
+  remove_add: [7, 40] | @b=8 @c=40 @arr=Meddler @pl=Plain @f=1.5 @y=5 @a=7; [7, 41] | @b=8 @c=41 @arr=Meddler @pl=Plain @f=1.5 @y=5 @a=7
+  freeze: FrozenError | @a=40 @b=2 @c=40 @arr=Meddler @pl=Plain @f=1.5; FrozenError | @a=41 @b=2 @c=41 @arr=Meddler @pl=Plain @f=1.5
+  single: [7, 40] | @a=7 @b=8 @c=40 @arr=Meddler @pl=Plain @f=1.5; [7, 41] | @a=7 @b=8 @c=41 @arr=Meddler @pl=Plain @f=1.5
+  assign: [7, 40] | @a=7 @b=8 @c=40 @arr=Meddler @pl=Plain @f=1.5; [7, 41] | @a=7 @b=8 @c=41 @arr=Meddler @pl=Plain @f=1.5
+  dup: [7, 40] | @a=7 @b=8 @c=40 @arr=Meddler @pl=Plain @f=1.5; [7, 41] | @a=7 @b=8 @c=41 @arr=Meddler @pl=Plain @f=1.5
+cond_ltlt 1 [1, 1, 1]
+  none: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Meddler @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  add: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Meddler @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @z=1
+  add_many: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Meddler @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Meddler @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @n=1
+  remove: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Meddler @pl=Plain @f=1.5; [nil, 2, 1] | @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  remove_add: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Meddler @pl=Plain @f=1.5; [6, 2, 1] | @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Meddler @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  single: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Meddler @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  assign: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Meddler @pl=Plain @f=1.5; [70, 80, 1] | @a=70 @b=80 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  dup: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Meddler @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+loop_ltlt 1 [1, 0, 1, 1, 1, 2, 1, 3, 1]
+  none: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  add: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Meddler @pl=Plain @f=1.5 @z=1
+  add_many: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Meddler @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Meddler @pl=Plain @f=1.5 @n=1
+  remove: [1, 0, 1, 1, 1, 2, nil, 3, nil] | @b=3 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  remove_add: [1, 0, 1, 1, 1, 2, 6, 3, 6] | @b=3 @c=3 @arr=Meddler @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=1 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  single: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  assign: [1, 0, 1, 1, 1, 2, 70, 3, 70] | @a=70 @b=3 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  dup: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Meddler @pl=Plain @f=1.5
+times_ltlt 1 [1, 0, 1, 1, 1, 1, 1, 2, 1, 3]
+  none: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  add: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @z=1
+  add_many: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @n=1
+  remove: [1, 0, 1, 1, 1, nil, nil, 2, nil, 3] | @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  remove_add: [1, 0, 1, 1, 1, 6, 6, 2, 6, 3] | @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=0 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  single: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  assign: [1, 0, 1, 1, 1, 70, 70, 2, 70, 3] | @a=70 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  dup: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+given_ltlt 1 [1, 1, 1, 2, 1, 2]
+  none: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  add: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @z=1
+  add_many: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @n=1
+  remove: NameError | @b=1 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  remove_add: [1, 1, 6, 2, 6, 2] | @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  single: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  assign: [1, 1, 70, 2, 70, 2] | @a=70 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  dup: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+callee_ltlt 2 [6, 5, 6, 5, 6, 6]
+  none: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  add: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Meddler @pl=Plain @f=1.5 @z=1
+  add_many: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Meddler @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Meddler @pl=Plain @f=1.5 @n=1
+  remove: [1, 2, nil, 5, 6, 6] | @b=5 @c=3 @arr=Meddler @pl=Plain @f=1.5 @a=6
+  remove_add: [1, 2, 6, 5, 6, 6] | @b=5 @c=3 @arr=Meddler @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  single: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  assign: [1, 2, 70, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  dup: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Meddler @pl=Plain @f=1.5
+read_size 1 [1, 2, 1, 2, 3, 1]
+  none: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  add: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @z=1
+  add_many: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @n=1
+  remove: [1, 2, nil, 2, 3, nil] | @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  remove_add: [1, 2, 6, 2, 3, 6] | @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  single: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  assign: [1, 2, 70, 80, 3, 70] | @a=70 @b=80 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  dup: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+write_size 40 [7, 39]
+  none: [7, 40] | @a=7 @b=8 @c=40 @arr=Meddler @pl=Plain @f=1.5; [7, 41] | @a=7 @b=8 @c=41 @arr=Meddler @pl=Plain @f=1.5
+  add: [7, 40] | @a=7 @b=8 @c=40 @arr=Meddler @pl=Plain @f=1.5 @z=1; [7, 41] | @a=7 @b=8 @c=41 @arr=Meddler @pl=Plain @f=1.5 @z=1
+  add_many: [7, 40] | @a=7 @b=8 @c=40 @arr=Meddler @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9; [7, 41] | @a=7 @b=8 @c=41 @arr=Meddler @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [7, 40] | @a=7 @b=8 @c=40 @arr=Meddler @pl=Plain @f=1.5 @n=1; [7, 41] | @a=7 @b=8 @c=41 @arr=Meddler @pl=Plain @f=1.5 @n=1
+  remove: [7, 40] | @b=8 @c=40 @arr=Meddler @pl=Plain @f=1.5 @a=7; [7, 41] | @b=8 @c=41 @arr=Meddler @pl=Plain @f=1.5 @a=7
+  remove_add: [7, 40] | @b=8 @c=40 @arr=Meddler @pl=Plain @f=1.5 @y=5 @a=7; [7, 41] | @b=8 @c=41 @arr=Meddler @pl=Plain @f=1.5 @y=5 @a=7
+  freeze: FrozenError | @a=40 @b=2 @c=40 @arr=Meddler @pl=Plain @f=1.5; FrozenError | @a=41 @b=2 @c=41 @arr=Meddler @pl=Plain @f=1.5
+  single: [7, 40] | @a=7 @b=8 @c=40 @arr=Meddler @pl=Plain @f=1.5; [7, 41] | @a=7 @b=8 @c=41 @arr=Meddler @pl=Plain @f=1.5
+  assign: [7, 40] | @a=7 @b=8 @c=40 @arr=Meddler @pl=Plain @f=1.5; [7, 41] | @a=7 @b=8 @c=41 @arr=Meddler @pl=Plain @f=1.5
+  dup: [7, 40] | @a=7 @b=8 @c=40 @arr=Meddler @pl=Plain @f=1.5; [7, 41] | @a=7 @b=8 @c=41 @arr=Meddler @pl=Plain @f=1.5
+cond_size 1 [1, 1, 1]
+  none: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Meddler @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  add: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Meddler @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @z=1
+  add_many: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Meddler @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Meddler @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @n=1
+  remove: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Meddler @pl=Plain @f=1.5; [nil, 2, 1] | @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  remove_add: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Meddler @pl=Plain @f=1.5; [6, 2, 1] | @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Meddler @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  single: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Meddler @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  assign: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Meddler @pl=Plain @f=1.5; [70, 80, 1] | @a=70 @b=80 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  dup: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Meddler @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+loop_size 1 [1, 0, 1, 1, 1, 2, 1, 3, 1]
+  none: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  add: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Meddler @pl=Plain @f=1.5 @z=1
+  add_many: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Meddler @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Meddler @pl=Plain @f=1.5 @n=1
+  remove: [1, 0, 1, 1, 1, 2, nil, 3, nil] | @b=3 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  remove_add: [1, 0, 1, 1, 1, 2, 6, 3, 6] | @b=3 @c=3 @arr=Meddler @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=1 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  single: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  assign: [1, 0, 1, 1, 1, 2, 70, 3, 70] | @a=70 @b=3 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  dup: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Meddler @pl=Plain @f=1.5
+times_size 1 [1, 0, 1, 1, 1, 1, 1, 2, 1, 3]
+  none: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  add: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @z=1
+  add_many: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @n=1
+  remove: [1, 0, 1, 1, 1, nil, nil, 2, nil, 3] | @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  remove_add: [1, 0, 1, 1, 1, 6, 6, 2, 6, 3] | @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=0 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  single: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  assign: [1, 0, 1, 1, 1, 70, 70, 2, 70, 3] | @a=70 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  dup: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+given_size 1 [1, 1, 1, 2, 1, 2]
+  none: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  add: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @z=1
+  add_many: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @n=1
+  remove: NameError | @b=1 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  remove_add: [1, 1, 6, 2, 6, 2] | @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  single: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  assign: [1, 1, 70, 2, 70, 2] | @a=70 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  dup: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+callee_size 2 [6, 5, 6, 5, 6, 6]
+  none: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  add: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Meddler @pl=Plain @f=1.5 @z=1
+  add_many: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Meddler @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Meddler @pl=Plain @f=1.5 @n=1
+  remove: [1, 2, nil, 5, 6, 6] | @b=5 @c=3 @arr=Meddler @pl=Plain @f=1.5 @a=6
+  remove_add: [1, 2, 6, 5, 6, 6] | @b=5 @c=3 @arr=Meddler @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=2 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  single: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  assign: [1, 2, 70, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Meddler @pl=Plain @f=1.5
+  dup: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Meddler @pl=Plain @f=1.5
+read_plus 1 [1, 2, 1, 2, 3, 1]
+  none: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler
+  add: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler @z=1
+  add_many: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler @n=1
+  remove: [1, 2, nil, 2, 3, nil] | @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler
+  remove_add: [1, 2, 6, 2, 3, 6] | @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler @y=5 @a=6
+  freeze: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler
+  single: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler
+  assign: [1, 2, 70, 80, 3, 70] | @a=70 @b=80 @c=3 @arr=Array @pl=Plain @f=Meddler
+  dup: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler
+write_plus 40 [7, 39]
+  none: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=Meddler; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=Meddler
+  add: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=Meddler @z=1; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=Meddler @z=1
+  add_many: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=Meddler @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=Meddler @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=Meddler @n=1; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=Meddler @n=1
+  remove: [7, 40] | @b=8 @c=40 @arr=Array @pl=Plain @f=Meddler @a=7; [7, 41] | @b=8 @c=41 @arr=Array @pl=Plain @f=Meddler @a=7
+  remove_add: [7, 40] | @b=8 @c=40 @arr=Array @pl=Plain @f=Meddler @y=5 @a=7; [7, 41] | @b=8 @c=41 @arr=Array @pl=Plain @f=Meddler @y=5 @a=7
+  freeze: FrozenError | @a=40 @b=2 @c=40 @arr=Array @pl=Plain @f=Meddler; FrozenError | @a=41 @b=2 @c=41 @arr=Array @pl=Plain @f=Meddler
+  single: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=Meddler; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=Meddler
+  assign: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=Meddler; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=Meddler
+  dup: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=Meddler; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=Meddler
+cond_plus 1 [1, 1, 1]
+  none: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=Meddler; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler
+  add: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=Meddler; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler @z=1
+  add_many: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=Meddler; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=Meddler; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler @n=1
+  remove: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=Meddler; [nil, 2, 1] | @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler
+  remove_add: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=Meddler; [6, 2, 1] | @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler @y=5 @a=6
+  freeze: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=Meddler; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler
+  single: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=Meddler; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler
+  assign: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=Meddler; [70, 80, 1] | @a=70 @b=80 @c=3 @arr=Array @pl=Plain @f=Meddler
+  dup: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=Meddler; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler
+loop_plus 1 [1, 0, 1, 1, 1, 2, 1, 3, 1]
+  none: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Plain @f=Meddler
+  add: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Plain @f=Meddler @z=1
+  add_many: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Plain @f=Meddler @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Plain @f=Meddler @n=1
+  remove: [1, 0, 1, 1, 1, 2, nil, 3, nil] | @b=3 @c=3 @arr=Array @pl=Plain @f=Meddler
+  remove_add: [1, 0, 1, 1, 1, 2, 6, 3, 6] | @b=3 @c=3 @arr=Array @pl=Plain @f=Meddler @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=Meddler
+  single: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Plain @f=Meddler
+  assign: [1, 0, 1, 1, 1, 2, 70, 3, 70] | @a=70 @b=3 @c=3 @arr=Array @pl=Plain @f=Meddler
+  dup: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Plain @f=Meddler
+times_plus 1 [1, 0, 1, 1, 1, 1, 1, 2, 1, 3]
+  none: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler
+  add: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler @z=1
+  add_many: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler @n=1
+  remove: [1, 0, 1, 1, 1, nil, nil, 2, nil, 3] | @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler
+  remove_add: [1, 0, 1, 1, 1, 6, 6, 2, 6, 3] | @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=0 @c=3 @arr=Array @pl=Plain @f=Meddler
+  single: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler
+  assign: [1, 0, 1, 1, 1, 70, 70, 2, 70, 3] | @a=70 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler
+  dup: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler
+given_plus 1 [1, 1, 1, 2, 1, 2]
+  none: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler
+  add: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler @z=1
+  add_many: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler @n=1
+  remove: NameError | @b=1 @c=3 @arr=Array @pl=Plain @f=Meddler
+  remove_add: [1, 1, 6, 2, 6, 2] | @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler
+  single: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler
+  assign: [1, 1, 70, 2, 70, 2] | @a=70 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler
+  dup: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler
+callee_plus 2 [6, 5, 6, 5, 6, 6]
+  none: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=Meddler
+  add: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=Meddler @z=1
+  add_many: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=Meddler @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=Meddler @n=1
+  remove: [1, 2, nil, 5, 6, 6] | @b=5 @c=3 @arr=Array @pl=Plain @f=Meddler @a=6
+  remove_add: [1, 2, 6, 5, 6, 6] | @b=5 @c=3 @arr=Array @pl=Plain @f=Meddler @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler
+  single: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=Meddler
+  assign: [1, 2, 70, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=Meddler
+  dup: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=Meddler
+read_less 1 [1, 2, 1, 2, 3, 1]
+  none: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler
+  add: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler @z=1
+  add_many: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler @n=1
+  remove: [1, 2, nil, 2, 3, nil] | @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler
+  remove_add: [1, 2, 6, 2, 3, 6] | @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler @y=5 @a=6
+  freeze: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler
+  single: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler
+  assign: [1, 2, 70, 80, 3, 70] | @a=70 @b=80 @c=3 @arr=Array @pl=Plain @f=Meddler
+  dup: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler
+write_less 40 [7, 39]
+  none: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=Meddler; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=Meddler
+  add: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=Meddler @z=1; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=Meddler @z=1
+  add_many: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=Meddler @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=Meddler @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=Meddler @n=1; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=Meddler @n=1
+  remove: [7, 40] | @b=8 @c=40 @arr=Array @pl=Plain @f=Meddler @a=7; [7, 41] | @b=8 @c=41 @arr=Array @pl=Plain @f=Meddler @a=7
+  remove_add: [7, 40] | @b=8 @c=40 @arr=Array @pl=Plain @f=Meddler @y=5 @a=7; [7, 41] | @b=8 @c=41 @arr=Array @pl=Plain @f=Meddler @y=5 @a=7
+  freeze: FrozenError | @a=40 @b=2 @c=40 @arr=Array @pl=Plain @f=Meddler; FrozenError | @a=41 @b=2 @c=41 @arr=Array @pl=Plain @f=Meddler
+  single: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=Meddler; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=Meddler
+  assign: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=Meddler; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=Meddler
+  dup: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=Meddler; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=Meddler
+cond_less 1 [1, 1, 1]
+  none: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=Meddler; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler
+  add: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=Meddler; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler @z=1
+  add_many: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=Meddler; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=Meddler; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler @n=1
+  remove: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=Meddler; [nil, 2, 1] | @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler
+  remove_add: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=Meddler; [6, 2, 1] | @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler @y=5 @a=6
+  freeze: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=Meddler; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler
+  single: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=Meddler; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler
+  assign: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=Meddler; [70, 80, 1] | @a=70 @b=80 @c=3 @arr=Array @pl=Plain @f=Meddler
+  dup: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=Meddler; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler
+loop_less 1 [1, 0, 1, 1, 1, 2, 1, 3, 1]
+  none: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Plain @f=Meddler
+  add: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Plain @f=Meddler @z=1
+  add_many: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Plain @f=Meddler @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Plain @f=Meddler @n=1
+  remove: [1, 0, 1, 1, 1, 2, nil, 3, nil] | @b=3 @c=3 @arr=Array @pl=Plain @f=Meddler
+  remove_add: [1, 0, 1, 1, 1, 2, 6, 3, 6] | @b=3 @c=3 @arr=Array @pl=Plain @f=Meddler @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=Meddler
+  single: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Plain @f=Meddler
+  assign: [1, 0, 1, 1, 1, 2, 70, 3, 70] | @a=70 @b=3 @c=3 @arr=Array @pl=Plain @f=Meddler
+  dup: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Plain @f=Meddler
+times_less 1 [1, 0, 1, 1, 1, 1, 1, 2, 1, 3]
+  none: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler
+  add: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler @z=1
+  add_many: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler @n=1
+  remove: [1, 0, 1, 1, 1, nil, nil, 2, nil, 3] | @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler
+  remove_add: [1, 0, 1, 1, 1, 6, 6, 2, 6, 3] | @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=0 @c=3 @arr=Array @pl=Plain @f=Meddler
+  single: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler
+  assign: [1, 0, 1, 1, 1, 70, 70, 2, 70, 3] | @a=70 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler
+  dup: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler
+given_less 1 [1, 1, 1, 2, 1, 2]
+  none: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler
+  add: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler @z=1
+  add_many: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler @n=1
+  remove: NameError | @b=1 @c=3 @arr=Array @pl=Plain @f=Meddler
+  remove_add: [1, 1, 6, 2, 6, 2] | @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler
+  single: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler
+  assign: [1, 1, 70, 2, 70, 2] | @a=70 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler
+  dup: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler
+callee_less 2 [6, 5, 6, 5, 6, 6]
+  none: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=Meddler
+  add: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=Meddler @z=1
+  add_many: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=Meddler @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=Meddler @n=1
+  remove: [1, 2, nil, 5, 6, 6] | @b=5 @c=3 @arr=Array @pl=Plain @f=Meddler @a=6
+  remove_add: [1, 2, 6, 5, 6, 6] | @b=5 @c=3 @arr=Array @pl=Plain @f=Meddler @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=Meddler
+  single: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=Meddler
+  assign: [1, 2, 70, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=Meddler
+  dup: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=Meddler
+read_attr 1 [1, 2, 1, 2, 3, 1]
+  none: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5
+  add: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5 @z=1
+  add_many: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5 @n=1
+  remove: [1, 2, nil, 2, 3, nil] | @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5
+  remove_add: [1, 2, 6, 2, 3, 6] | @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5 @y=5 @a=6
+  freeze: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5
+  single: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5
+  assign: [1, 2, 70, 80, 3, 70] | @a=70 @b=80 @c=3 @arr=Array @pl=Meddler @f=1.5
+  dup: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5
+write_attr 40 [7, 39]
+  none: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Meddler @f=1.5; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Meddler @f=1.5
+  add: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Meddler @f=1.5 @z=1; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Meddler @f=1.5 @z=1
+  add_many: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Meddler @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Meddler @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Meddler @f=1.5 @n=1; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Meddler @f=1.5 @n=1
+  remove: [7, 40] | @b=8 @c=40 @arr=Array @pl=Meddler @f=1.5 @a=7; [7, 41] | @b=8 @c=41 @arr=Array @pl=Meddler @f=1.5 @a=7
+  remove_add: [7, 40] | @b=8 @c=40 @arr=Array @pl=Meddler @f=1.5 @y=5 @a=7; [7, 41] | @b=8 @c=41 @arr=Array @pl=Meddler @f=1.5 @y=5 @a=7
+  freeze: FrozenError | @a=40 @b=2 @c=40 @arr=Array @pl=Meddler @f=1.5; FrozenError | @a=41 @b=2 @c=41 @arr=Array @pl=Meddler @f=1.5
+  single: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Meddler @f=1.5; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Meddler @f=1.5
+  assign: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Meddler @f=1.5; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Meddler @f=1.5
+  dup: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Meddler @f=1.5; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Meddler @f=1.5
+cond_attr 1 [1, 1, 1]
+  none: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Meddler @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5
+  add: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Meddler @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5 @z=1
+  add_many: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Meddler @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Meddler @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5 @n=1
+  remove: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Meddler @f=1.5; [nil, 2, 1] | @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5
+  remove_add: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Meddler @f=1.5; [6, 2, 1] | @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5 @y=5 @a=6
+  freeze: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Meddler @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5
+  single: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Meddler @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5
+  assign: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Meddler @f=1.5; [70, 80, 1] | @a=70 @b=80 @c=3 @arr=Array @pl=Meddler @f=1.5
+  dup: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Meddler @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5
+loop_attr 1 [1, 0, 1, 1, 1, 2, 1, 3, 1]
+  none: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Meddler @f=1.5
+  add: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Meddler @f=1.5 @z=1
+  add_many: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Meddler @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Meddler @f=1.5 @n=1
+  remove: [1, 0, 1, 1, 1, 2, nil, 3, nil] | @b=3 @c=3 @arr=Array @pl=Meddler @f=1.5
+  remove_add: [1, 0, 1, 1, 1, 2, 6, 3, 6] | @b=3 @c=3 @arr=Array @pl=Meddler @f=1.5 @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=1 @c=3 @arr=Array @pl=Meddler @f=1.5
+  single: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Meddler @f=1.5
+  assign: [1, 0, 1, 1, 1, 2, 70, 3, 70] | @a=70 @b=3 @c=3 @arr=Array @pl=Meddler @f=1.5
+  dup: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Meddler @f=1.5
+times_attr 1 [1, 0, 1, 1, 1, 1, 1, 2, 1, 3]
+  none: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5
+  add: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5 @z=1
+  add_many: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5 @n=1
+  remove: [1, 0, 1, 1, 1, nil, nil, 2, nil, 3] | @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5
+  remove_add: [1, 0, 1, 1, 1, 6, 6, 2, 6, 3] | @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5 @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=0 @c=3 @arr=Array @pl=Meddler @f=1.5
+  single: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5
+  assign: [1, 0, 1, 1, 1, 70, 70, 2, 70, 3] | @a=70 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5
+  dup: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5
+given_attr 1 [1, 1, 1, 2, 1, 2]
+  none: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5
+  add: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5 @z=1
+  add_many: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5 @n=1
+  remove: NameError | @b=1 @c=3 @arr=Array @pl=Meddler @f=1.5
+  remove_add: [1, 1, 6, 2, 6, 2] | @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5 @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5
+  single: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5
+  assign: [1, 1, 70, 2, 70, 2] | @a=70 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5
+  dup: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5
+callee_attr 2 [6, 5, 6, 5, 6, 6]
+  none: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Meddler @f=1.5
+  add: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Meddler @f=1.5 @z=1
+  add_many: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Meddler @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Meddler @f=1.5 @n=1
+  remove: [1, 2, nil, 5, 6, 6] | @b=5 @c=3 @arr=Array @pl=Meddler @f=1.5 @a=6
+  remove_add: [1, 2, 6, 5, 6, 6] | @b=5 @c=3 @arr=Array @pl=Meddler @f=1.5 @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5
+  single: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Meddler @f=1.5
+  assign: [1, 2, 70, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Meddler @f=1.5
+  dup: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Meddler @f=1.5
+read_attr_set 1 [1, 2, 1, 2, 3, 1]
+  none: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5
+  add: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5 @z=1
+  add_many: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5 @n=1
+  remove: [1, 2, nil, 2, 3, nil] | @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5
+  remove_add: [1, 2, 6, 2, 3, 6] | @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5 @y=5 @a=6
+  freeze: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5
+  single: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5
+  assign: [1, 2, 70, 80, 3, 70] | @a=70 @b=80 @c=3 @arr=Array @pl=Meddler @f=1.5
+  dup: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5
+write_attr_set 40 [7, 39]
+  none: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Meddler @f=1.5; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Meddler @f=1.5
+  add: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Meddler @f=1.5 @z=1; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Meddler @f=1.5 @z=1
+  add_many: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Meddler @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Meddler @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Meddler @f=1.5 @n=1; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Meddler @f=1.5 @n=1
+  remove: [7, 40] | @b=8 @c=40 @arr=Array @pl=Meddler @f=1.5 @a=7; [7, 41] | @b=8 @c=41 @arr=Array @pl=Meddler @f=1.5 @a=7
+  remove_add: [7, 40] | @b=8 @c=40 @arr=Array @pl=Meddler @f=1.5 @y=5 @a=7; [7, 41] | @b=8 @c=41 @arr=Array @pl=Meddler @f=1.5 @y=5 @a=7
+  freeze: FrozenError | @a=40 @b=2 @c=40 @arr=Array @pl=Meddler @f=1.5; FrozenError | @a=41 @b=2 @c=41 @arr=Array @pl=Meddler @f=1.5
+  single: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Meddler @f=1.5; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Meddler @f=1.5
+  assign: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Meddler @f=1.5; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Meddler @f=1.5
+  dup: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Meddler @f=1.5; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Meddler @f=1.5
+cond_attr_set 1 [1, 1, 1]
+  none: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Meddler @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5
+  add: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Meddler @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5 @z=1
+  add_many: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Meddler @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Meddler @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5 @n=1
+  remove: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Meddler @f=1.5; [nil, 2, 1] | @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5
+  remove_add: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Meddler @f=1.5; [6, 2, 1] | @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5 @y=5 @a=6
+  freeze: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Meddler @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5
+  single: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Meddler @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5
+  assign: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Meddler @f=1.5; [70, 80, 1] | @a=70 @b=80 @c=3 @arr=Array @pl=Meddler @f=1.5
+  dup: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Meddler @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5
+loop_attr_set 1 [1, 0, 1, 1, 1, 2, 1, 3, 1]
+  none: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Meddler @f=1.5
+  add: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Meddler @f=1.5 @z=1
+  add_many: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Meddler @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Meddler @f=1.5 @n=1
+  remove: [1, 0, 1, 1, 1, 2, nil, 3, nil] | @b=3 @c=3 @arr=Array @pl=Meddler @f=1.5
+  remove_add: [1, 0, 1, 1, 1, 2, 6, 3, 6] | @b=3 @c=3 @arr=Array @pl=Meddler @f=1.5 @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=1 @c=3 @arr=Array @pl=Meddler @f=1.5
+  single: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Meddler @f=1.5
+  assign: [1, 0, 1, 1, 1, 2, 70, 3, 70] | @a=70 @b=3 @c=3 @arr=Array @pl=Meddler @f=1.5
+  dup: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Meddler @f=1.5
+times_attr_set 1 [1, 0, 1, 1, 1, 1, 1, 2, 1, 3]
+  none: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5
+  add: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5 @z=1
+  add_many: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5 @n=1
+  remove: [1, 0, 1, 1, 1, nil, nil, 2, nil, 3] | @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5
+  remove_add: [1, 0, 1, 1, 1, 6, 6, 2, 6, 3] | @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5 @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=0 @c=3 @arr=Array @pl=Meddler @f=1.5
+  single: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5
+  assign: [1, 0, 1, 1, 1, 70, 70, 2, 70, 3] | @a=70 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5
+  dup: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5
+given_attr_set 1 [1, 1, 1, 2, 1, 2]
+  none: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5
+  add: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5 @z=1
+  add_many: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5 @n=1
+  remove: NameError | @b=1 @c=3 @arr=Array @pl=Meddler @f=1.5
+  remove_add: [1, 1, 6, 2, 6, 2] | @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5 @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5
+  single: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5
+  assign: [1, 1, 70, 2, 70, 2] | @a=70 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5
+  dup: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5
+callee_attr_set 2 [6, 5, 6, 5, 6, 6]
+  none: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Meddler @f=1.5
+  add: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Meddler @f=1.5 @z=1
+  add_many: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Meddler @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Meddler @f=1.5 @n=1
+  remove: [1, 2, nil, 5, 6, 6] | @b=5 @c=3 @arr=Array @pl=Meddler @f=1.5 @a=6
+  remove_add: [1, 2, 6, 5, 6, 6] | @b=5 @c=3 @arr=Array @pl=Meddler @f=1.5 @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=2 @c=3 @arr=Array @pl=Meddler @f=1.5
+  single: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Meddler @f=1.5
+  assign: [1, 2, 70, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Meddler @f=1.5
+  dup: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Meddler @f=1.5
+read_fiber 1 [1, 2, 1, 2, 3, 1]
+  none: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  add: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @z=1
+  add_many: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @n=1
+  remove: [1, 2, nil, 2, 3, nil] | @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  remove_add: [1, 2, 6, 2, 3, 6] | @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  single: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  assign: [1, 2, 70, 80, 3, 70] | @a=70 @b=80 @c=3 @arr=Array @pl=Plain @f=1.5
+  dup: [1, 2, 1, 2, 3, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+write_fiber 40 [7, 39]
+  none: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=1.5; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=1.5
+  add: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=1.5 @z=1; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=1.5 @z=1
+  add_many: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=1.5 @n=1; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=1.5 @n=1
+  remove: [7, 40] | @b=8 @c=40 @arr=Array @pl=Plain @f=1.5 @a=7; [7, 41] | @b=8 @c=41 @arr=Array @pl=Plain @f=1.5 @a=7
+  remove_add: [7, 40] | @b=8 @c=40 @arr=Array @pl=Plain @f=1.5 @y=5 @a=7; [7, 41] | @b=8 @c=41 @arr=Array @pl=Plain @f=1.5 @y=5 @a=7
+  freeze: FrozenError | @a=40 @b=2 @c=40 @arr=Array @pl=Plain @f=1.5; FrozenError | @a=41 @b=2 @c=41 @arr=Array @pl=Plain @f=1.5
+  single: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=1.5; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=1.5
+  assign: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=1.5; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=1.5
+  dup: [7, 40] | @a=7 @b=8 @c=40 @arr=Array @pl=Plain @f=1.5; [7, 41] | @a=7 @b=8 @c=41 @arr=Array @pl=Plain @f=1.5
+cond_fiber 1 [1, 1, 1]
+  none: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  add: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @z=1
+  add_many: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @n=1
+  remove: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [nil, 2, 1] | @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  remove_add: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [6, 2, 1] | @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  single: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  assign: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [70, 80, 1] | @a=70 @b=80 @c=3 @arr=Array @pl=Plain @f=1.5
+  dup: [1, 1, 1] | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5; [1, 2, 1] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+loop_fiber 1 [1, 0, 1, 1, 1, 2, 1, 3, 1]
+  none: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Plain @f=1.5
+  add: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Plain @f=1.5 @z=1
+  add_many: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Plain @f=1.5 @n=1
+  remove: [1, 0, 1, 1, 1, 2, nil, 3, nil] | @b=3 @c=3 @arr=Array @pl=Plain @f=1.5
+  remove_add: [1, 0, 1, 1, 1, 2, 6, 3, 6] | @b=3 @c=3 @arr=Array @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=1 @c=3 @arr=Array @pl=Plain @f=1.5
+  single: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Plain @f=1.5
+  assign: [1, 0, 1, 1, 1, 2, 70, 3, 70] | @a=70 @b=3 @c=3 @arr=Array @pl=Plain @f=1.5
+  dup: [1, 0, 1, 1, 1, 2, 1, 3, 1] | @a=1 @b=3 @c=3 @arr=Array @pl=Plain @f=1.5
+times_fiber 1 [1, 0, 1, 1, 1, 1, 1, 2, 1, 3]
+  none: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  add: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @z=1
+  add_many: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @n=1
+  remove: [1, 0, 1, 1, 1, nil, nil, 2, nil, 3] | @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  remove_add: [1, 0, 1, 1, 1, 6, 6, 2, 6, 3] | @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=0 @c=3 @arr=Array @pl=Plain @f=1.5
+  single: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  assign: [1, 0, 1, 1, 1, 70, 70, 2, 70, 3] | @a=70 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  dup: [1, 0, 1, 1, 1, 1, 1, 2, 1, 3] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+given_fiber 1 [1, 1, 1, 2, 1, 2]
+  none: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  add: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @z=1
+  add_many: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @n=1
+  remove: NameError | @b=1 @c=3 @arr=Array @pl=Plain @f=1.5
+  remove_add: [1, 1, 6, 2, 6, 2] | @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  single: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  assign: [1, 1, 70, 2, 70, 2] | @a=70 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  dup: [1, 1, 1, 2, 1, 2] | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+callee_fiber 2 [6, 5, 6, 5, 6, 6]
+  none: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5
+  add: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5 @z=1
+  add_many: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+  set: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5 @n=1
+  remove: [1, 2, nil, 5, 6, 6] | @b=5 @c=3 @arr=Array @pl=Plain @f=1.5 @a=6
+  remove_add: [1, 2, 6, 5, 6, 6] | @b=5 @c=3 @arr=Array @pl=Plain @f=1.5 @y=5 @a=6
+  freeze: FrozenError | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+  single: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5
+  assign: [1, 2, 70, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5
+  dup: [1, 2, 1, 5, 6, 6] | @a=6 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5
+same none [1, 1, 1, 1, 1, 1, 6, 2] @a=1 @b=6 @c=3 @arr=Array @pl=Plain @f=1.5 | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+same add [1, 1, 1, 1, 1, 1, 6, 6] @a=1 @b=6 @c=3 @arr=Array @pl=Plain @f=1.5 @z=1 | @a=1 @b=6 @c=3 @arr=Array @pl=Plain @f=1.5 @z=1
+same add_many [1, 1, 1, 1, 1, 1, 6, 2] @a=1 @b=6 @c=3 @arr=Array @pl=Plain @f=1.5 | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+same set [1, 1, 1, 1, 1, 1, 6, 6] @a=1 @b=6 @c=3 @arr=Array @pl=Plain @f=1.5 @n=1 | @a=1 @b=6 @c=3 @arr=Array @pl=Plain @f=1.5 @n=1
+same remove [1, 1, 1, 1, 1, nil, 6, 2] @a=1 @b=6 @c=3 @arr=Array @pl=Plain @f=1.5 | @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+same remove_add [1, 1, 1, 6, 6, 6, 6, 6] @b=6 @c=3 @arr=Array @pl=Plain @f=1.5 @y=5 @a=6 | @b=6 @c=3 @arr=Array @pl=Plain @f=1.5 @y=5 @a=6
+same freeze [1, 1, 1, 1, 1, 1, 6, 2] @a=1 @b=6 @c=3 @arr=Array @pl=Plain @f=1.5 | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+same single [1, 1, 1, 77, 77, 77, 6, 6] @a=1 @b=6 @c=3 @arr=Array @pl=Plain @f=1.5 | @a=1 @b=6 @c=3 @arr=Array @pl=Plain @f=1.5
+same assign [1, 1, 1, 1, 1, 70, 6, 80] @a=1 @b=6 @c=3 @arr=Array @pl=Plain @f=1.5 | @a=70 @b=80 @c=3 @arr=Array @pl=Plain @f=1.5
+same dup [1, 1, 1, 1, 1, 1, 6, 6] @a=1 @b=6 @c=3 @arr=Array @pl=Plain @f=1.5 | @a=1 @b=6 @c=3 @arr=Array @pl=Plain @f=1.5
+same none [1, 1, 1, 1, 1, 1, 6, 2] @a=1 @b=6 @c=3 @arr=Array @pl=Plain @f=1.5 | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+same add [1, 1, 1, 1, 1, 1, 6, 6] @a=1 @b=6 @c=3 @arr=Array @pl=Plain @f=1.5 @z=1 | @a=1 @b=6 @c=3 @arr=Array @pl=Plain @f=1.5 @z=1
+same add_many [1, 1, 1, 1, 1, 1, 6, 2] @a=1 @b=6 @c=3 @arr=Array @pl=Plain @f=1.5 | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+same set [1, 1, 1, 1, 1, 1, 6, 6] @a=1 @b=6 @c=3 @arr=Array @pl=Plain @f=1.5 @n=1 | @a=1 @b=6 @c=3 @arr=Array @pl=Plain @f=1.5 @n=1
+same remove [1, 1, 1, 1, 1, nil, 6, 2] @a=1 @b=6 @c=3 @arr=Array @pl=Plain @f=1.5 | @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+same remove_add [1, 1, 1, 6, 6, 6, 6, 6] @b=6 @c=3 @arr=Array @pl=Plain @f=1.5 @y=5 @a=6 | @b=6 @c=3 @arr=Array @pl=Plain @f=1.5 @y=5 @a=6
+same freeze [1, 1, 1, 1, 1, 1, 6, 2] @a=1 @b=6 @c=3 @arr=Array @pl=Plain @f=1.5 | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+same single [1, 1, 1, 77, 77, 77, 6, 6] @a=1 @b=6 @c=3 @arr=Array @pl=Plain @f=1.5 | @a=1 @b=6 @c=3 @arr=Array @pl=Plain @f=1.5
+same assign [1, 1, 1, 1, 1, 70, 6, 80] @a=1 @b=6 @c=3 @arr=Array @pl=Plain @f=1.5 | @a=70 @b=80 @c=3 @arr=Array @pl=Plain @f=1.5
+same dup [1, 1, 1, 1, 1, 1, 6, 6] @a=1 @b=6 @c=3 @arr=Array @pl=Plain @f=1.5 | @a=1 @b=6 @c=3 @arr=Array @pl=Plain @f=1.5
+two none [1, 1, 1, 1, 1, 1, 5, 2] @a=1 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5 | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+two add [1, 1, 1, 1, 1, 1, 5, 6] @a=1 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5 | @a=1 @b=6 @c=3 @arr=Array @pl=Plain @f=1.5 @z=1
+two add_many [1, 1, 1, 1, 1, 1, 5, 2] @a=1 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5 | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+two set [1, 1, 1, 1, 1, 1, 5, 6] @a=1 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5 | @a=1 @b=6 @c=3 @arr=Array @pl=Plain @f=1.5 @n=1
+two remove [1, 1, 1, 1, 1, nil, 5, 2] @a=1 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5 | @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+two remove_add [1, 1, 1, 1, 6, 6, 5, 6] @a=1 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5 | @b=6 @c=3 @arr=Array @pl=Plain @f=1.5 @y=5 @a=6
+two freeze [1, 1, 1, 1, 1, 1, 5, 2] @a=1 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5 | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+two single [1, 1, 1, 1, 77, 77, 5, 6] @a=1 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5 | @a=1 @b=6 @c=3 @arr=Array @pl=Plain @f=1.5
+two assign [1, 1, 1, 1, 1, 70, 5, 80] @a=1 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5 | @a=70 @b=80 @c=3 @arr=Array @pl=Plain @f=1.5
+two dup [1, 1, 1, 1, 1, 1, 5, 6] @a=1 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5 | @a=1 @b=6 @c=3 @arr=Array @pl=Plain @f=1.5
+two none [1, 1, 1, 1, 1, 1, 5, 2] @a=1 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5 | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+two add [1, 1, 1, 1, 1, 1, 5, 6] @a=1 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5 | @a=1 @b=6 @c=3 @arr=Array @pl=Plain @f=1.5 @z=1
+two add_many [1, 1, 1, 1, 1, 1, 5, 2] @a=1 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5 | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5 @z1=1 @z2=2 @z3=3 @z4=4 @z5=5 @z6=6 @z7=7 @z8=8 @z9=9
+two set [1, 1, 1, 1, 1, 1, 5, 6] @a=1 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5 | @a=1 @b=6 @c=3 @arr=Array @pl=Plain @f=1.5 @n=1
+two remove [1, 1, 1, 1, 1, nil, 5, 2] @a=1 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5 | @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+two remove_add [1, 1, 1, 1, 6, 6, 5, 6] @a=1 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5 | @b=6 @c=3 @arr=Array @pl=Plain @f=1.5 @y=5 @a=6
+two freeze [1, 1, 1, 1, 1, 1, 5, 2] @a=1 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5 | @a=1 @b=2 @c=3 @arr=Array @pl=Plain @f=1.5
+two single [1, 1, 1, 1, 77, 77, 5, 6] @a=1 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5 | @a=1 @b=6 @c=3 @arr=Array @pl=Plain @f=1.5
+two assign [1, 1, 1, 1, 1, 70, 5, 80] @a=1 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5 | @a=70 @b=80 @c=3 @arr=Array @pl=Plain @f=1.5
+two dup [1, 1, 1, 1, 1, 1, 5, 6] @a=1 @b=5 @c=3 @arr=Array @pl=Plain @f=1.5 | @a=1 @b=6 @c=3 @arr=Array @pl=Plain @f=1.5
+32000
+[206400, 213528, 220777]
+64
+80200
+320400
+[901, 901, 406351, 500]

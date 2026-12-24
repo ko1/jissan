@@ -135,7 +135,7 @@ fn jit_opt_passes() {
     let after = &err[at..];
     let line = after.lines().find(|l| l.starts_with("; opt of func")).unwrap_or_else(|| panic!("no dump after the passes: {err}"));
     let nums: Vec<u32> = line.split(|c: char| !c.is_ascii_digit()).filter(|w| !w.is_empty()).skip(1).map(|w| w.parse().unwrap()).collect();
-    assert!(nums.len() == 5 && nums[4] == 0 && nums[0] >= 2 && nums[1] >= 1 && nums[2] == 1 && nums[3] >= 1, "{line}");
+    assert!(nums.len() == 7 && nums[4] == 0 && nums[0] >= 2 && nums[1] >= 1 && nums[2] == 1 && nums[3] >= 1, "{line}");
     let (before, opt) = after.split_once("; opt of func").unwrap();
     let opt = opt.split("; kassan of").next().unwrap();
     assert!(before.contains("guard_fixnum v6 ") && before.contains("guard_fixnum v7 ") && !opt.contains("guard_fixnum v6 ") && !opt.contains("guard_fixnum v7 ") && opt.contains("= const 0x7\n"), "{before}{opt}");
@@ -180,7 +180,7 @@ fn jit_doubles_at_exits() {
     assert!(ok && out == "50\n50\n", "{out}{err}");
     // zr and zi round the loop, tr, zi and zr of the turn; zr * zr, zi * zi, their difference,
     // 2.0 * zr and its product, the squares of the test and their sum
-    assert!(err.lines().any(|l| l.starts_with("; opt of func") && l.ends_with("doubles 12)")), "{err}");
+    assert!(err.lines().any(|l| l.starts_with("; opt of func") && l.contains("doubles 12,")), "{err}");
     assert!(err.contains("<- double #"), "{err}");
 }
 
@@ -222,7 +222,7 @@ fn jit_float_flow() {
     let src = "def f(x, y, n)\n  s = 0.0\n  t = x\n  i = 0\n  while i < n\n    s = s + t * y\n    t = t - s\n    i += 1\n  end\n  [s, t]\nend\np f(1.5, 2.5, 4)\np f(1.5, 2.5, 4)\np f(1.0e30, 1.0e30, 3)\np f(1.0e30, 1.0e30, 3)";
     let (out, err, ok) = garuby_env(&["--jit", "--jit-threshold=1", "--jit-dump=kassan,tossan", "-e", src], &[("GARUBY_JIT_STATS", "1")]);
     assert!(ok && out == "[3.28125, -0.84375]\n[3.28125, -0.84375]\n[1.0000000000000003e+120, -1.0000000000000003e+120]\n[1.0000000000000003e+120, -1.0000000000000003e+120]\n", "{out}{err}");
-    assert!(err.lines().any(|l| l.starts_with("; opt of func") && l.ends_with("doubles 5)")), "{err}");
+    assert!(err.lines().any(|l| l.starts_with("; opt of func") && l.contains("doubles 5,")), "{err}");
     // (the body ends after its loop, by an exit: the Floats of `[s, t]` are made there)
     assert!(err.contains("doubles boxed at exits: 4 as flonums, 4 as Float objects\n"), "{err}");
     // An `attr_writer` in line takes the word of a loop's double: one object, made for it.
@@ -540,6 +540,26 @@ fn jit_inline_iter() {
         let (out, err, ok) = garuby_env(&["--jit", "-e", &src], &[("GARUBY_JIT_STATS", "1")]);
         assert!(ok && out == "2\n" && (100..=300).contains(&inlining(&err, "iterators finished")) && err.contains("; 0 functions left to the interpreter"), "{err}");
     }
+}
+
+/// Shape tests left out (docs/jit-opt.md 12): that the tests in tests/rb do that and leave, and
+/// that a function with more facts than the pass has bits is compiled.
+#[test]
+fn jit_shapes() {
+    let num = |err: &str, what: &str| -> u64 {
+        let line = err.lines().find(|l| l.starts_with("jit: shapes: ")).unwrap_or_else(|| panic!("{err}"));
+        let before = line.split(what).next().unwrap().trim_end();
+        before.rsplit(|c: char| !c.is_ascii_digit()).next().unwrap().parse().unwrap_or_else(|_| panic!("{what}: {line}"))
+    };
+    for (name, tests, after, exits) in [("jit_shape", 500, 100, 100), ("jit_shape_ops_0", 200, 50, 50), ("jit_shape_ops_1", 200, 50, 50), ("jit_shape_ops_2", 200, 50, 50), ("jit_shape_ops_3", 200, 50, 50), ("jit_shape_finish", 40, 10, 100)] {
+        let path = format!("{}/tests/rb/{name}.rb", env!("CARGO_MANIFEST_DIR"));
+        let (_, err, ok) = garuby_env(&["--jit", "--jit-threshold=3", &path], &[("GARUBY_JIT_STATS", "2")]);
+        assert!(ok && num(&err, "tests left out") > tests && num(&err, "made after ops") > after && num(&err, "exits for another shape") > exits && !err.contains("invalid"), "{err}");
+    }
+    let body: String = (0..75).map(|i| format!("x{i} = as[{i}]; r += one(x{i}); ")).collect();
+    let src = format!("class A; attr_accessor :v, :w; def initialize = (@v = 1; @w = 2); end\nclass B\ndef initialize = (@a = 1; @b = 2)\ndef one(o) = (o.v + o.w)\ndef big(as); r = @a; $g = r.to_s; {body}; r += @a; r += @a; r += @a; r; end\nend\nb = B.new; as = Array.new(75) {{ A.new }}\n50.times {{ b.big(as) }}\np b.big(as)");
+    let (out, err, ok) = garuby_env(&["--jit", "--jit-threshold=3", "-e", &src], &[("GARUBY_JIT_STATS", "2")]);
+    assert!(ok && out == "229\n" && err.contains("; 0 not compiled") && num(&err, "tests left out") > 60, "{out}{err}");
 }
 
 /// A plain `yield` calls the block's body natively (docs/jit.md 5.10): `each2`'s two sites

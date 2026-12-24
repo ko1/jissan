@@ -514,7 +514,10 @@ limit is not counted against the clone.
 **Limits.**  A callee of at most 48 BASSAN instructions, 480 for all clones of a body, the small
 ones first (a clone saves about the same whatever its size), three deep.  Optcarrot `--jit` with
 others (instructions, one version of the code): 48 / 480 13,182M, 30 / 480 13,228M, 40 / 300
-13,214M, 48 / 300 13,217M, 48 / 700 13,207M, 64 / 480 13,288M, 64 / 1000 13,339M.  A body whose
+13,214M, 48 / 300 13,217M, 48 / 700 13,207M, 64 / 480 13,288M, 64 / 1000 13,339M.  Since
+docs/jit-opt.md 12 (one shape test for a clone and its caller) 56 / 800, which takes in `render_pixel` (55): a steady
+frame of Optcarrot 48 / 480 32.16M, 56 / 480 31.76M, 56 / 800 30.81M, 64 / 1000 30.78M; the first 60 frames cost 4,711M,
+4,716M, 4,785M, 4,797M.  A body whose
 native frame gets larger than machine code may call (7 words) is made again without clones
 (none in Optcarrot).
 
