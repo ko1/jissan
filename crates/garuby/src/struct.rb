@@ -87,14 +87,19 @@ class Struct
     self
   end
 
-  # (Enumerable's would call an `each` the program redefined: CRuby's walks the members)
+  # (Enumerable's would call an `each` the program redefined: CRuby's walks the members,
+  # each as it is when its turn comes.)
   def select
     return to_enum(:select) { size } unless block_given?
     out = []
-    to_a.each { |v| out << v if yield(v) }
+    self.class.members.each do |m|
+      v = instance_variable_get("@#{m}")
+      out << v if yield(v)
+    end
     out
   end
-  alias filter select
+
+  def filter(&blk) = blk ? select(&blk) : to_enum(:filter) { size }
 
   def each_pair
     return to_enum(:each_pair) { size } unless block_given?

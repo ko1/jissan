@@ -1,0 +1,75 @@
+"can't convert T2 into Array (T2#to_ary gives Integer)"
+"can't convert T2 into Array (T2#to_ary gives Integer)"
+false
+false
+true
+true
+#<FloatDomainError: -Infinity>
+#<FloatDomainError: NaN>
+#<Errno::EDOM: Numerical argument out of domain>
+#<FloatDomainError: Infinity>
+#<Errno::EDOM: Numerical argument out of domain>
+#<FloatDomainError: -Infinity>
+#<RangeError: integer 1099511627776 too big to convert to 'int'>
+#<RangeError: integer -1099511627776 too small to convert to 'int'>
+#<RangeError: integer 1099511627776 too big to convert to 'int'>
+#<RangeError: bignum too big to convert into 'long'>
+#<RangeError: float NaN out of range of integer>
+#<RangeError: integer 1099511627776 too big to convert to 'int'>
+[[1, 1], [2, 2]]
+[:to_ary, :each, :e, :f]
+[[1, 1], [2, 2]]
+[:to_ary, :each, :e, :f]
+[[[:a, 1], 1]]
+[:to_ary, :each, :e]
+[]
+[:to_ary]
+#<TypeError: wrong argument type NilClass (must respond to :each)>
+#<TypeError: wrong argument type NilClass (must respond to :each)>
+[[1, 1], [2, [2, 3]], [3, nil]]
+[[1, [:a, 1]], [2, [:b, 2]]]
+[[1, 1], [2, 2]]
+#<Enumerator: #<struct S a=1, b=9>:filter>
+#<Enumerator: #<struct S a=1, b=9>:select>
+[1, 9]
+yield if false; 1 => 1
+1 ? 2 : yield => 2
+while false; yield; end; 3 => "(eval at conversions_and_dead_branches.rb:13):1: Invalid yield"
+false && yield; 4 => "(eval at conversions_and_dead_branches.rb:13):1: Invalid yield"
+true or yield => "(eval at conversions_and_dead_branches.rb:13):1: Invalid yield"
+unless true; yield; end; 5 => 5
+nil ? yield : 6 => 6
+return 1; yield => "(eval at conversions_and_dead_branches.rb:13):1: Invalid yield"
+if false; [1].each { yield }; end; 7 => 7
+if false; class Fo; yield; end; end; 8 => 8
+if (false); yield; end; 9 => 9
+if false && x; yield; end; 10 => "(eval at conversions_and_dead_branches.rb:13):1: Invalid yield"
+if nil; yield; end; 11 => 11
+if :a; 12; else; yield; end => 12
+if 'a'; 13; else; yield; end => 13
+until true; yield; end; 14 => "(eval at conversions_and_dead_branches.rb:13):1: Invalid yield"
+if false; 1; elsif false; yield; end; 15 => 15
+if self; 1; else; yield; end => "(eval at conversions_and_dead_branches.rb:13):1: Invalid yield"
+if !true; yield; end; 16 => "(eval at conversions_and_dead_branches.rb:13):1: Invalid yield"
+defined?(yield); 17 => 17
+begin; 1; end while (false && yield) => "(eval at conversions_and_dead_branches.rb:13):1: Invalid yield"
+[(yield if false)] => [nil]
+if not false; 18; else yield; end => "(eval at conversions_and_dead_branches.rb:13):1: Invalid yield"
+if [1]; 1; else; yield; end => 1
+false if yield => "(eval at conversions_and_dead_branches.rb:13):1: Invalid yield"
+if (1; false); yield; end; 19 => 19
+if true || yield; 20; end => "(eval at conversions_and_dead_branches.rb:13):1: Invalid yield"
+case 1; when 2; yield; end => "(eval at conversions_and_dead_branches.rb:13):1: Invalid yield"
+->{ yield if false }; 21 => 21
+true
+true
+true
+false
+false
+true
+[[1, 1], [2, 2], [3, 3], [4, 1], [5, 2], [6, 3], [7, 1], [8, 2]]
+a
+
+"\n"
+true
+false

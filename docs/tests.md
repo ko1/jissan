@@ -218,6 +218,7 @@ garuby 81e8bdc（`--jit` 無し）、テストは CRuby 8c579c076a のもの。�
 
 - **標準エラーと終了コードを見ない。** 出力が同じなら、途中で落ちていても PASS になる。今そうなっているのは 4 本（例 `t45b_inspect_1219` は、257 byte 出したあと NotImplementedError で終わっている）。標準エラーが違うのは 62 本。
 - **garuby の Rust の panic を crash と数えない。** panic の終了コードは 101 で、crash と数えるのは 128 以上だけ。panic するだけの偽の処理系を流すと、最後まで出力した後の panic は「PASS、exit 0」になった。今の garuby で panic したファイルは 0 本。`tools/gate.sh` は panic を別に数える。
+  **素の `make test` でも見えるようにした**（2026-12-24、rubyharness 7e160567 の `--rc-diff` を Makefile で付けた）: 終了コードが CRuby と違うファイルが、最後の `RCDIFF-TOTAL <n>` の後に `RCDIFF <file> actual=<n> expected=<m>` で並ぶ。panic は `actual=101`。PASS / FAIL の数と `make` の終了コードは変わらない（一覧が出るだけ）。標準エラーは今も見ない。
 - **何も試していないファイルが 57 本。** CRuby も何も出力しないので、いつも一致する。内訳は `t/cov/cases` 38・`t/cov/tools` 2（生成の元で、試験ではない）、fixture 2、`t/hand` 15（多くは、置き場の隣のファイルを読む試験が、写しで流されて CRuby でも落ちるもの。1 本は CRuby の時間切れ）。
 - 行の位置で比べるので、1 か所ずれると後ろが全部 FAIL になる。すでに FAIL の行の中の退行は見えない。
 
@@ -373,7 +374,7 @@ tools/gate.sh --list full                                # 段の一覧
 
 | # | 守られていない所 | 根拠 | 埋める案 | 大きさ |
 |---:|---|---|---|---|
-| 1 | 標準エラー・終了コード・panic を make test が見ない | **確かめた**（上の「make test」。偽の処理系で PASS になり、本物でも 4 本）。**関門の側は埋めた**: panic、新しく終了コードが 0 でない・捕まえない例外で終わるファイルを old と比べて落とす。素の `make test` では見えないまま | `run_specs.rb` に `--rc-diff`（終了コードが違うファイルを `RCDIFF` の行で足すだけの patch）。koruby の lead は賛成、saruby の lead は差分を見てから。patch は trials の `run_specs_rcdiff.patch`、未 commit | S |
+| 1 | 標準エラー・終了コード・panic を make test が見ない | **確かめた**（上の「make test」。偽の処理系で PASS になり、本物でも 4 本）。**関門の側は埋めた**: panic、新しく終了コードが 0 でない・捕まえない例外で終わるファイルを old と比べて落とす。素の `make test` でも `--rc-diff` の `RCDIFF` の行に出る（2026-12-24） | 標準エラーの違いを見る。`RCDIFF` が増えたら読む（落とす判定は関門だけ） |
 | 4 | exit で書き戻した**値そのもの**の誤りと、OSR の入口 | 記録（jit-fix4）。`GARUBY_JIT_CHECK` は「書いたか」だけを見る | exit のたびに、インタプリタで同じ所まで走らせた値と比べる検査モード | L |
 | 5 | 機械語を作る `crates/jissan` のレジスタ割り付けを、別の目で見ていない | 記録。最初の版（2026-12-22）は manager が差分を読んだ。その後の変更（呼び出しをまたいでレジスタに残す、5ce1bc1 ほか）に独立の review の記録は無い。守るのは乱数テスト 4 本と、上の層の試験 | 読む review を 1 回。乱数テストの長い版（`#[ignore]`）を定期に | S |
 | 6 | mutation で気づかれず、誤りになり得る検査が残っている | 記録（todo）。`jit_const` の `COMPACT`、`block_yield` の比較、レジスタ 8〜15 の nil 埋めなど | 衝突させるテストを書く | S |

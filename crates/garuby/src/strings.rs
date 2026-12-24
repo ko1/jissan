@@ -202,10 +202,13 @@ fn lines(vm: &Vm, a: &Args) -> Result<Vec<Vec<u8>>> {
         return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {argc}, expected 0..1)"));
     }
     let chomp = keyword_arg(vm, a, "chomp").truthy();
-    let sep = if argc == 0 { b"\n".to_vec() } else if vm.arg(a, 0) == Value::NIL { Vec::new() } else { vm.bytes_arg(a, 0)? };
+    if argc == 1 && vm.arg(a, 0) == Value::NIL {
+        return Ok(vec![vm.string_bytes(vm.recv(a)).unwrap().to_vec()]);
+    }
+    let sep = if argc == 0 { b"\n".to_vec() } else { vm.bytes_arg(a, 0)? };
     let s = vm.string_bytes(vm.recv(a)).unwrap();
     if sep.is_empty() {
-        return Ok(if s.is_empty() { Vec::new() } else { vec![s.to_vec()] });
+        return Ok(paragraphs(s, chomp));
     }
     let mut out = Vec::new();
     let mut rest = s;
@@ -225,6 +228,27 @@ fn lines(vm: &Vm, a: &Args) -> Result<Vec<Vec<u8>>> {
         rest = next;
     }
     Ok(out)
+}
+
+/// The paragraphs of `s` (`lines("")`): each to the first empty line, which it keeps (not with
+/// `chomp`); the empty lines after that one are skipped.
+fn paragraphs(s: &[u8], chomp: bool) -> Vec<Vec<u8>> {
+    let newline = |i: usize| if s[i..].starts_with(b"\n") { 1 } else if s[i..].starts_with(b"\r\n") { 2 } else { 0 };
+    let (mut out, mut start) = (Vec::new(), 0);
+    while start < s.len() {
+        // The newline at `i` with another one at `i + n`.
+        let Some((i, n)) = (start..s.len()).map(|i| (i, newline(i))).find(|&(i, n)| n > 0 && newline(i + n) > 0) else {
+            out.push(s[start..].to_vec());
+            break;
+        };
+        let mut end = i + n + newline(i + n);
+        out.push(s[start..if chomp { i } else { end }].to_vec());
+        while newline(end) > 0 {
+            end += newline(end);
+        }
+        start = end;
+    }
+    out
 }
 
 /// String#succ for ASCII (the rightmost alphanumeric is incremented, carrying leftwards over the other

@@ -16,6 +16,7 @@ pub fn define(vm: &mut Vm) {
         let mid = vm.name_arg(&a, 0)?;
         if vm.lookup_entry(vm.class_of(vm.recv(&a)), mid).is_none() {
             vm.load_ext_for(mid, a.top())?;
+            vm.load_stubbed(vm.recv(&a), mid, a.top())?;
         }
         let (entry, owner) = match vm.lookup_entry(vm.class_of(vm.recv(&a)), mid) {
             Some((m, _, owner)) => (m, owner),
@@ -56,6 +57,9 @@ pub fn define(vm: &mut Vm) {
         vm.method_added(ClassId::OBJECT, mid, a.top())?;
         Ok(Value::symbol(mid))
     });
+    // main's `public` / `private`: of Object's methods.
+    vm.def_private(main_class, "public", -1, |vm, a| crate::builtins::visibility_in(vm, &a, ClassId::OBJECT, Visibility::Public));
+    vm.def_private(main_class, "private", -1, |vm, a| crate::builtins::visibility_in(vm, &a, ClassId::OBJECT, Visibility::Private));
     vm.def(ClassId::KERNEL, "define_singleton_method", -1, |vm, a| {
         let c = vm.singleton_class(vm.recv(&a))?;
         vm.check_class_frozen(c)?;

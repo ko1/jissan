@@ -1,0 +1,486 @@
+"p1\n\n\np2\nx\n\n" [""] false: [["p1\n\n", 5, 1], ["p2\nx\n\n", 11, 2], [nil, 11, 2], [nil, 11, 2], [nil, 11, 2], [nil, 11, 2]] nil
+  ["p1\n\n", "p2\nx\n\n"] ["p1\n\n", "p2\nx\n\n"]
+"p1\n\n\np2\nx\n\n" [""] true: [["p1", 5, 1], ["p2\nx", 11, 2], [nil, 11, 2], [nil, 11, 2], [nil, 11, 2], [nil, 11, 2]] nil
+  ["p1", "p2\nx"] ["p1", "p2\nx"]
+"p1\n\n\np2\nx\n\n" ["", 1] false: [["p", 1, 1], ["1", 5, 2], ["p", 6, 3], ["2", 8, 4], ["x", 11, 5], [nil, 11, 5]] nil
+  ["p", "1", "p", "2", "x"] ["p", "1", "p", "2", "x"]
+"p1\n\n\np2\nx\n\n" ["", 1] true: [["p", 1, 1], ["1", 5, 2], ["p", 6, 3], ["2", 8, 4], ["x", 11, 5], [nil, 11, 5]] nil
+  ["p", "1", "p", "2", "x"] ["p", "1", "p", "2", "x"]
+"p1\n\n\np2\nx\n\n" ["", 2] false: [["p1", 5, 1], ["p2", 8, 2], ["x\n", 11, 3], [nil, 11, 3], [nil, 11, 3], [nil, 11, 3]] nil
+  ["p1", "p2", "x\n"] ["p1", "p2", "x\n"]
+"p1\n\n\np2\nx\n\n" ["", 2] true: [["p1", 5, 1], ["p2", 8, 2], ["x\n", 11, 3], [nil, 11, 3], [nil, 11, 3], [nil, 11, 3]] nil
+  ["p1", "p2", "x\n"] ["p1", "p2", "x\n"]
+"p1\n\n\np2\nx\n\n" ["", 3] false: [["p1\n", 5, 1], ["p2\n", 8, 2], ["x\n\n", 11, 3], [nil, 11, 3], [nil, 11, 3], [nil, 11, 3]] nil
+  ["p1\n", "p2\n", "x\n\n"] ["p1\n", "p2\n", "x\n\n"]
+"p1\n\n\np2\nx\n\n" ["", 3] true: [["p1\n", 5, 1], ["p2\n", 8, 2], ["x", 11, 3], [nil, 11, 3], [nil, 11, 3], [nil, 11, 3]] nil
+  ["p1\n", "p2\n", "x"] ["p1\n", "p2\n", "x"]
+"p1\n\n\np2\nx\n\n" ["", 4] false: [["p1\n\n", 5, 1], ["p2\nx", 11, 2], [nil, 11, 2], [nil, 11, 2], [nil, 11, 2], [nil, 11, 2]] nil
+  ["p1\n\n", "p2\nx"] ["p1\n\n", "p2\nx"]
+"p1\n\n\np2\nx\n\n" ["", 4] true: [["p1", 5, 1], ["p2\nx", 11, 2], [nil, 11, 2], [nil, 11, 2], [nil, 11, 2], [nil, 11, 2]] nil
+  ["p1", "p2\nx"] ["p1", "p2\nx"]
+"p1\n\n\np2\nx\n\n" ["", 0] false: [["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0]] nil
+  ArgumentError nil
+"p1\n\n\np2\nx\n\n" ["", 0] true: [["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0]] nil
+  ArgumentError nil
+"p1\n\n\np2\nx\n\n" ["", -1] false: [["p1\n\n", 5, 1], ["p2\nx\n\n", 11, 2], [nil, 11, 2], [nil, 11, 2], [nil, 11, 2], [nil, 11, 2]] nil
+  ["p1\n\n", "p2\nx\n\n"] ["p1\n\n", "p2\nx\n\n"]
+"p1\n\n\np2\nx\n\n" ["", -1] true: [["p1", 5, 1], ["p2\nx", 11, 2], [nil, 11, 2], [nil, 11, 2], [nil, 11, 2], [nil, 11, 2]] nil
+  ["p1", "p2\nx"] ["p1", "p2\nx"]
+"p1\n\n\np2\nx\n\n" ["", nil] false: [["p1\n\n", 5, 1], ["p2\nx\n\n", 11, 2], [nil, 11, 2], [nil, 11, 2], [nil, 11, 2], [nil, 11, 2]] nil
+  ["p1\n\n", "p2\nx\n\n"] ["p1\n\n", "p2\nx\n\n"]
+"p1\n\n\np2\nx\n\n" ["", nil] true: [["p1", 5, 1], ["p2\nx", 11, 2], [nil, 11, 2], [nil, 11, 2], [nil, 11, 2], [nil, 11, 2]] nil
+  ["p1", "p2\nx"] ["p1", "p2\nx"]
+"1\n\n"
+5
+"p2\nx\n\n"
+""
+"\n\na\n\n\n\nb" [""] false: [["a\n\n", 7, 1], ["b", 8, 2], [nil, 8, 2], [nil, 8, 2], [nil, 8, 2], [nil, 8, 2]] nil
+  ["a\n\n", "b"] ["a\n\n", "b"]
+"\n\na\n\n\n\nb" [""] true: [["a", 7, 1], ["b", 8, 2], [nil, 8, 2], [nil, 8, 2], [nil, 8, 2], [nil, 8, 2]] nil
+  ["a", "b"] ["a", "b"]
+"\n\na\n\n\n\nb" ["", 1] false: [["a", 7, 1], ["b", 8, 2], [nil, 8, 2], [nil, 8, 2], [nil, 8, 2], [nil, 8, 2]] nil
+  ["a", "b"] ["a", "b"]
+"\n\na\n\n\n\nb" ["", 1] true: [["a", 7, 1], ["b", 8, 2], [nil, 8, 2], [nil, 8, 2], [nil, 8, 2], [nil, 8, 2]] nil
+  ["a", "b"] ["a", "b"]
+"\n\na\n\n\n\nb" ["", 2] false: [["a\n", 7, 1], ["b", 8, 2], [nil, 8, 2], [nil, 8, 2], [nil, 8, 2], [nil, 8, 2]] nil
+  ["a\n", "b"] ["a\n", "b"]
+"\n\na\n\n\n\nb" ["", 2] true: [["a\n", 7, 1], ["b", 8, 2], [nil, 8, 2], [nil, 8, 2], [nil, 8, 2], [nil, 8, 2]] nil
+  ["a\n", "b"] ["a\n", "b"]
+"\n\na\n\n\n\nb" ["", 3] false: [["a\n\n", 7, 1], ["b", 8, 2], [nil, 8, 2], [nil, 8, 2], [nil, 8, 2], [nil, 8, 2]] nil
+  ["a\n\n", "b"] ["a\n\n", "b"]
+"\n\na\n\n\n\nb" ["", 3] true: [["a", 7, 1], ["b", 8, 2], [nil, 8, 2], [nil, 8, 2], [nil, 8, 2], [nil, 8, 2]] nil
+  ["a", "b"] ["a", "b"]
+"\n\na\n\n\n\nb" ["", 4] false: [["a\n\n", 7, 1], ["b", 8, 2], [nil, 8, 2], [nil, 8, 2], [nil, 8, 2], [nil, 8, 2]] nil
+  ["a\n\n", "b"] ["a\n\n", "b"]
+"\n\na\n\n\n\nb" ["", 4] true: [["a", 7, 1], ["b", 8, 2], [nil, 8, 2], [nil, 8, 2], [nil, 8, 2], [nil, 8, 2]] nil
+  ["a", "b"] ["a", "b"]
+"\n\na\n\n\n\nb" ["", 0] false: [["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0]] nil
+  ArgumentError nil
+"\n\na\n\n\n\nb" ["", 0] true: [["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0]] nil
+  ArgumentError nil
+"\n\na\n\n\n\nb" ["", -1] false: [["a\n\n", 7, 1], ["b", 8, 2], [nil, 8, 2], [nil, 8, 2], [nil, 8, 2], [nil, 8, 2]] nil
+  ["a\n\n", "b"] ["a\n\n", "b"]
+"\n\na\n\n\n\nb" ["", -1] true: [["a", 7, 1], ["b", 8, 2], [nil, 8, 2], [nil, 8, 2], [nil, 8, 2], [nil, 8, 2]] nil
+  ["a", "b"] ["a", "b"]
+"\n\na\n\n\n\nb" ["", nil] false: [["a\n\n", 7, 1], ["b", 8, 2], [nil, 8, 2], [nil, 8, 2], [nil, 8, 2], [nil, 8, 2]] nil
+  ["a\n\n", "b"] ["a\n\n", "b"]
+"\n\na\n\n\n\nb" ["", nil] true: [["a", 7, 1], ["b", 8, 2], [nil, 8, 2], [nil, 8, 2], [nil, 8, 2], [nil, 8, 2]] nil
+  ["a", "b"] ["a", "b"]
+"a\n\n"
+7
+"b"
+""
+"\n\n\n" [""] false: [[nil, 3, 0], [nil, 3, 0], [nil, 3, 0], [nil, 3, 0], [nil, 3, 0], [nil, 3, 0]] nil
+  [] []
+"\n\n\n" [""] true: [[nil, 3, 0], [nil, 3, 0], [nil, 3, 0], [nil, 3, 0], [nil, 3, 0], [nil, 3, 0]] nil
+  [] []
+"\n\n\n" ["", 1] false: [[nil, 3, 0], [nil, 3, 0], [nil, 3, 0], [nil, 3, 0], [nil, 3, 0], [nil, 3, 0]] nil
+  [] []
+"\n\n\n" ["", 1] true: [[nil, 3, 0], [nil, 3, 0], [nil, 3, 0], [nil, 3, 0], [nil, 3, 0], [nil, 3, 0]] nil
+  [] []
+"\n\n\n" ["", 2] false: [[nil, 3, 0], [nil, 3, 0], [nil, 3, 0], [nil, 3, 0], [nil, 3, 0], [nil, 3, 0]] nil
+  [] []
+"\n\n\n" ["", 2] true: [[nil, 3, 0], [nil, 3, 0], [nil, 3, 0], [nil, 3, 0], [nil, 3, 0], [nil, 3, 0]] nil
+  [] []
+"\n\n\n" ["", 3] false: [[nil, 3, 0], [nil, 3, 0], [nil, 3, 0], [nil, 3, 0], [nil, 3, 0], [nil, 3, 0]] nil
+  [] []
+"\n\n\n" ["", 3] true: [[nil, 3, 0], [nil, 3, 0], [nil, 3, 0], [nil, 3, 0], [nil, 3, 0], [nil, 3, 0]] nil
+  [] []
+"\n\n\n" ["", 4] false: [[nil, 3, 0], [nil, 3, 0], [nil, 3, 0], [nil, 3, 0], [nil, 3, 0], [nil, 3, 0]] nil
+  [] []
+"\n\n\n" ["", 4] true: [[nil, 3, 0], [nil, 3, 0], [nil, 3, 0], [nil, 3, 0], [nil, 3, 0], [nil, 3, 0]] nil
+  [] []
+"\n\n\n" ["", 0] false: [["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0]] nil
+  ArgumentError nil
+"\n\n\n" ["", 0] true: [["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0]] nil
+  ArgumentError nil
+"\n\n\n" ["", -1] false: [[nil, 3, 0], [nil, 3, 0], [nil, 3, 0], [nil, 3, 0], [nil, 3, 0], [nil, 3, 0]] nil
+  [] []
+"\n\n\n" ["", -1] true: [[nil, 3, 0], [nil, 3, 0], [nil, 3, 0], [nil, 3, 0], [nil, 3, 0], [nil, 3, 0]] nil
+  [] []
+"\n\n\n" ["", nil] false: [[nil, 3, 0], [nil, 3, 0], [nil, 3, 0], [nil, 3, 0], [nil, 3, 0], [nil, 3, 0]] nil
+  [] []
+"\n\n\n" ["", nil] true: [[nil, 3, 0], [nil, 3, 0], [nil, 3, 0], [nil, 3, 0], [nil, 3, 0], [nil, 3, 0]] nil
+  [] []
+nil
+3
+EOFError
+""
+"" [""] false: [[nil, 0, 0], [nil, 0, 0], [nil, 0, 0], [nil, 0, 0], [nil, 0, 0], [nil, 0, 0]] nil
+  [] []
+"" [""] true: [[nil, 0, 0], [nil, 0, 0], [nil, 0, 0], [nil, 0, 0], [nil, 0, 0], [nil, 0, 0]] nil
+  [] []
+"" ["", 1] false: [[nil, 0, 0], [nil, 0, 0], [nil, 0, 0], [nil, 0, 0], [nil, 0, 0], [nil, 0, 0]] nil
+  [] []
+"" ["", 1] true: [[nil, 0, 0], [nil, 0, 0], [nil, 0, 0], [nil, 0, 0], [nil, 0, 0], [nil, 0, 0]] nil
+  [] []
+"" ["", 2] false: [[nil, 0, 0], [nil, 0, 0], [nil, 0, 0], [nil, 0, 0], [nil, 0, 0], [nil, 0, 0]] nil
+  [] []
+"" ["", 2] true: [[nil, 0, 0], [nil, 0, 0], [nil, 0, 0], [nil, 0, 0], [nil, 0, 0], [nil, 0, 0]] nil
+  [] []
+"" ["", 3] false: [[nil, 0, 0], [nil, 0, 0], [nil, 0, 0], [nil, 0, 0], [nil, 0, 0], [nil, 0, 0]] nil
+  [] []
+"" ["", 3] true: [[nil, 0, 0], [nil, 0, 0], [nil, 0, 0], [nil, 0, 0], [nil, 0, 0], [nil, 0, 0]] nil
+  [] []
+"" ["", 4] false: [[nil, 0, 0], [nil, 0, 0], [nil, 0, 0], [nil, 0, 0], [nil, 0, 0], [nil, 0, 0]] nil
+  [] []
+"" ["", 4] true: [[nil, 0, 0], [nil, 0, 0], [nil, 0, 0], [nil, 0, 0], [nil, 0, 0], [nil, 0, 0]] nil
+  [] []
+"" ["", 0] false: [["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0]] nil
+  ArgumentError nil
+"" ["", 0] true: [["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0]] nil
+  ArgumentError nil
+"" ["", -1] false: [[nil, 0, 0], [nil, 0, 0], [nil, 0, 0], [nil, 0, 0], [nil, 0, 0], [nil, 0, 0]] nil
+  [] []
+"" ["", -1] true: [[nil, 0, 0], [nil, 0, 0], [nil, 0, 0], [nil, 0, 0], [nil, 0, 0], [nil, 0, 0]] nil
+  [] []
+"" ["", nil] false: [[nil, 0, 0], [nil, 0, 0], [nil, 0, 0], [nil, 0, 0], [nil, 0, 0], [nil, 0, 0]] nil
+  [] []
+"" ["", nil] true: [[nil, 0, 0], [nil, 0, 0], [nil, 0, 0], [nil, 0, 0], [nil, 0, 0], [nil, 0, 0]] nil
+  [] []
+nil
+1
+EOFError
+""
+"a" [""] false: [["a", 1, 1], [nil, 1, 1], [nil, 1, 1], [nil, 1, 1], [nil, 1, 1], [nil, 1, 1]] nil
+  ["a"] ["a"]
+"a" [""] true: [["a", 1, 1], [nil, 1, 1], [nil, 1, 1], [nil, 1, 1], [nil, 1, 1], [nil, 1, 1]] nil
+  ["a"] ["a"]
+"a" ["", 1] false: [["a", 1, 1], [nil, 1, 1], [nil, 1, 1], [nil, 1, 1], [nil, 1, 1], [nil, 1, 1]] nil
+  ["a"] ["a"]
+"a" ["", 1] true: [["a", 1, 1], [nil, 1, 1], [nil, 1, 1], [nil, 1, 1], [nil, 1, 1], [nil, 1, 1]] nil
+  ["a"] ["a"]
+"a" ["", 2] false: [["a", 1, 1], [nil, 1, 1], [nil, 1, 1], [nil, 1, 1], [nil, 1, 1], [nil, 1, 1]] nil
+  ["a"] ["a"]
+"a" ["", 2] true: [["a", 1, 1], [nil, 1, 1], [nil, 1, 1], [nil, 1, 1], [nil, 1, 1], [nil, 1, 1]] nil
+  ["a"] ["a"]
+"a" ["", 3] false: [["a", 1, 1], [nil, 1, 1], [nil, 1, 1], [nil, 1, 1], [nil, 1, 1], [nil, 1, 1]] nil
+  ["a"] ["a"]
+"a" ["", 3] true: [["a", 1, 1], [nil, 1, 1], [nil, 1, 1], [nil, 1, 1], [nil, 1, 1], [nil, 1, 1]] nil
+  ["a"] ["a"]
+"a" ["", 4] false: [["a", 1, 1], [nil, 1, 1], [nil, 1, 1], [nil, 1, 1], [nil, 1, 1], [nil, 1, 1]] nil
+  ["a"] ["a"]
+"a" ["", 4] true: [["a", 1, 1], [nil, 1, 1], [nil, 1, 1], [nil, 1, 1], [nil, 1, 1], [nil, 1, 1]] nil
+  ["a"] ["a"]
+"a" ["", 0] false: [["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0]] nil
+  ArgumentError nil
+"a" ["", 0] true: [["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0]] nil
+  ArgumentError nil
+"a" ["", -1] false: [["a", 1, 1], [nil, 1, 1], [nil, 1, 1], [nil, 1, 1], [nil, 1, 1], [nil, 1, 1]] nil
+  ["a"] ["a"]
+"a" ["", -1] true: [["a", 1, 1], [nil, 1, 1], [nil, 1, 1], [nil, 1, 1], [nil, 1, 1], [nil, 1, 1]] nil
+  ["a"] ["a"]
+"a" ["", nil] false: [["a", 1, 1], [nil, 1, 1], [nil, 1, 1], [nil, 1, 1], [nil, 1, 1], [nil, 1, 1]] nil
+  ["a"] ["a"]
+"a" ["", nil] true: [["a", 1, 1], [nil, 1, 1], [nil, 1, 1], [nil, 1, 1], [nil, 1, 1], [nil, 1, 1]] nil
+  ["a"] ["a"]
+nil
+1
+EOFError
+""
+"a\n" [""] false: [["a\n", 2, 1], [nil, 2, 1], [nil, 2, 1], [nil, 2, 1], [nil, 2, 1], [nil, 2, 1]] nil
+  ["a\n"] ["a\n"]
+"a\n" [""] true: [["a\n", 2, 1], [nil, 2, 1], [nil, 2, 1], [nil, 2, 1], [nil, 2, 1], [nil, 2, 1]] nil
+  ["a\n"] ["a\n"]
+"a\n" ["", 1] false: [["a", 2, 1], [nil, 2, 1], [nil, 2, 1], [nil, 2, 1], [nil, 2, 1], [nil, 2, 1]] nil
+  ["a"] ["a"]
+"a\n" ["", 1] true: [["a", 2, 1], [nil, 2, 1], [nil, 2, 1], [nil, 2, 1], [nil, 2, 1], [nil, 2, 1]] nil
+  ["a"] ["a"]
+"a\n" ["", 2] false: [["a\n", 2, 1], [nil, 2, 1], [nil, 2, 1], [nil, 2, 1], [nil, 2, 1], [nil, 2, 1]] nil
+  ["a\n"] ["a\n"]
+"a\n" ["", 2] true: [["a\n", 2, 1], [nil, 2, 1], [nil, 2, 1], [nil, 2, 1], [nil, 2, 1], [nil, 2, 1]] nil
+  ["a\n"] ["a\n"]
+"a\n" ["", 3] false: [["a\n", 2, 1], [nil, 2, 1], [nil, 2, 1], [nil, 2, 1], [nil, 2, 1], [nil, 2, 1]] nil
+  ["a\n"] ["a\n"]
+"a\n" ["", 3] true: [["a\n", 2, 1], [nil, 2, 1], [nil, 2, 1], [nil, 2, 1], [nil, 2, 1], [nil, 2, 1]] nil
+  ["a\n"] ["a\n"]
+"a\n" ["", 4] false: [["a\n", 2, 1], [nil, 2, 1], [nil, 2, 1], [nil, 2, 1], [nil, 2, 1], [nil, 2, 1]] nil
+  ["a\n"] ["a\n"]
+"a\n" ["", 4] true: [["a\n", 2, 1], [nil, 2, 1], [nil, 2, 1], [nil, 2, 1], [nil, 2, 1], [nil, 2, 1]] nil
+  ["a\n"] ["a\n"]
+"a\n" ["", 0] false: [["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0]] nil
+  ArgumentError nil
+"a\n" ["", 0] true: [["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0]] nil
+  ArgumentError nil
+"a\n" ["", -1] false: [["a\n", 2, 1], [nil, 2, 1], [nil, 2, 1], [nil, 2, 1], [nil, 2, 1], [nil, 2, 1]] nil
+  ["a\n"] ["a\n"]
+"a\n" ["", -1] true: [["a\n", 2, 1], [nil, 2, 1], [nil, 2, 1], [nil, 2, 1], [nil, 2, 1], [nil, 2, 1]] nil
+  ["a\n"] ["a\n"]
+"a\n" ["", nil] false: [["a\n", 2, 1], [nil, 2, 1], [nil, 2, 1], [nil, 2, 1], [nil, 2, 1], [nil, 2, 1]] nil
+  ["a\n"] ["a\n"]
+"a\n" ["", nil] true: [["a\n", 2, 1], [nil, 2, 1], [nil, 2, 1], [nil, 2, 1], [nil, 2, 1], [nil, 2, 1]] nil
+  ["a\n"] ["a\n"]
+nil
+2
+EOFError
+""
+"a\n\n" [""] false: [["a\n\n", 3, 1], [nil, 3, 1], [nil, 3, 1], [nil, 3, 1], [nil, 3, 1], [nil, 3, 1]] nil
+  ["a\n\n"] ["a\n\n"]
+"a\n\n" [""] true: [["a", 3, 1], [nil, 3, 1], [nil, 3, 1], [nil, 3, 1], [nil, 3, 1], [nil, 3, 1]] nil
+  ["a"] ["a"]
+"a\n\n" ["", 1] false: [["a", 3, 1], [nil, 3, 1], [nil, 3, 1], [nil, 3, 1], [nil, 3, 1], [nil, 3, 1]] nil
+  ["a"] ["a"]
+"a\n\n" ["", 1] true: [["a", 3, 1], [nil, 3, 1], [nil, 3, 1], [nil, 3, 1], [nil, 3, 1], [nil, 3, 1]] nil
+  ["a"] ["a"]
+"a\n\n" ["", 2] false: [["a\n", 3, 1], [nil, 3, 1], [nil, 3, 1], [nil, 3, 1], [nil, 3, 1], [nil, 3, 1]] nil
+  ["a\n"] ["a\n"]
+"a\n\n" ["", 2] true: [["a\n", 3, 1], [nil, 3, 1], [nil, 3, 1], [nil, 3, 1], [nil, 3, 1], [nil, 3, 1]] nil
+  ["a\n"] ["a\n"]
+"a\n\n" ["", 3] false: [["a\n\n", 3, 1], [nil, 3, 1], [nil, 3, 1], [nil, 3, 1], [nil, 3, 1], [nil, 3, 1]] nil
+  ["a\n\n"] ["a\n\n"]
+"a\n\n" ["", 3] true: [["a", 3, 1], [nil, 3, 1], [nil, 3, 1], [nil, 3, 1], [nil, 3, 1], [nil, 3, 1]] nil
+  ["a"] ["a"]
+"a\n\n" ["", 4] false: [["a\n\n", 3, 1], [nil, 3, 1], [nil, 3, 1], [nil, 3, 1], [nil, 3, 1], [nil, 3, 1]] nil
+  ["a\n\n"] ["a\n\n"]
+"a\n\n" ["", 4] true: [["a", 3, 1], [nil, 3, 1], [nil, 3, 1], [nil, 3, 1], [nil, 3, 1], [nil, 3, 1]] nil
+  ["a"] ["a"]
+"a\n\n" ["", 0] false: [["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0]] nil
+  ArgumentError nil
+"a\n\n" ["", 0] true: [["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0]] nil
+  ArgumentError nil
+"a\n\n" ["", -1] false: [["a\n\n", 3, 1], [nil, 3, 1], [nil, 3, 1], [nil, 3, 1], [nil, 3, 1], [nil, 3, 1]] nil
+  ["a\n\n"] ["a\n\n"]
+"a\n\n" ["", -1] true: [["a", 3, 1], [nil, 3, 1], [nil, 3, 1], [nil, 3, 1], [nil, 3, 1], [nil, 3, 1]] nil
+  ["a"] ["a"]
+"a\n\n" ["", nil] false: [["a\n\n", 3, 1], [nil, 3, 1], [nil, 3, 1], [nil, 3, 1], [nil, 3, 1], [nil, 3, 1]] nil
+  ["a\n\n"] ["a\n\n"]
+"a\n\n" ["", nil] true: [["a", 3, 1], [nil, 3, 1], [nil, 3, 1], [nil, 3, 1], [nil, 3, 1], [nil, 3, 1]] nil
+  ["a"] ["a"]
+nil
+3
+EOFError
+""
+"a\n\n\n" [""] false: [["a\n\n", 4, 1], [nil, 4, 1], [nil, 4, 1], [nil, 4, 1], [nil, 4, 1], [nil, 4, 1]] nil
+  ["a\n\n"] ["a\n\n"]
+"a\n\n\n" [""] true: [["a", 4, 1], [nil, 4, 1], [nil, 4, 1], [nil, 4, 1], [nil, 4, 1], [nil, 4, 1]] nil
+  ["a"] ["a"]
+"a\n\n\n" ["", 1] false: [["a", 4, 1], [nil, 4, 1], [nil, 4, 1], [nil, 4, 1], [nil, 4, 1], [nil, 4, 1]] nil
+  ["a"] ["a"]
+"a\n\n\n" ["", 1] true: [["a", 4, 1], [nil, 4, 1], [nil, 4, 1], [nil, 4, 1], [nil, 4, 1], [nil, 4, 1]] nil
+  ["a"] ["a"]
+"a\n\n\n" ["", 2] false: [["a\n", 4, 1], [nil, 4, 1], [nil, 4, 1], [nil, 4, 1], [nil, 4, 1], [nil, 4, 1]] nil
+  ["a\n"] ["a\n"]
+"a\n\n\n" ["", 2] true: [["a\n", 4, 1], [nil, 4, 1], [nil, 4, 1], [nil, 4, 1], [nil, 4, 1], [nil, 4, 1]] nil
+  ["a\n"] ["a\n"]
+"a\n\n\n" ["", 3] false: [["a\n\n", 4, 1], [nil, 4, 1], [nil, 4, 1], [nil, 4, 1], [nil, 4, 1], [nil, 4, 1]] nil
+  ["a\n\n"] ["a\n\n"]
+"a\n\n\n" ["", 3] true: [["a", 4, 1], [nil, 4, 1], [nil, 4, 1], [nil, 4, 1], [nil, 4, 1], [nil, 4, 1]] nil
+  ["a"] ["a"]
+"a\n\n\n" ["", 4] false: [["a\n\n", 4, 1], [nil, 4, 1], [nil, 4, 1], [nil, 4, 1], [nil, 4, 1], [nil, 4, 1]] nil
+  ["a\n\n"] ["a\n\n"]
+"a\n\n\n" ["", 4] true: [["a", 4, 1], [nil, 4, 1], [nil, 4, 1], [nil, 4, 1], [nil, 4, 1], [nil, 4, 1]] nil
+  ["a"] ["a"]
+"a\n\n\n" ["", 0] false: [["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0]] nil
+  ArgumentError nil
+"a\n\n\n" ["", 0] true: [["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0]] nil
+  ArgumentError nil
+"a\n\n\n" ["", -1] false: [["a\n\n", 4, 1], [nil, 4, 1], [nil, 4, 1], [nil, 4, 1], [nil, 4, 1], [nil, 4, 1]] nil
+  ["a\n\n"] ["a\n\n"]
+"a\n\n\n" ["", -1] true: [["a", 4, 1], [nil, 4, 1], [nil, 4, 1], [nil, 4, 1], [nil, 4, 1], [nil, 4, 1]] nil
+  ["a"] ["a"]
+"a\n\n\n" ["", nil] false: [["a\n\n", 4, 1], [nil, 4, 1], [nil, 4, 1], [nil, 4, 1], [nil, 4, 1], [nil, 4, 1]] nil
+  ["a\n\n"] ["a\n\n"]
+"a\n\n\n" ["", nil] true: [["a", 4, 1], [nil, 4, 1], [nil, 4, 1], [nil, 4, 1], [nil, 4, 1], [nil, 4, 1]] nil
+  ["a"] ["a"]
+nil
+4
+EOFError
+""
+"a\r\n\r\nb\r\n\r\n\r\nc" [""] false: [["a\r\n\r\nb\r\n\r\n\r\nc", 13, 1], [nil, 13, 1], [nil, 13, 1], [nil, 13, 1], [nil, 13, 1], [nil, 13, 1]] nil
+  ["a\r\n\r\nb\r\n\r\n\r\nc"] ["a\r\n\r\nb\r\n\r\n\r\nc"]
+"a\r\n\r\nb\r\n\r\n\r\nc" [""] true: [["a\r\n\r\nb\r\n\r\n\r\nc", 13, 1], [nil, 13, 1], [nil, 13, 1], [nil, 13, 1], [nil, 13, 1], [nil, 13, 1]] nil
+  ["a\r\n\r\nb\r\n\r\n\r\nc"] ["a\r\n\r\nb\r\n\r\n\r\nc"]
+"a\r\n\r\nb\r\n\r\n\r\nc" ["", 1] false: [["a", 1, 1], ["\r", 3, 2], ["\r", 5, 3], ["b", 6, 4], ["\r", 8, 5], ["\r", 10, 6]] "\r"
+  ["a", "\r", "\r", "b", "\r", "\r", "\r", "c"] ["a", "\r", "\r", "b", "\r", "\r", "\r", "c"]
+"a\r\n\r\nb\r\n\r\n\r\nc" ["", 1] true: [["a", 1, 1], ["\r", 3, 2], ["\r", 5, 3], ["b", 6, 4], ["\r", 8, 5], ["\r", 10, 6]] "\r"
+  ["a", "\r", "\r", "b", "\r", "\r", "\r", "c"] ["a", "\r", "\r", "b", "\r", "\r", "\r", "c"]
+"a\r\n\r\nb\r\n\r\n\r\nc" ["", 2] false: [["a\r", 3, 1], ["\r\n", 5, 2], ["b\r", 8, 3], ["\r\n", 10, 4], ["\r\n", 12, 5], ["c", 13, 6]] "c"
+  ["a\r", "\r\n", "b\r", "\r\n", "\r\n", "c"] ["a\r", "\r\n", "b\r", "\r\n", "\r\n", "c"]
+"a\r\n\r\nb\r\n\r\n\r\nc" ["", 2] true: [["a\r", 3, 1], ["\r\n", 5, 2], ["b\r", 8, 3], ["\r\n", 10, 4], ["\r\n", 12, 5], ["c", 13, 6]] "c"
+  ["a\r", "\r\n", "b\r", "\r\n", "\r\n", "c"] ["a\r", "\r\n", "b\r", "\r\n", "\r\n", "c"]
+"a\r\n\r\nb\r\n\r\n\r\nc" ["", 3] false: [["a\r\n", 3, 1], ["\r\nb", 6, 2], ["\r\n\r", 10, 3], ["\r\nc", 13, 4], [nil, 13, 4], [nil, 13, 4]] nil
+  ["a\r\n", "\r\nb", "\r\n\r", "\r\nc"] ["a\r\n", "\r\nb", "\r\n\r", "\r\nc"]
+"a\r\n\r\nb\r\n\r\n\r\nc" ["", 3] true: [["a\r\n", 3, 1], ["\r\nb", 6, 2], ["\r\n\r", 10, 3], ["\r\nc", 13, 4], [nil, 13, 4], [nil, 13, 4]] nil
+  ["a\r\n", "\r\nb", "\r\n\r", "\r\nc"] ["a\r\n", "\r\nb", "\r\n\r", "\r\nc"]
+"a\r\n\r\nb\r\n\r\n\r\nc" ["", 4] false: [["a\r\n\r", 5, 1], ["b\r\n\r", 10, 2], ["\r\nc", 13, 3], [nil, 13, 3], [nil, 13, 3], [nil, 13, 3]] nil
+  ["a\r\n\r", "b\r\n\r", "\r\nc"] ["a\r\n\r", "b\r\n\r", "\r\nc"]
+"a\r\n\r\nb\r\n\r\n\r\nc" ["", 4] true: [["a\r\n\r", 5, 1], ["b\r\n\r", 10, 2], ["\r\nc", 13, 3], [nil, 13, 3], [nil, 13, 3], [nil, 13, 3]] nil
+  ["a\r\n\r", "b\r\n\r", "\r\nc"] ["a\r\n\r", "b\r\n\r", "\r\nc"]
+"a\r\n\r\nb\r\n\r\n\r\nc" ["", 0] false: [["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0]] nil
+  ArgumentError nil
+"a\r\n\r\nb\r\n\r\n\r\nc" ["", 0] true: [["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0]] nil
+  ArgumentError nil
+"a\r\n\r\nb\r\n\r\n\r\nc" ["", -1] false: [["a\r\n\r\nb\r\n\r\n\r\nc", 13, 1], [nil, 13, 1], [nil, 13, 1], [nil, 13, 1], [nil, 13, 1], [nil, 13, 1]] nil
+  ["a\r\n\r\nb\r\n\r\n\r\nc"] ["a\r\n\r\nb\r\n\r\n\r\nc"]
+"a\r\n\r\nb\r\n\r\n\r\nc" ["", -1] true: [["a\r\n\r\nb\r\n\r\n\r\nc", 13, 1], [nil, 13, 1], [nil, 13, 1], [nil, 13, 1], [nil, 13, 1], [nil, 13, 1]] nil
+  ["a\r\n\r\nb\r\n\r\n\r\nc"] ["a\r\n\r\nb\r\n\r\n\r\nc"]
+"a\r\n\r\nb\r\n\r\n\r\nc" ["", nil] false: [["a\r\n\r\nb\r\n\r\n\r\nc", 13, 1], [nil, 13, 1], [nil, 13, 1], [nil, 13, 1], [nil, 13, 1], [nil, 13, 1]] nil
+  ["a\r\n\r\nb\r\n\r\n\r\nc"] ["a\r\n\r\nb\r\n\r\n\r\nc"]
+"a\r\n\r\nb\r\n\r\n\r\nc" ["", nil] true: [["a\r\n\r\nb\r\n\r\n\r\nc", 13, 1], [nil, 13, 1], [nil, 13, 1], [nil, 13, 1], [nil, 13, 1], [nil, 13, 1]] nil
+  ["a\r\n\r\nb\r\n\r\n\r\nc"] ["a\r\n\r\nb\r\n\r\n\r\nc"]
+"\r\n\r\nb\r\n\r\n\r\nc"
+13
+EOFError
+""
+"\r\n\r\na\n\r\nb" [""] false: [["\r\n\r\na\n\r\nb", 9, 1], [nil, 9, 1], [nil, 9, 1], [nil, 9, 1], [nil, 9, 1], [nil, 9, 1]] nil
+  ["\r\n\r\na\n\r\nb"] ["\r\n\r\na\n\r\nb"]
+"\r\n\r\na\n\r\nb" [""] true: [["\r\n\r\na\n\r\nb", 9, 1], [nil, 9, 1], [nil, 9, 1], [nil, 9, 1], [nil, 9, 1], [nil, 9, 1]] nil
+  ["\r\n\r\na\n\r\nb"] ["\r\n\r\na\n\r\nb"]
+"\r\n\r\na\n\r\nb" ["", 1] false: [["\r", 2, 1], ["\r", 4, 2], ["a", 6, 3], ["\r", 8, 4], ["b", 9, 5], [nil, 9, 5]] nil
+  ["\r", "\r", "a", "\r", "b"] ["\r", "\r", "a", "\r", "b"]
+"\r\n\r\na\n\r\nb" ["", 1] true: [["\r", 2, 1], ["\r", 4, 2], ["a", 6, 3], ["\r", 8, 4], ["b", 9, 5], [nil, 9, 5]] nil
+  ["\r", "\r", "a", "\r", "b"] ["\r", "\r", "a", "\r", "b"]
+"\r\n\r\na\n\r\nb" ["", 2] false: [["\r\n", 2, 1], ["\r\n", 4, 2], ["a\n", 6, 3], ["\r\n", 8, 4], ["b", 9, 5], [nil, 9, 5]] nil
+  ["\r\n", "\r\n", "a\n", "\r\n", "b"] ["\r\n", "\r\n", "a\n", "\r\n", "b"]
+"\r\n\r\na\n\r\nb" ["", 2] true: [["\r\n", 2, 1], ["\r\n", 4, 2], ["a\n", 6, 3], ["\r\n", 8, 4], ["b", 9, 5], [nil, 9, 5]] nil
+  ["\r\n", "\r\n", "a\n", "\r\n", "b"] ["\r\n", "\r\n", "a\n", "\r\n", "b"]
+"\r\n\r\na\n\r\nb" ["", 3] false: [["\r\n\r", 4, 1], ["a\n\r", 8, 2], ["b", 9, 3], [nil, 9, 3], [nil, 9, 3], [nil, 9, 3]] nil
+  ["\r\n\r", "a\n\r", "b"] ["\r\n\r", "a\n\r", "b"]
+"\r\n\r\na\n\r\nb" ["", 3] true: [["\r\n\r", 4, 1], ["a\n\r", 8, 2], ["b", 9, 3], [nil, 9, 3], [nil, 9, 3], [nil, 9, 3]] nil
+  ["\r\n\r", "a\n\r", "b"] ["\r\n\r", "a\n\r", "b"]
+"\r\n\r\na\n\r\nb" ["", 4] false: [["\r\n\r\n", 4, 1], ["a\n\r\n", 8, 2], ["b", 9, 3], [nil, 9, 3], [nil, 9, 3], [nil, 9, 3]] nil
+  ["\r\n\r\n", "a\n\r\n", "b"] ["\r\n\r\n", "a\n\r\n", "b"]
+"\r\n\r\na\n\r\nb" ["", 4] true: [["\r\n\r\n", 4, 1], ["a\n\r\n", 8, 2], ["b", 9, 3], [nil, 9, 3], [nil, 9, 3], [nil, 9, 3]] nil
+  ["\r\n\r\n", "a\n\r\n", "b"] ["\r\n\r\n", "a\n\r\n", "b"]
+"\r\n\r\na\n\r\nb" ["", 0] false: [["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0]] nil
+  ArgumentError nil
+"\r\n\r\na\n\r\nb" ["", 0] true: [["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0]] nil
+  ArgumentError nil
+"\r\n\r\na\n\r\nb" ["", -1] false: [["\r\n\r\na\n\r\nb", 9, 1], [nil, 9, 1], [nil, 9, 1], [nil, 9, 1], [nil, 9, 1], [nil, 9, 1]] nil
+  ["\r\n\r\na\n\r\nb"] ["\r\n\r\na\n\r\nb"]
+"\r\n\r\na\n\r\nb" ["", -1] true: [["\r\n\r\na\n\r\nb", 9, 1], [nil, 9, 1], [nil, 9, 1], [nil, 9, 1], [nil, 9, 1], [nil, 9, 1]] nil
+  ["\r\n\r\na\n\r\nb"] ["\r\n\r\na\n\r\nb"]
+"\r\n\r\na\n\r\nb" ["", nil] false: [["\r\n\r\na\n\r\nb", 9, 1], [nil, 9, 1], [nil, 9, 1], [nil, 9, 1], [nil, 9, 1], [nil, 9, 1]] nil
+  ["\r\n\r\na\n\r\nb"] ["\r\n\r\na\n\r\nb"]
+"\r\n\r\na\n\r\nb" ["", nil] true: [["\r\n\r\na\n\r\nb", 9, 1], [nil, 9, 1], [nil, 9, 1], [nil, 9, 1], [nil, 9, 1], [nil, 9, 1]] nil
+  ["\r\n\r\na\n\r\nb"] ["\r\n\r\na\n\r\nb"]
+"\r\na\n\r\nb"
+9
+EOFError
+""
+"a\n\n\n\n\nb\n\n\n" [""] false: [["a\n\n", 6, 1], ["b\n\n", 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2]] nil
+  ["a\n\n", "b\n\n"] ["a\n\n", "b\n\n"]
+"a\n\n\n\n\nb\n\n\n" [""] true: [["a", 6, 1], ["b", 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2]] nil
+  ["a", "b"] ["a", "b"]
+"a\n\n\n\n\nb\n\n\n" ["", 1] false: [["a", 6, 1], ["b", 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2]] nil
+  ["a", "b"] ["a", "b"]
+"a\n\n\n\n\nb\n\n\n" ["", 1] true: [["a", 6, 1], ["b", 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2]] nil
+  ["a", "b"] ["a", "b"]
+"a\n\n\n\n\nb\n\n\n" ["", 2] false: [["a\n", 6, 1], ["b\n", 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2]] nil
+  ["a\n", "b\n"] ["a\n", "b\n"]
+"a\n\n\n\n\nb\n\n\n" ["", 2] true: [["a\n", 6, 1], ["b\n", 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2]] nil
+  ["a\n", "b\n"] ["a\n", "b\n"]
+"a\n\n\n\n\nb\n\n\n" ["", 3] false: [["a\n\n", 6, 1], ["b\n\n", 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2]] nil
+  ["a\n\n", "b\n\n"] ["a\n\n", "b\n\n"]
+"a\n\n\n\n\nb\n\n\n" ["", 3] true: [["a", 6, 1], ["b", 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2]] nil
+  ["a", "b"] ["a", "b"]
+"a\n\n\n\n\nb\n\n\n" ["", 4] false: [["a\n\n", 6, 1], ["b\n\n", 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2]] nil
+  ["a\n\n", "b\n\n"] ["a\n\n", "b\n\n"]
+"a\n\n\n\n\nb\n\n\n" ["", 4] true: [["a", 6, 1], ["b", 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2]] nil
+  ["a", "b"] ["a", "b"]
+"a\n\n\n\n\nb\n\n\n" ["", 0] false: [["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0]] nil
+  ArgumentError nil
+"a\n\n\n\n\nb\n\n\n" ["", 0] true: [["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0]] nil
+  ArgumentError nil
+"a\n\n\n\n\nb\n\n\n" ["", -1] false: [["a\n\n", 6, 1], ["b\n\n", 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2]] nil
+  ["a\n\n", "b\n\n"] ["a\n\n", "b\n\n"]
+"a\n\n\n\n\nb\n\n\n" ["", -1] true: [["a", 6, 1], ["b", 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2]] nil
+  ["a", "b"] ["a", "b"]
+"a\n\n\n\n\nb\n\n\n" ["", nil] false: [["a\n\n", 6, 1], ["b\n\n", 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2]] nil
+  ["a\n\n", "b\n\n"] ["a\n\n", "b\n\n"]
+"a\n\n\n\n\nb\n\n\n" ["", nil] true: [["a", 6, 1], ["b", 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2]] nil
+  ["a", "b"] ["a", "b"]
+"b\n\n"
+10
+EOFError
+""
+"ab\n\ncd\n\n\n\n" [""] false: [["ab\n\n", 4, 1], ["cd\n\n", 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2]] nil
+  ["ab\n\n", "cd\n\n"] ["ab\n\n", "cd\n\n"]
+"ab\n\ncd\n\n\n\n" [""] true: [["ab", 4, 1], ["cd", 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2]] nil
+  ["ab", "cd"] ["ab", "cd"]
+"ab\n\ncd\n\n\n\n" ["", 1] false: [["a", 1, 1], ["b", 4, 2], ["c", 5, 3], ["d", 10, 4], [nil, 10, 4], [nil, 10, 4]] nil
+  ["a", "b", "c", "d"] ["a", "b", "c", "d"]
+"ab\n\ncd\n\n\n\n" ["", 1] true: [["a", 1, 1], ["b", 4, 2], ["c", 5, 3], ["d", 10, 4], [nil, 10, 4], [nil, 10, 4]] nil
+  ["a", "b", "c", "d"] ["a", "b", "c", "d"]
+"ab\n\ncd\n\n\n\n" ["", 2] false: [["ab", 4, 1], ["cd", 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2]] nil
+  ["ab", "cd"] ["ab", "cd"]
+"ab\n\ncd\n\n\n\n" ["", 2] true: [["ab", 4, 1], ["cd", 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2]] nil
+  ["ab", "cd"] ["ab", "cd"]
+"ab\n\ncd\n\n\n\n" ["", 3] false: [["ab\n", 4, 1], ["cd\n", 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2]] nil
+  ["ab\n", "cd\n"] ["ab\n", "cd\n"]
+"ab\n\ncd\n\n\n\n" ["", 3] true: [["ab\n", 4, 1], ["cd\n", 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2]] nil
+  ["ab\n", "cd\n"] ["ab\n", "cd\n"]
+"ab\n\ncd\n\n\n\n" ["", 4] false: [["ab\n\n", 4, 1], ["cd\n\n", 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2]] nil
+  ["ab\n\n", "cd\n\n"] ["ab\n\n", "cd\n\n"]
+"ab\n\ncd\n\n\n\n" ["", 4] true: [["ab", 4, 1], ["cd", 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2]] nil
+  ["ab", "cd"] ["ab", "cd"]
+"ab\n\ncd\n\n\n\n" ["", 0] false: [["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0]] nil
+  ArgumentError nil
+"ab\n\ncd\n\n\n\n" ["", 0] true: [["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0]] nil
+  ArgumentError nil
+"ab\n\ncd\n\n\n\n" ["", -1] false: [["ab\n\n", 4, 1], ["cd\n\n", 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2]] nil
+  ["ab\n\n", "cd\n\n"] ["ab\n\n", "cd\n\n"]
+"ab\n\ncd\n\n\n\n" ["", -1] true: [["ab", 4, 1], ["cd", 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2]] nil
+  ["ab", "cd"] ["ab", "cd"]
+"ab\n\ncd\n\n\n\n" ["", nil] false: [["ab\n\n", 4, 1], ["cd\n\n", 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2]] nil
+  ["ab\n\n", "cd\n\n"] ["ab\n\n", "cd\n\n"]
+"ab\n\ncd\n\n\n\n" ["", nil] true: [["ab", 4, 1], ["cd", 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2], [nil, 10, 2]] nil
+  ["ab", "cd"] ["ab", "cd"]
+"b\n\n"
+4
+"cd\n\n"
+""
+"a\n \n\nb" [""] false: [["a\n \n\n", 5, 1], ["b", 6, 2], [nil, 6, 2], [nil, 6, 2], [nil, 6, 2], [nil, 6, 2]] nil
+  ["a\n \n\n", "b"] ["a\n \n\n", "b"]
+"a\n \n\nb" [""] true: [["a\n ", 5, 1], ["b", 6, 2], [nil, 6, 2], [nil, 6, 2], [nil, 6, 2], [nil, 6, 2]] nil
+  ["a\n ", "b"] ["a\n ", "b"]
+"a\n \n\nb" ["", 1] false: [["a", 2, 1], [" ", 5, 2], ["b", 6, 3], [nil, 6, 3], [nil, 6, 3], [nil, 6, 3]] nil
+  ["a", " ", "b"] ["a", " ", "b"]
+"a\n \n\nb" ["", 1] true: [["a", 2, 1], [" ", 5, 2], ["b", 6, 3], [nil, 6, 3], [nil, 6, 3], [nil, 6, 3]] nil
+  ["a", " ", "b"] ["a", " ", "b"]
+"a\n \n\nb" ["", 2] false: [["a\n", 2, 1], [" \n", 5, 2], ["b", 6, 3], [nil, 6, 3], [nil, 6, 3], [nil, 6, 3]] nil
+  ["a\n", " \n", "b"] ["a\n", " \n", "b"]
+"a\n \n\nb" ["", 2] true: [["a\n", 2, 1], [" \n", 5, 2], ["b", 6, 3], [nil, 6, 3], [nil, 6, 3], [nil, 6, 3]] nil
+  ["a\n", " \n", "b"] ["a\n", " \n", "b"]
+"a\n \n\nb" ["", 3] false: [["a\n ", 5, 1], ["b", 6, 2], [nil, 6, 2], [nil, 6, 2], [nil, 6, 2], [nil, 6, 2]] nil
+  ["a\n ", "b"] ["a\n ", "b"]
+"a\n \n\nb" ["", 3] true: [["a\n ", 5, 1], ["b", 6, 2], [nil, 6, 2], [nil, 6, 2], [nil, 6, 2], [nil, 6, 2]] nil
+  ["a\n ", "b"] ["a\n ", "b"]
+"a\n \n\nb" ["", 4] false: [["a\n \n", 5, 1], ["b", 6, 2], [nil, 6, 2], [nil, 6, 2], [nil, 6, 2], [nil, 6, 2]] nil
+  ["a\n \n", "b"] ["a\n \n", "b"]
+"a\n \n\nb" ["", 4] true: [["a\n \n", 5, 1], ["b", 6, 2], [nil, 6, 2], [nil, 6, 2], [nil, 6, 2], [nil, 6, 2]] nil
+  ["a\n \n", "b"] ["a\n \n", "b"]
+"a\n \n\nb" ["", 0] false: [["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0]] nil
+  ArgumentError nil
+"a\n \n\nb" ["", 0] true: [["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0], ["", 0, 0]] nil
+  ArgumentError nil
+"a\n \n\nb" ["", -1] false: [["a\n \n\n", 5, 1], ["b", 6, 2], [nil, 6, 2], [nil, 6, 2], [nil, 6, 2], [nil, 6, 2]] nil
+  ["a\n \n\n", "b"] ["a\n \n\n", "b"]
+"a\n \n\nb" ["", -1] true: [["a\n ", 5, 1], ["b", 6, 2], [nil, 6, 2], [nil, 6, 2], [nil, 6, 2], [nil, 6, 2]] nil
+  ["a\n ", "b"] ["a\n ", "b"]
+"a\n \n\nb" ["", nil] false: [["a\n \n\n", 5, 1], ["b", 6, 2], [nil, 6, 2], [nil, 6, 2], [nil, 6, 2], [nil, 6, 2]] nil
+  ["a\n \n\n", "b"] ["a\n \n\n", "b"]
+"a\n \n\nb" ["", nil] true: [["a\n ", 5, 1], ["b", 6, 2], [nil, 6, 2], [nil, 6, 2], [nil, 6, 2], [nil, 6, 2]] nil
+  ["a\n ", "b"] ["a\n ", "b"]
+" \n\n"
+5
+"b"
+""
+["a\n\n", "b\n\n"]
+["a", "b"]
+["p1\n\n\np2\nx\n\n", ["p1\n\n", "p2\nx\n\n"], ["p1", "p2\nx"], ["p1\n\n", "p2\nx\n\n"], ["p1\n\n\np2\nx\n\n"], ["p1\n\n\np2\nx\n\n"]]
+["\n\na\n\n\n\nb", ["\n\n", "a\n\n", "b"], ["", "a", "b"], ["\n\n", "a\n\n", "b"], ["\n\na\n\n\n\nb"], ["\n\na\n\n\n\nb"]]
+["\n\n\n", ["\n\n"], [""], ["\n\n"], ["\n\n\n"], ["\n\n\n"]]
+["", [], [], [], [""], [""]]
+["a", ["a"], ["a"], ["a"], ["a"], ["a"]]
+["a\n", ["a\n"], ["a\n"], ["a\n"], ["a\n"], ["a\n"]]
+["a\n\n", ["a\n\n"], ["a"], ["a\n\n"], ["a\n\n"], ["a\n\n"]]
+["a\n\n\n", ["a\n\n"], ["a"], ["a\n\n"], ["a\n\n\n"], ["a\n\n\n"]]
+["a\n\n\n\n\nb\n\n\n", ["a\n\n", "b\n\n"], ["a", "b"], ["a\n\n", "b\n\n"], ["a\n\n\n\n\nb\n\n\n"], ["a\n\n\n\n\nb\n\n\n"]]
+["a\r\n\r\nb", ["a\r\n\r\n", "b"], ["a", "b"], ["a\r\n\r\n", "b"], ["a\r\n\r\nb"], ["a\r\n\r\nb"]]
+["a\n \n\nb\n", ["a\n \n\n", "b\n"], ["a\n ", "b\n"], ["a\n \n\n", "b\n"], ["a\n \n\nb\n"], ["a\n \n\nb\n"]]
+nil..nil
+nil...nil
+1..
+..1
+".."

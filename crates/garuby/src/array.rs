@@ -16,6 +16,13 @@ pub fn define(vm: &mut Vm) {
 }
 
 /// The elements of the receiver (a copy).
+/// The elements of the argument of `+`, `-`, `&` and `|`: an Array, or what its `to_ary` gives
+/// (a call: the receiver is read after it).
+fn other(vm: &mut Vm, a: &Args) -> Result<Vec<Value>> {
+    let o = crate::builtins::implicit(vm, a, 0, "to_ary", "Array")?;
+    Ok(vm.array(o).unwrap().to_vec())
+}
+
 fn elems(vm: &Vm, a: &Args) -> Vec<Value> { vm.array(vm.recv(a)).unwrap().to_vec() }
 
 fn len(vm: &Vm, v: Value) -> usize { vm.array(v).unwrap().len() }
@@ -344,18 +351,13 @@ fn array(vm: &mut Vm) {
     };
     vm.def(class, "dup", 0, dup);
     vm.def(class, "+", 1, |vm, a| {
+        let o = other(vm, &a)?;
         let mut e = elems(vm, &a);
-        match vm.array(vm.arg(&a, 0)) {
-            Some(o) => e.extend_from_slice(o),
-            None => return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Array", crate::builtins::operand_name(vm, vm.arg(&a, 0)))),
-        }
+        e.extend(o);
         Ok(vm.new_array(e))
     });
     vm.def(class, "-", 1, |vm, a| {
-        let other = match vm.array(vm.arg(&a, 0)) {
-            Some(o) => o,
-            None => return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Array", crate::builtins::operand_name(vm, vm.arg(&a, 0)))),
-        };
+        let other = other(vm, &a)?;
         let e: Vec<Value> = elems(vm, &a).into_iter().filter(|x| !other.iter().any(|y| eql(vm, *x, *y))).collect();
         Ok(vm.new_array(e))
     });
@@ -590,10 +592,7 @@ fn array(vm: &mut Vm) {
         Ok(vm.new_array(out))
     });
     vm.def(class, "&", 1, |vm, a| {
-        let other = match vm.array(vm.arg(&a, 0)) {
-            Some(o) => o,
-            None => return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Array", crate::builtins::operand_name(vm, vm.arg(&a, 0)))),
-        };
+        let other = other(vm, &a)?;
         let mut out: Vec<Value> = Vec::new();
         for x in elems(vm, &a) {
             if other.iter().any(|&y| eql(vm, x, y)) && !out.iter().any(|&y| eql(vm, x, y)) {
@@ -603,10 +602,7 @@ fn array(vm: &mut Vm) {
         Ok(vm.new_array(out))
     });
     vm.def(class, "|", 1, |vm, a| {
-        let other = match vm.array(vm.arg(&a, 0)) {
-            Some(o) => o.to_vec(),
-            None => return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {} into Array", crate::builtins::operand_name(vm, vm.arg(&a, 0)))),
-        };
+        let other = other(vm, &a)?;
         let mut out: Vec<Value> = Vec::new();
         for x in elems(vm, &a).into_iter().chain(other) {
             if !out.iter().any(|&y| eql(vm, x, y)) {
@@ -1144,7 +1140,14 @@ fn flatten_depth(vm: &mut Vm, a: &Args) -> Result<i64> {
     if a.argc > 1 {
         return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..1)", a.argc));
     }
-    if a.argc == 0 || vm.arg(a, 0) == Value::NIL { Ok(-1) } else { int_at(vm, a, 0) }
+    if a.argc == 0 || vm.arg(a, 0) == Value::NIL { Ok(-1) } else {
+        let n = int_at(vm, a, 0)?;
+        // NUM2INT
+        if i32::try_from(n).is_err() {
+            return err(ClassId::RANGE_ERROR, format!("integer {n} too {} to convert to 'int'", if n > 0 { "big" } else { "small" }));
+        }
+        Ok(n)
+    }
 }
 
 /// The receiver flattened to `depth` (CRuby's flatten), and for `bang` whether an element of the
@@ -2053,6 +2056,11 @@ pub(crate) fn range_same(vm: &mut Vm, r: Value, o: Value, top: usize, strict: bo
     result.map(Value::bool)
 }
 
+/// range_init: `b <=> e` must not be nil (its sign is not asked).  The caller reads the ends again.
+pub(crate) fn check_range_ends(vm: &mut Vm, b: Value, e: Value, top: usize) -> Result<()> {
+    if vm.send(b, crate::insn::CMP, &[e], top)? == Value::NIL { err(ClassId::ARGUMENT_ERROR, "bad value for range") } else { Ok(()) }
+}
+
 fn range(vm: &mut Vm) {
     let class = ClassId::RANGE;
     let meta = vm.classes[class.0 as usize].meta.unwrap();
@@ -2063,8 +2071,8 @@ fn range(vm: &mut Vm) {
         let excl = a.argc == 3 && vm.arg(&a, 2).truthy();
         let (b, e) = (vm.arg(&a, 0), vm.arg(&a, 1));
         // range_init: `b <=> e` must not be nil (unless one is nil or both are fixnums).
-        if !(b.both_fixnum(e) || b == Value::NIL || e == Value::NIL) && compare_or_none(vm, b, e, a.top())?.is_none() {
-            return err(ClassId::ARGUMENT_ERROR, "bad value for range");
+        if !(b.both_fixnum(e) || b == Value::NIL || e == Value::NIL) {
+            check_range_ends(vm, b, e, a.top())?;
         }
         let (b, e) = (vm.arg(&a, 0), vm.arg(&a, 1));
         // A subclass (`class PR < Range`) makes instances of itself.
@@ -2386,7 +2394,7 @@ fn range(vm: &mut Vm) {
         if (bs.is_some() && e == Value::NIL) || (es.is_some() && b == Value::NIL) {
             return err(ClassId::TYPE_ERROR, "cannot determine inclusion in beginless/endless ranges");
         }
-        let (Some(bl), Some(el)) = (bs, es) else { return vm.send(vm.recv(&a), intern("cover?"), &[vm.arg(&a, 0)], a.top()) };
+        let (Some(bl), Some(el)) = (bs, es) else { return cover(vm, a) };
         let Some(x) = crate::builtins::check_string_arg(vm, &a, 0)? else { return Ok(Value::FALSE) };
         let bytes = vm.string_bytes(x).unwrap();
         let (b, e, excl) = range_parts(vm, vm.recv(&a));
@@ -2424,7 +2432,8 @@ fn range(vm: &mut Vm) {
                 out.extend_from_slice(if excl { b"..." } else { b".." });
             }
             let x = if i == 0 { b } else { e };
-            if x != Value::NIL {
+            // (as range_inspect: a nil end is not shown but in `nil..nil`)
+            if x != Value::NIL || b == e {
                 let s = vm.send(x, intern("inspect"), &[], a.top())?;
                 out.extend_from_slice(vm.string_bytes(s).unwrap_or(b"?"));
             }

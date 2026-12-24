@@ -2,6 +2,22 @@
 
 `docs/todo.md` の整理で、済みの項目をここへ移す（文面は変えない。元の節見出しの下に、新しい順）。
 
+## 2026-12-24 sem-3（ruby/spec・btest・review で見つかった誤り、照合先 CRuby master）
+
+- [x] `[P1][S]` 要旨: クラスで `deprecate_constant` を 1 度呼ぶと、その後に初めて使う `Math` が見つからない（確認 12-24、ruby/spec の core/math で見つけた）。`class A; X = 1; deprecate_constant :X; end; p Math` #=> `uninitialized constant Math (NameError)` (expected: `Math`)。原因: 廃止の警告のために先に定数を引き、無ければそこで NameError にしていた（遅延の道まで来ない）。遅延の定数 40 通り × 参照の仕方 8 通りを CRuby と比べ、`const_get(:Mutex)`・`const_defined?(:Mutex)`・`defined?(Queue)`・`IO::RDONLY` も直した（tests/rb/lazy_consts_deprecated.rb）。再現は rubyharness `t/hand/garuby_constants_after_deprecate_1224.rb`。
+- [x] `[P2][S]` 要旨: Integer・Symbol・flonum の `instance_eval` の中の `def` が、クラス全体のメソッドになる（確認 12-24、btest の test_eval.rb）。`0.instance_eval { def m = :m }; p 1.m` #=> `:m` (expected: `def` で TypeError)。`t/hand/garuby_def_in_instance_eval_of_integer_1224.rb`。 直し: singleton class を持てない object の block の scope は「定義先なし」（`alias`・`undef` も）。tests/rb/instance_eval_no_singleton.rb
+- [x] `[P2][M]` 要旨: ループの中の `class` / `module` の本体から外のループへの `break`・`next` を受け付けず、file 全体が動かない（確認 12-24、btest の test_flow.rb の 9 件）。actual `not supported yet: break / next outside of a loop or a block`、expected: 本体を抜けてループに効く。koruby・saruby も LocalJumpError になる。`t/hand/garuby_break_in_class_body_1224.rb`。 直し: コンパイラだけ（docs/frames.md 4.1）。`redo` と、`class << self` の中の `return`（actual: クラス本体だけが終わる / expected: メソッドから戻る）も。tests/rb/class_body_exit.rb、t/hand/garuby_class_body_exit_1224.rb
+- [x] `[P3][S]` 要旨: 同じ Binding での入れ子の `eval` で、外の eval が後で代入する変数が内から見えない（確認 12-24、btest の test_eval.rb）。actual NameError、expected `[nil, 1]`。koruby・saruby も同じ。`t/hand/garuby_eval_nested_same_binding_1224.rb`。 直し: docs/eval.md 4.7。tests/rb/eval_nested_binding.rb
+- [x] `[P3][S]` 要旨: `respond_to?` を上書きした object への暗黙の変換。`method_missing` の `to_ary` を見ず、上書きした `respond_to?` を先に呼ばない（確認 12-24）（旧 L3 (4)・L237 (2)）。 直し: `implicit` と多重代入・splat・block の引数を `rb_check_funcall` の形に。
+- [x] `[P1][S]` 要旨: `$stdout = $stderr`（STDERR という IO）の後の `p` / `puts` / `print` が STDOUT に出る（確認 12-24、CRuby master 97ba7325bc・koruby・saruby は STDOUT に何も出さない。garuby だけの誤り）。`$stdout.puts` は STDERR に行く。再現は rubyharness `t/hand/garuby_stdout_is_stderr_1224.rb`（commit cc6a5d0）。 直し: IO に付けた自前の `write`（`def STDOUT.write`）、`$stdout = 1` の TypeError も。tests/rb/stdout_redirect.rb
+- [x] `[P2][S]` 要旨: `StringIO#gets("")`（段落モード）が改行を 1 つ多く返す（確認 12-24）: `StringIO.new("p1\n\n\np2\nx\n\n")` の `gets("")` が actual `"p1\n\n\n"` / expected `"p1\n\n"`。saruby も同じ（koruby は正しい）。再現は rubyharness `t/hand/garuby_stringio_paragraph_1224.rb`。tests/rb の `stringio` からは外した。 直し: limit・`chomp:`・`String#lines("")` / `each_line("")` も。File の側（`File.open`・`readlines`・`foreach`）は garuby に無い。tests/rb/paragraph_mode.rb
+- [x] `[P2][S]` rubyharness の `run_specs.rb` が Rust の panic（終了コード 101）を crash と数えない: `--rc-diff`（rubyharness 7e160567）を Makefile で付け、`make test` の最後に `RCDIFF <file> actual=<n> expected=<m>` が出る。偽の処理系（正しい出力の後に 101）で出ることを確かめた
+- [x] `[P3][S]` 要旨: `("a".."c")` の literal が range_init の `<=>` を呼ばない（`NewRange` の `range_ends_ok` の近道、sem-2 12-24）。`class String; def <=>(o) = (puts :cmp; super); end; a = "a"; (a.."c")` #=> 何も出ない (expected: `cmp`)。`Range.new` は呼ぶ。 直し: 再定義されていれば呼ぶ（`cmp_builtin`）
+- [x] `[P1]` ruby/spec の読めないファイル: `Time.method(:now)`（遅く作る class の `method`・`respond_to?`）、main の `public` / `private`、`Module#attr`。tests/rb/main_public_attr.rb
+- [x] `[P2]` 凍結した object への `extend`、singleton class・凍結した class / module への `include` / `prepend`: FrozenError。`(k..k)` の literal で `<=>` が nil なら ArgumentError。`[1] + h`（`-`・`&`・`|` も）が `to_ary` を呼ぶ。tests/rb/operands_to_ary_frozen_mixin.rb
+- [x] ruby/spec の language の失敗から、言語の誤り: `**nil`、`def m(_, _) = super`、`|*a, **k|` が Array を 1 つ受ける形、`defined?` の String が凍結していない・`respond_to_missing?` を見ない、`rescue "str"`、eval の `BEGIN { }`・`yield`・flip-flop、`X is not a class` の「previous definition」、private な定数と `const_missing`、`_1` の Binding。tests/rb/lang_edges_sem3.rb・eval_begin_yield_flipflop.rb
+- [x] `Dir` のメソッドを 1 度呼ぶと `"a".encoding` が nil になる（dirext.rb が `String#encoding` を nil で上書きしていた。Encoding が無かったころの残り）
+
 ## 2026-12-24 sem-2（言語の意味、照合先 CRuby master）
 
 - [x] `[P2]` `Object` に include / prepend した module の定数が module の中・`A::K`・`const_get`・`const_defined?`・`const_source_location` から見えない: 検索を `const_owner_from` 1 つにした（JIT の `lookup_const_now` も通る）。tests/rb/const_object_mixin.rb

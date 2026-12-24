@@ -7,7 +7,7 @@ use crate::heap::{ExceptionData, Kind as HeapKind};
 use crate::regexp_stub::RegexpData;
 use crate::insn::{BinaryOp, Sym, intern};
 use crate::value::{ClassId, Kind, Value, symbol_inspect};
-use crate::vm::{Args, Builtin, DefaultVisibility, Method, NO_BLOCK, Result, Visibility, Vm, err, err_named};
+use crate::vm::{Args, Builtin, DefaultVisibility, Method, NO_BLOCK, NO_CLASS, Result, Visibility, Vm, err, err_named};
 use std::cmp::Ordering;
 use std::io::Write;
 
@@ -246,7 +246,7 @@ fn kernel(vm: &mut Vm) {
     vm.def_private(kernel, "print", -1, |vm, a| {
         if let Some(o) = redirected(vm, "$stdout") {
             if o == vm.recv(&a) {
-                return print_to_obj(vm, o, &a).map(|()| Value::NIL);
+                return print_to_obj(vm, o, &a, true).map(|()| Value::NIL);
             }
             let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
             return vm.send(o, intern("print"), &args, a.top());
@@ -420,7 +420,7 @@ fn kernel(vm: &mut Vm) {
         include_modules(vm, &a, c, Mix::Extend)?;
         Ok(vm.recv(&a))
     });
-    // self is the receiver; `def` defines in its singleton class (its class for an Integer, ...).
+    // self is the receiver; `def` defines in its singleton class (TypeError for an Integer, ...).
     vm.def(ClassId::BASIC_OBJECT, "instance_eval", -1, |vm, a| {
         if need_eval_block(&a)? {
             return crate::binding::string_eval_under(vm, &a, true);
@@ -474,6 +474,7 @@ fn kernel(vm: &mut Vm) {
         let all = a.argc == 2 && vm.arg(&a, 1).truthy();
         if vm.lookup_entry(vm.class_of(vm.recv(&a)), name).is_none() {
             vm.load_ext_for(name, a.top())?;
+            vm.load_stubbed(vm.recv(&a), name, a.top())?;
         }
         if vm.lookup_entry(vm.class_of(vm.recv(&a)), name).is_some_and(|(_, vis, _)| all || vis == Visibility::Public) {
             return Ok(Value::TRUE);
@@ -839,6 +840,17 @@ fn classes(vm: &mut Vm) {
     };
     vm.def(module, "to_s", 0, to_s);
     vm.def(module, "inspect", 0, to_s);
+    // `attr :a, true` (deprecated) is attr_accessor, `attr :a, false` attr_reader.
+    vm.def(module, "attr", -1, |vm, mut a| {
+        let writer = a.argc == 2 && matches!(vm.arg(&a, 1).kind(), Kind::True | Kind::False);
+        if !writer {
+            return attr(vm, &a, true, false);
+        }
+        vm.warn_deprecated("optional boolean argument is obsoleted".into(), a.top())?;
+        let both = vm.arg(&a, 1).truthy();
+        a.argc = 1;
+        attr(vm, &a, true, both)
+    });
     vm.def(module, "attr_reader", -1, |vm, a| attr(vm, &a, true, false));
     vm.def(module, "attr_writer", -1, |vm, a| attr(vm, &a, false, true));
     vm.def(module, "attr_accessor", -1, |vm, a| attr(vm, &a, true, true));
@@ -1004,11 +1016,11 @@ fn need_eval_block(a: &Args) -> Result<bool> {
 fn need_exec_block(a: &Args) -> Result<()> { if a.blk == NO_BLOCK { err(ClassId::LOCAL_JUMP_ERROR, "no block given") } else { Ok(()) } }
 
 /// The self and the class `def` defines in of `instance_eval` / `instance_exec` (CRuby's
-/// singleton_class_for_eval): the receiver's singleton class, or its class for one that cannot
-/// have one.
+/// singleton_class_for_eval): the receiver's singleton class, or none for one that cannot have
+/// one (`def` raises).
 fn eval_target(vm: &mut Vm, a: &Args) -> (Value, ClassId) {
     let s = vm.recv(a);
-    let c = vm.singleton_class(s).unwrap_or_else(|_| vm.class_of(s));
+    let c = vm.singleton_class(s).unwrap_or(NO_CLASS);
     (s, c)
 }
 
@@ -1035,6 +1047,7 @@ fn include_modules(vm: &mut Vm, a: &Args, c: ClassId, mix: Mix) -> Result<()> {
     // The last first, so that the first comes first in the ancestors (as CRuby).
     for i in (0..a.argc).rev() {
         let Kind::Class(m) = vm.arg(a, i).kind() else { unreachable!() };
+        vm.check_class_frozen(c)?;
         vm.mix_in(c, m, mix == Mix::Prepend)?;
         let (hook, to) = match mix {
             Mix::Include => ("included", Value::class(c)),
@@ -1251,6 +1264,11 @@ fn visibility_result(vm: &mut Vm, a: &Args) -> Value {
 /// caller's class body; with names, of those methods.
 fn visibility(vm: &mut Vm, a: &Args, vis: Visibility) -> Result {
     let Kind::Class(c) = vm.recv(a).kind() else { unreachable!() };
+    visibility_in(vm, a, c, vis)
+}
+
+/// `visibility` of the class `c` (also main's `public` / `private`: of Object).
+pub(crate) fn visibility_in(vm: &mut Vm, a: &Args, c: ClassId, vis: Visibility) -> Result {
     if a.argc == 0 {
         vm.set_default_visibility(vm.caller_home(), DefaultVisibility::Of(vis));
         return Ok(Value::NIL);
@@ -2663,7 +2681,7 @@ fn module_const_defined(vm: &mut Vm) {
             if !const_name_ok(&n) {
                 return wrong(&n);
             }
-            return Ok(Value::bool(const_lookup(vm, c, s, inherit, true).is_some()));
+            return Ok(Value::bool(const_lookup(vm, c, s, inherit, true).is_some() || lazy_const_in(vm, c, s, inherit, true, a.top())?.is_some()));
         }
         let path = vm.str_arg(&a, 0)?;
         if path.is_empty() {
@@ -2688,7 +2706,13 @@ fn module_const_defined(vm: &mut Vm) {
                 return wrong(&path);
             }
             let Kind::Class(k) = m.kind() else { unreachable!() };
-            let Some(v) = const_lookup(vm, k, intern(part), inherit, first) else { return Ok(Value::FALSE) };
+            let v = match const_lookup(vm, k, intern(part), inherit, first) {
+                Some(v) => v,
+                None => match lazy_const_in(vm, k, intern(part), inherit, first, a.top())? {
+                    Some(v) => v,
+                    None => return Ok(Value::FALSE),
+                },
+            };
             let Some(t) = tail else { return Ok(Value::TRUE) };
             if !matches!(v.kind(), Kind::Class(_)) {
                 return err(ClassId::TYPE_ERROR, format!("{path} does not refer to class/module"));
@@ -2821,7 +2845,7 @@ fn module_const_get(vm: &mut Vm) {
     vm.def(ClassId::MODULE, "const_missing", 1, |vm, a| {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
         let name = vm.name_arg(&a, 0)?;
-        let msg = if c == ClassId::OBJECT { format!("uninitialized constant {}", name.name()) } else { format!("uninitialized constant {}::{}", vm.class_name(c), name.name()) };
+        let msg = if c == ClassId::OBJECT { format!("uninitialized constant {}", name.name()) } else { format!("uninitialized constant {}::{}", vm.class_display(c), name.name()) };
         err_named(ClassId::NAME_ERROR, msg, name, Value::class(c))
     });
     vm.def(ClassId::MODULE, "const_set", 2, |vm, a| {
@@ -2939,7 +2963,7 @@ fn method_list(vm: &mut Vm, owners: &[ClassId], vis: &[Visibility]) -> Value {
             }
             seen.push(mid);
             let n = mid.name();
-            if v.is_some_and(|v| vis.contains(&v)) && (!n.starts_with("__") || REAL.contains(&n.as_str())) {
+            if v.is_some_and(|v| vis.contains(&v)) && (!n.starts_with("__") || REAL.contains(&n.as_str()) || vm.user_defined(k, mid)) {
                 out.push(Value::symbol(mid));
             }
         }
@@ -3218,6 +3242,19 @@ fn tally_up(vm: &mut Vm, a: Args) -> Result {
 /// The natives of ext.rb: byte-wise substring search (`__bindex(sub, from)` first at or after `from`,
 /// `__brindex(sub, from)` last starting at or before `from`) and the codepoint of the first character.
 pub(crate) fn ext_natives(vm: &mut Vm) {
+    // rb_eql_opt: the same object (a NaN too) is not asked
+    vm.def_private(ClassId::KERNEL, "__eql_opt", 2, |vm, a| {
+        let (x, y) = (vm.arg(&a, 0), vm.arg(&a, 1));
+        if x == y { Ok(Value::TRUE) } else { vm.send(x, intern("eql?"), &[y], a.top()) }
+    });
+    // rb_check_array_type
+    vm.def_private(ClassId::KERNEL, "__check_array_type", 1, |vm, a| {
+        let x = vm.arg(&a, 0);
+        if vm.array(x).is_some() {
+            return Ok(x);
+        }
+        Ok(vm.check_array_type(x, a.top())?.unwrap_or(Value::NIL))
+    });
     let e = const_class(vm, ClassId::OBJECT, "Enumerable").unwrap();
     vm.def_private(e, "__tally_up", 2, tally_up);
     // Integer#pow(e, m) (not by the operators: the program may redefine them).
@@ -3611,10 +3648,15 @@ fn rational_load(vm: &mut Vm, a: &Args, name: &str) -> Result {
 
 /// `rb_check_funcall` on an argument. Read the call's values again after the response checks.
 pub(crate) fn check_funcall_arg<const N: usize>(vm: &mut Vm, a: &Args, i: usize, name: &str, argv: impl Fn(&Vm) -> [Value; N]) -> Result<Option<Value>> {
+    check_funcall(vm, |vm| vm.arg(a, i), name, argv, a.top())
+}
+
+/// `rb_check_funcall` on what `recv` reads (a root: it is read again after each call).
+pub(crate) fn check_funcall<const N: usize>(vm: &mut Vm, recv: impl Fn(&Vm) -> Value, name: &str, argv: impl Fn(&Vm) -> [Value; N], top: usize) -> Result<Option<Value>> {
     gc_point!(vm);
     let mid = intern(name);
-    let call = |vm: &mut Vm| vm.send(vm.arg(a, i), mid, &argv(vm), a.top());
-    let class = vm.class_of(vm.arg(a, i));
+    let call = |vm: &mut Vm| vm.send(recv(vm), mid, &argv(vm), top);
+    let class = vm.class_of(recv(vm));
     let respond_to = intern("respond_to?");
     let mut responds = false;
     if let Some(m) = vm.lookup(class, respond_to)
@@ -3626,33 +3668,33 @@ pub(crate) fn check_funcall_arg<const N: usize>(vm: &mut Vm, a: &Args, i: usize,
             _ => 2,
         };
         let args = [Value::symbol(mid), Value::TRUE];
-        responds = vm.call(m, vm.arg(a, i), &args[..argc], NO_BLOCK, a.top())?.truthy();
+        responds = vm.call(m, recv(vm), &args[..argc], NO_BLOCK, top)?.truthy();
         if !responds {
             return Ok(None);
         }
     }
-    if vm.lookup(vm.class_of(vm.arg(a, i)), mid).is_some() {
+    if vm.lookup(vm.class_of(recv(vm)), mid).is_some() {
         return call(vm).map(Some);
     }
     let respond_missing = intern("respond_to_missing?");
-    let class = vm.class_of(vm.arg(a, i));
+    let class = vm.class_of(recv(vm));
     if let Some(m) = vm.lookup(class, respond_missing)
         && !matches!(m, Method::Builtin(_, _, ClassId::KERNEL, n) if n == respond_missing)
     {
-        if !vm.call(m, vm.arg(a, i), &[Value::symbol(mid), Value::TRUE], NO_BLOCK, a.top())?.truthy() {
+        if !vm.call(m, recv(vm), &[Value::symbol(mid), Value::TRUE], NO_BLOCK, top)?.truthy() {
             return Ok(None);
         }
         responds = true;
     }
     let missing = intern("method_missing");
-    if vm.lookup(vm.class_of(vm.arg(a, i)), missing).is_none_or(|m| {
+    if vm.lookup(vm.class_of(recv(vm)), missing).is_none_or(|m| {
         matches!(m, Method::Builtin(_, _, ClassId::BASIC_OBJECT, n) if n == missing)
     }) {
         return Ok(None);
     }
     match call(vm) {
         Err(e) if !responds && vm.subclass_of(e.class, ClassId::NO_METHOD_ERROR)
-            && vm.lookup(vm.class_of(vm.arg(a, i)), mid).is_none() => Ok(None),
+            && vm.lookup(vm.class_of(recv(vm)), mid).is_none() => Ok(None),
         r => r.map(Some),
     }
 }
@@ -3884,8 +3926,8 @@ fn write_parts(vm: &mut Vm, oi: usize, base: usize, n: usize, top: usize) -> Res
 }
 
 /// `print` of an object that is `$stdout` and not an IO (rb_io_print): `write(arg)` per argument (the object itself),
-/// `$,` between and `$\` after; no argument prints `$_`.
-fn print_to_obj(vm: &mut Vm, o: Value, a: &Args) -> Result<()> {
+/// `$,` between and `$\` after (`seps`); no argument prints `$_`.
+pub(crate) fn print_to_obj(vm: &mut Vm, o: Value, a: &Args, seps: bool) -> Result<()> {
     let (fs, rs, last) = (intern("$,"), intern("$\\"), intern("$_"));
     let top = a.top();
     vm.push_root(o);
@@ -3899,7 +3941,7 @@ fn print_to_obj(vm: &mut Vm, o: Value, a: &Args) -> Result<()> {
                 (false, _) if a.argc == 0 => vm.global(last),
                 (false, _) => vm.arg(a, i),
             };
-            if sep && x == Value::NIL {
+            if sep && (x == Value::NIL || !seps) {
                 continue;
             }
             vm.push_root(x);
@@ -3915,7 +3957,7 @@ fn print_to_obj(vm: &mut Vm, o: Value, a: &Args) -> Result<()> {
     }
     if r.is_ok() {
         let x = vm.global(rs);
-        if x != Value::NIL {
+        if seps && x != Value::NIL {
             vm.push_root(x);
             r = write_parts(vm, oi, vm.ec.roots.len() - 1, 1, top);
             vm.pop_root();
@@ -3926,7 +3968,7 @@ fn print_to_obj(vm: &mut Vm, o: Value, a: &Args) -> Result<()> {
 }
 
 /// `puts` of an object that is `$stdout` and not an IO (rb_io_puts): `write(line, "\n")` per line.
-fn puts_to_obj(vm: &mut Vm, o: Value, a: &Args) -> Result<()> {
+pub(crate) fn puts_to_obj(vm: &mut Vm, o: Value, a: &Args) -> Result<()> {
     let top = a.top();
     let mut out = Vec::new();
     let mut cuts = Some(Vec::new());
@@ -3970,10 +4012,19 @@ fn puts_to_obj(vm: &mut Vm, o: Value, a: &Args) -> Result<()> {
 
 /// The object `$stdout` / `$stderr` was set to, if it is not garuby's own IO (those carry `@__fd`):
 /// `Kernel#puts` and friends then call its methods, as `$stdout = StringIO.new` capture needs.
-fn redirected(vm: &Vm, name: &str) -> Option<Value> {
+fn redirected(vm: &mut Vm, name: &str) -> Option<Value> {
     let v = vm.global(intern(name));
-    // (a String with a singleton `write` is one too)
-    ((matches!(v.kind(), Kind::Object) || vm.string_bytes(v).is_some()) && vm.get_ivar(v, intern("@__fd")) == Value::NIL).then_some(v)
+    if v == Value::NIL {
+        return None;
+    }
+    // STDOUT (STDERR) itself, unless the program gave it methods of its own.
+    let fd = Value::fixnum(if name == "$stdout" { 1 } else { 2 }).unwrap();
+    let own = vm.get_ivar(v, intern("@__fd")) == fd && !vm.classes[vm.class_of(v).0 as usize].is_singleton;
+    if own {
+        return None;
+    }
+    crate::stdio::make_methods(vm, v);
+    Some(v)
 }
 
 fn root_top(vm: &Vm) -> Value { vm.ec.roots[vm.ec.roots.len() - 1] }
@@ -4229,15 +4280,28 @@ fn const_get_or_missing(vm: &mut Vm, c: ClassId, name: &str, inherit: bool, firs
             let v = vm.pop_root();
             w.map(|()| v)
         }
-        Err(e) => vm.const_missing(c, intern(name), e, top),
+        Err(e) => match lazy_const_in(vm, c, intern(name), inherit, first, top)? {
+            Some(v) => Ok(v),
+            None => vm.const_missing(c, intern(name), e, top),
+        },
     }
+}
+
+/// `const_lookup` of a name that is not there: a constant made at its first reference (vm.rs `lazy_object_const`).
+#[cold]
+fn lazy_const_in(vm: &mut Vm, c: ClassId, name: Sym, inherit: bool, first: bool, top: usize) -> Result<Option<Value>> {
+    if let Some(v) = vm.lazy_file_const(c, name, top)? {
+        return Ok(Some(v));
+    }
+    let made = (c == ClassId::OBJECT || inherit && first || vm.class_name(c) == "Thread") && vm.lazy_object_const(name, top)?;
+    Ok(if made { const_lookup(vm, c, name, inherit, first) } else { None })
 }
 
 fn const_get_in(vm: &Vm, c: ClassId, name: &str, inherit: bool, first: bool) -> Result {
     match const_lookup(vm, c, intern(name), inherit, first) {
         Some(v) => Ok(v),
         None if c == ClassId::OBJECT => err_named(ClassId::NAME_ERROR, format!("uninitialized constant {name}"), intern(name), Value::class(c)),
-        None => err_named(ClassId::NAME_ERROR, format!("uninitialized constant {}::{name}", vm.class_name(c)), intern(name), Value::class(c)),
+        None => err_named(ClassId::NAME_ERROR, format!("uninitialized constant {}::{name}", vm.class_display(c)), intern(name), Value::class(c)),
     }
 }
 
@@ -4559,10 +4623,10 @@ pub(crate) fn implicit(vm: &mut Vm, a: &Args, i: usize, name: &str, target: &str
         }
     }
     let from = operand_name(vm, x);
-    let Some(m) = vm.lookup(vm.class_of(x), intern(name)) else {
+    // (rb_check_funcall: `method_missing` and a `respond_to?` of the program too)
+    let Some(r) = check_funcall_arg(vm, a, i, name, |_| [])? else {
         return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {from} into {target}"));
     };
-    let r = vm.call(m, x, &[], NO_BLOCK, a.top())?;
     if is(vm, r) {
         return Ok(r);
     }

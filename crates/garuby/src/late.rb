@@ -92,9 +92,29 @@ module Enumerable
     [v, f, c]
   end
 
+  # rb_ary_zip's take_items: `max` elements by `each` (nil, not an Array's zip: read as it goes).
+  def __zip_list(o, max)
+    if o.is_a?(Enumerator)
+      return [] if max == 0
+      return o.to_enum(:each)
+    end
+    l = Array.try_convert(o)
+    return l if l
+    return [] if max == 0
+    raise TypeError, "wrong argument type #{o.class} (must respond to :each)" unless o.respond_to?(:each)
+    return o.to_enum(:each) unless max
+    r = []
+    o.each do |*x|
+      r << (x.size > 1 ? x : x[0])
+      break if r.size == max
+    end
+    r
+  end
+
   def zip(*others)
     # An Enumerator is read with `next` of a new one (it may not end, as 1.step); nil after its end.
-    lists = others.map { |o| o.is_a?(Enumerator) ? o.to_enum(:each) : o.respond_to?(:to_ary) ? o.to_ary : o.to_a }
+    max = is_a?(Array) ? size : nil
+    lists = others.map { |o| __zip_list(o, max) }
     a = []
     i = 0
     each do |__pv|
