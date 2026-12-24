@@ -105,7 +105,7 @@ instructions, not time.
 ## 2. The pipeline
 
 ```
-Ruby -> prism AST -> BASSAN Func<Insn>  --lower-->  Code (Op[])   the interpreter (as today)
+Ruby -> prism AST -> BASSAN Func<Insn>  --lower-->  OBASSAN: Code (Op[])   OBVM, the interpreter
                           |
                           | + the lowering map (value -> register, instruction -> pc)
                           | + the inline caches (profile)

@@ -2,7 +2,7 @@
 
 ## 1. 概要
 
-JISSAN は、SSA-based register virtual machine と従来型の JIT compiler を備えた、Rust 製の言語処理系フレームワークである。
+JISSAN は、SSA 形式の表現（BASSAN）から作るバイトコードを動かす register virtual machine（OBVM）と従来型の JIT compiler を備えた、Rust 製の言語処理系フレームワークである。
 
 新しい実行方式を発明するのではなく、SSA、register VM、JIT compilation といった既存の技術を素直に組み合わせ、現代の環境でゼロから言語処理系を構築する。
 
@@ -39,7 +39,7 @@ ASTro 系との対応関係は以下の通り。
 - 実装言語は Rust とする。
 - Rust の言語機能やイディオムに人為的な制限を設けない。
 - SSA form をプログラムの正準内部表現とする。
-- SSA-based register VM によるインタプリタを実装する。
+- インタプリタ（OBVM）は、SSA form から作る OBASSAN を動かす register VM とする。
 - 従来型の JIT compiler を実装する。
 - Precise Moving GC を当初からサポートする。
 - JIT backend は自前で持つ（2026-12-22 に決定。それまでは「限定しない」。8.3）。
