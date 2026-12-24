@@ -124,7 +124,7 @@ pub fn define_set(vm: &mut Vm) {
 }
 
 /// `Enumerable#lazy` loads lazy.rb, which replaces this stub.
-fn lazy_stub(vm: &mut Vm, a: Args) -> Result { stub_run(vm, a, load_lazy, "Enumerable", "lazy") }
+fn lazy_stub(vm: &mut Vm, a: Args) -> Result { stub_run(vm, a, load_lazy, false, "Enumerable", "lazy") }
 
 pub(crate) fn load_lazy(vm: &mut Vm, top: usize) -> Result<()> {
     if !vm.lazy_loaded {
@@ -191,7 +191,7 @@ pub fn define_yielder(vm: &mut Vm) {
 /// enumx.rb (Enumerator::Chain, ArithmeticSequence, next_values, Numeric#step): loaded at the first call of any stub, then `name` is sent again.
 #[cold]
 #[inline(never)]
-fn enumx_load(vm: &mut Vm, a: Args, owner: &str, name: &str) -> Result { stub_run(vm, a, load_enumx, owner, name) }
+fn enumx_load(vm: &mut Vm, a: Args, owner: &str, name: &str) -> Result { stub_run(vm, a, load_enumx, false, owner, name) }
 
 pub(crate) fn load_enumx(vm: &mut Vm, top: usize) -> Result<()> {
     if vm.enumx_loaded {
@@ -299,14 +299,11 @@ pub(crate) fn load_late(vm: &mut Vm, top: usize) -> Result<()> {
 /// the stub may be an alias, or the name overridden, and a send would come back here).
 #[cold]
 #[inline(never)]
-pub(crate) fn late_load(vm: &mut Vm, a: Args, owner: &str, name: &str) -> Result { stub_run(vm, a, load_late, owner, name) }
+pub(crate) fn late_load(vm: &mut Vm, a: Args, owner: &str, name: &str) -> Result { stub_run(vm, a, load_late, true, owner, name) }
 
-/// late.rb and pack.rb define the real method in the stub's own class; set.rb, lazy.rb and enumx.rb define it in
+/// `direct`: late.rb and pack.rb define the real method in the stub's own class; set.rb, lazy.rb and enumx.rb define it in
 /// subclasses too (`Range#to_set`), so those stubs dispatch by name again.
-fn ptr_eq_load(load: fn(&mut Vm, usize) -> Result<()>) -> bool { load as usize == load_late as usize || load as usize == load_pack as usize }
-
-fn stub_run(vm: &mut Vm, a: Args, load: fn(&mut Vm, usize) -> Result<()>, owner: &str, name: &str) -> Result {
-    let direct = ptr_eq_load(load);
+fn stub_run(vm: &mut Vm, a: Args, load: fn(&mut Vm, usize) -> Result<()>, direct: bool, owner: &str, name: &str) -> Result {
     load(vm, a.top())?;
     // Read after the load (a GC point): the receiver and block stay rooted in the args.
     let recv = vm.recv(&a);
@@ -340,12 +337,12 @@ pub(crate) fn load_pack(vm: &mut Vm, top: usize) -> Result<()> {
 
 #[cold]
 #[inline(never)]
-fn pack_load(vm: &mut Vm, a: Args, name: &str) -> Result { stub_run(vm, a, load_pack, "String", name) }
+fn pack_load(vm: &mut Vm, a: Args, name: &str) -> Result { stub_run(vm, a, load_pack, true, "String", name) }
 
 fn set_stub(vm: &mut Vm, a: Args, name: &str) -> Result {
     // `to_set` is Enumerable's; `new` and `[]` are Set's singleton methods.
     let owner = if name == "to_set" { "Enumerable" } else { "Set." };
-    stub_run(vm, a, load_set, owner, name)
+    stub_run(vm, a, load_set, false, owner, name)
 }
 
 pub(crate) fn load_set(vm: &mut Vm, top: usize) -> Result<()> {
