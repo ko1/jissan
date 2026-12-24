@@ -14,8 +14,8 @@ for e in "$@"; do
   case $e in
     racc) d=$(gem racc); "$here/build.sh" "$out" racc/cparse "$d/ext/racc/cparse/cparse.c" -- "-DRACC_INFO_VERSION=${d##*-}";;
     json)
-      j=$src/ext/json
-      have="-DHAVE_RB_ENC_INTERNED_STR -DHAVE_RB_STR_TO_INTERNED_STR -DHAVE_RB_HASH_NEW_CAPA -DHAVE_RB_HASH_BULK_INSERT -DHAVE_RUBY_XFREE_SIZED -DHAVE_X86INTRIN_H -DJSON_ENABLE_SIMD"
+      j=$src/ext/json; [ -z "${JSON_GEM:-}" ] || j=$JSON_GEM/ext/json/ext       # (a gem's: Rails takes the version of its Gemfile.lock)
+      have="-DHAVE_RB_ENC_INTERNED_STR -DHAVE_RB_STR_TO_INTERNED_STR -DHAVE_RB_HASH_NEW_CAPA -DHAVE_RB_HASH_BULK_INSERT -DHAVE_RUBY_XFREE_SIZED -DHAVE_X86INTRIN_H -DHAVE_CPUID_H -DJSON_ENABLE_SIMD"
       "$here/build.sh" "$out" json/ext/parser "$j/parser/parser.c" -- $have
       "$here/build.sh" "$out" json/ext/generator "$j/generator/generator.c" -- $have -DJSON_GENERATOR;;
     digest)
