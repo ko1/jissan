@@ -24,6 +24,16 @@
 1 array.rs ary_cmp: `v` compare_or_none
 1 array.rs blk_ord: `zero` send
 1 array.rs compare: `msg` send
+1 array.rs cover: `e` compare_or_none
+1 array.rs cover: `excl` compare_or_none
+1 array.rs cover_range: `beg` r_less
+2 array.rs cover_range: `end` r_less
+1 array.rs cover_range: `ends` r_less
+2 array.rs cover_range: `excl` r_less
+1 array.rs cover_range: `nil` r_less
+1 array.rs cover_range: `vbeg` r_less
+1 array.rs cover_range: `vend` r_less
+1 array.rs cover_range: `vexcl` r_less
 1 array.rs delete: `element` send
 1 array.rs delete: `eq` send
 1 array.rs delete: `last` send
@@ -213,6 +223,7 @@
 1 builtins.rs ext_natives: `msg` new_string
 1 builtins.rs file_helpers: `errno` new_string
 1 builtins.rs file_helpers: `msg` new_string
+1 builtins.rs file_stub: `sc` mix_in
 1 builtins.rs inspect_plain: `v` to_s
 1 builtins.rs int_arith: `x` binop
 1 builtins.rs int_arith: `y` binop
@@ -273,7 +284,6 @@
 1 builtins.rs new_locations: `ro` new_string
 1 builtins.rs new_locations: `sym` new_string
 1 builtins.rs object_inspect: `n` inspect
-1 builtins.rs pad: `width` str_at
 1 builtins.rs print_to_obj: `fs` write_parts
 1 builtins.rs print_to_obj: `last` write_parts
 1 builtins.rs print_to_obj: `r` write_parts
@@ -311,9 +321,9 @@
 1 builtins.rs to_s: `fallback` send
 1 builtins.rs warning: `bytes` new_string
 1 builtins.rs warning: `kernel` send
-1 builtins.rs warning: `meta` new_array
+1 builtins.rs warning: `meta` mix_in
 1 builtins.rs warning: `uplevel` send
-1 builtins.rs warning: `w` new_array
+1 builtins.rs warning: `w` mix_in
 1 builtins.rs warning_cat_warn: `r` send_kw
 1 builtins.rs warning_cat_warn: `s` new_hash
 1 builtins.rs warning_cat_warn: `w` new_string
@@ -589,6 +599,9 @@
 1 vm.rs missing_error_named: `inspect` call
 1 vm.rs missing_error_named: `r` call
 1 vm.rs missing_error_named: `s` call
+1 vm.rs mix_in: `chain` at
+1 vm.rs mix_in: `k` at
+1 vm.rs mix_in: `kc` at
 1 vm.rs op_super: `args` load_ext
 1 vm.rs op_super: `m` load_ext
 1 vm.rs op_super: `skip` load_ext
