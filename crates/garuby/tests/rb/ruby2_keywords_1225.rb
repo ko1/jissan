@@ -71,6 +71,8 @@ class CZ < C
 end
 t("super without arguments") { h = c.r(h: 1)[0]; z = CZ.new; [z.kro(h), z.kro(h, 2), z.kro(1, h), z.sup(h), z.sup(1, *[h]), z.kr(h)] }
 t("the same Hash to a marked method") { h = c.r(h: 1)[0]; [c.r(*[h])[0].equal?(h), c.pos(*[h])[0].equal?(h), c.send(:r, *[h])[0].equal?(h), c.send(*[:pos, h])[0].equal?(h)] }
+class BlkP; ruby2_keywords define_method(:db) { |x = 9, *a, &b| [x, m?(a.last), b&.call] }; end
+t("a block with &b") { [proc { |*a, &b| [m?(a.last), a] }.ruby2_keywords.call(1, h: 1), BlkP.new.db(1, h: 2), BlkP.new.db(1, 2, h: 2) { 3 }] }
 t("inspect") { [c.method(:r), c.method(:r1), C.instance_method(:fwd)].map { |m| m.inspect[/\(.*?\) /] } }
 def ek(k: 0) = yield(k)
 t("to_enum, Fiber#resume, Hash.new, filter_map") { [to_enum(:ek, k: 5).to_a, enum_for(:ek, k: 6).next, Fiber.new { |*a, **o| [a, o] }.resume(1, k: 1), (Hash.new(k: 10) rescue $!.message), Hash.new(3, capacity: 5)[1], Hash.new(capacity: 5), Hash.new({ k: 1 })[0], { k: 1 }.filter_map { _1 }, { k: 1 }.filter_map { |k, v| v }, (Class.new(Class) rescue 0), (eval("class CC1 < Class; end") rescue $!.message)] }

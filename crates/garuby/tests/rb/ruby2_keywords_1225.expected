@@ -31,6 +31,7 @@ emptied: [true, [[1], {}], [1], [1, 0], 2, 1, [1]]
 before an empty splat: [[{h: 1}, [], {}], [1, [{h: 1}], {}], [{h: 1}, {}], [{h: 1}, [], {}], [{h: 1}, [], {}], [nil, [], {h: 1}], [1, [], {h: 1}], [1, [], {h: 1}], [{h: 1}, [2], {h: 1}], true]
 super without arguments: [[{h: 1}, [], {}], [{h: 1}, [2], {}], [1, [], {h: 1}], [{h: 1}, [], {}], [1, [{h: 1}], {}], [[], {h: 1}]]
 the same Hash to a marked method: [true, false, true, false]
+a block with &b: [[true, [1, {h: 1}]], [1, true, nil], [1, true, 3]]
 inspect: ["(*a) ", "(x, y=..., *a, &b) ", "(m, *a, &b) "]
 to_enum, Fiber#resume, Hash.new, filter_map: [[5], 6, [[1], {k: 1}], "unknown keyword: :k", 3, {}, {k: 1}, [[:k, 1]], [1], 0, "can't make subclass of Class"]
 other keys: ArgumentError: unknown keyword: "s"
