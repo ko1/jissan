@@ -6,7 +6,7 @@ use crate::enc::{self, Enc};
 use crate::strings::{Own, own};
 use crate::vm_str::Builder;
 use crate::builtins::{Rec, check_funcall_arg, int_at, num2long, operand_name, rec_enter, rec_leave};
-use crate::regexp_stub::RegexpData;
+use crate::regexp::RegexpData;
 use crate::insn::{BinaryOp, intern};
 use crate::value::{ClassId, Kind, Value};
 use crate::vm::{Args, Builtin, Method, NO_BLOCK, Result, Vm, err};

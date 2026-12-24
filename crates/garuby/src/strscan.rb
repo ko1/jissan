@@ -1,14 +1,12 @@
 # StringScanner, loaded by `require "strscan"`.  Positions are bytes.  A pattern is matched
-# against the rest of the string, so \A and ^ match at the scan pointer (CRuby's default,
-# non-fixed-anchor mode).
+# against the rest of the string, so \A and ^ match at the scan pointer, but with fixed_anchor.
+# The MatchData `@m` has the text from `@base` to the end of the match (regexp/mod.rs `__scan`).
 class ScanError < StandardError; end
 
 class StringScanner
   Error = ScanError
   Version = "3.1.6"
   Id = "$Id$"
-
-  @@anchored = {}
 
   def self.must_C_version = self
 
@@ -132,10 +130,10 @@ class StringScanner
 
   def matched? = !@m.nil?
   def matched = @m && @m[0]
-  def matched_size = @m && @m[0].bytesize
+  def matched_size = @m && @m.byteend(0) - @m.bytebegin(0)
 
-  def pre_match = @m && @string.byteslice(0, @prev + @m.pre_match.bytesize)
-  def post_match = @m && @m.post_match
+  def pre_match = @m && @string.byteslice(0, @base + @m.bytebegin(0))
+  def post_match = @m && @string.byteslice(@base + @m.byteend(0)..)
 
   def [](i)
     return nil unless @m
@@ -173,37 +171,36 @@ class StringScanner
 
   # A MatchData of a literal piece (getch, get_byte) for matched / pre_match / [].
   def __set_literal(c)
-    @prev = @pos
+    @prev = @base = @pos
     @m = c.__send__(:__whole_match)
   end
 
   def __do(re, advance, ret_str, head, _)
-    r = rest
     re = re.to_str if !re.is_a?(String) && !re.is_a?(Regexp) && re.respond_to?(:to_str)
     if re.is_a?(String)
-      if head
-        return (@m = nil) unless r.start_with?(re)
-      else
-        return (@m = nil) unless r.include?(re)
-      end
-      re = Regexp.new(Regexp.escape(re))
+      i = head ? (@string.byteslice(@pos, re.bytesize) == re ? @pos : nil) : @string.byteindex(re, @pos)
+      return (@m = nil) unless i
+      @prev = @pos
+      @base = i
+      @m = re.__send__(:__whole_match)
+      len = i + re.bytesize - @pos
+      s = @string.byteslice(@pos, len) if ret_str
+      @pos += len if advance
+      return ret_str ? s : len
     elsif !re.is_a?(Regexp)
       raise TypeError, "wrong argument type #{re.class} (expected Regexp)"
     end
-    if head
-      re = (@@anchored[re] ||= Regexp.new("\\A(?:#{re.source})", re.options))
-    end
-    # (the rest may start in a character: only the whole String must not be broken)
-    re.match?(@string) unless ok = @string.valid_encoding?
-    m = ok ? re.__send__(:__match_rest, r) : re.match(r)
+    m = re.__send__(:__scan, @string, @pos > @string.bytesize ? (return @m = nil) : @pos, head, @fixed_anchor)
     unless m
       @m = nil
       return nil
     end
     @prev = @pos
     @m = m
-    len = m.pre_match.bytesize + m[0].bytesize
+    @base = @fixed_anchor ? 0 : @pos
+    len = @base + m.byteend(0) - @pos
+    s = @string.byteslice(@pos, len) if ret_str
     @pos += len if advance
-    ret_str ? r.byteslice(0, len) : len
+    ret_str ? s : len
   end
 end

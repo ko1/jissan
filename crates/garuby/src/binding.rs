@@ -104,11 +104,16 @@ fn eval(vm: &mut Vm, a: &Args, src: Own, w: Where, file_at: usize, under: Option
     let file = if a.argc > file_at && vm.arg(a, file_at) != Value::NIL { Some(String::from_utf8_lossy(&str_bytes_at(vm, a, file_at)?).into_owned()) } else { None };
     let line = if a.argc > file_at + 1 { int_at(vm, a, file_at + 1)? } else { 1 };
     // From here to the allocation of the new environment nothing allocates: `d` holds.
-    let d = binding_at(vm, a, w, under).expect("eval is called from Ruby code");
+    let mut d = binding_at(vm, a, w, under).expect("eval is called from Ruby code");
     // The default name is of the place of the eval, not of the Binding (CRuby's eval_default_path).
     let at = if w == Where::Caller { Some(d) } else { vm.caller_binding() };
     let path = file.unwrap_or_else(|| at.map_or_else(|| "(eval)".to_string(), |at| format!("(eval at {}:{})", vm.files[at.file as usize], at.line)));
     let (unit, size) = compile_in(vm, &d, src.str(), &path, line, Vec::new())?;
+    if !unit.warnings.is_empty() {
+        // (`Warning.warn` may be the program's: `d` is read again)
+        vm.unit_warnings(unit, a.top())?;
+        d = binding_at(vm, a, w, under).expect("eval is called from Ruby code");
+    }
     if w != Where::Caller && !unit.refined.is_empty() {
         let b = if let Where::Arg(i) = w { vm.arg(a, i) } else { vm.recv(a) };
         vm.eval_unit_scope(d.cref, unit.main, Some(b));

@@ -327,6 +327,8 @@ impl CheckMatchType {
 
 /// The bit of `NewString`'s literal index for a frozen literal (`# frozen_string_literal: true`).
 pub const FROZEN_STRING: u32 = 1 << 31;
+/// `get_global` of this and a number is a Regexp literal: the same object at each evaluation.
+pub const REGEXP_LITERAL: &str = "$re#";
 
 #[derive(Clone, Debug)]
 pub enum Insn {

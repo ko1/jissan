@@ -24,7 +24,7 @@ fn of(vm: &Vm, v: Value) -> Option<Of> {
         let o = crate::builtins::sym_own(s);
         return Some(Of::Other(o.tag.enc()));
     }
-    crate::regexp_stub::encoding_of(vm, v).map(|e| Of::Other(e))
+    crate::regexp::encoding_of(vm, v).map(|e| Of::Other(e))
 }
 
 pub(crate) fn natives(vm: &mut Vm) {

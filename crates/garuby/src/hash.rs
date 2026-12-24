@@ -8,7 +8,7 @@
 use crate::array::Pieces;
 use crate::enc::{Enc, Str};
 use crate::builtins::{HashWalk, Rec, hash_rec_enter, hash_rec_leave, rec_enter, rec_leave};
-use crate::regexp_stub::RegexpData;
+use crate::regexp::RegexpData;
 use crate::insn::intern;
 use crate::value::{ClassId, Kind, Value, symbol_inspect};
 use crate::vm::{Args, Builtin, Method, NO_BLOCK, Result, Vm, err};

@@ -910,6 +910,9 @@ pub struct Vm<'p> {
     ext_loaded: bool,
     /// late.rb is loaded: a stub kept by an alias (lazy.rb `SUPER_METHODS`) does not load it again.
     pub(crate) late_loaded: bool,
+    pub(crate) regexp_loaded: bool,
+    /// The Regexp literals of the program: source, encoding, options (`regexp_literal`).
+    regexps: Vec<(&'p [u8], Tag, u8)>,
     pub(crate) pack_loaded: bool,
     pub(crate) lazy_loaded: bool,
     pub(crate) enumx_loaded: bool,
@@ -1011,6 +1014,8 @@ impl<'p> Vm<'p> {
             encoding: None,
             ext_loaded: false,
             late_loaded: false,
+            regexp_loaded: false,
+            regexps: Vec::new(),
             pack_loaded: false,
             lazy_loaded: false,
             enumx_loaded: false,
@@ -1097,6 +1102,7 @@ impl<'p> Vm<'p> {
         self.sites.extend_from_slice(&u.sites);
         self.class_defs.extend_from_slice(&u.class_defs);
         self.strings.extend(u.strings.iter().map(|(s, t)| (&s[..], *t)));
+        self.regexps.extend(u.regexps.iter().map(|(s, t, f)| (&s[..], *t, *f)));
         self.sigs.extend(u.sigs.iter().map(|(&k, v)| (k, v.clone())));
         self.files.push(u.path.clone());
         let empty = Cache { serial: 0, class: ClassId::OBJECT, method: Method::AttrReader(Sym(0)), fast: 0, nargs: 0, args: 0 };
@@ -1107,6 +1113,17 @@ impl<'p> Vm<'p> {
         if !u.refined.is_empty() {
             self.add_refined_funcs(&u.refined);
         }
+    }
+
+    /// The warnings of the unit's Regexp literals.
+    pub(crate) fn unit_warnings(&mut self, u: &Unit, top: usize) -> Result<()> {
+        for (line, msg, verbose) in &u.warnings {
+            let v = self.global(intern("$VERBOSE"));
+            if v == Value::TRUE || !verbose && v != Value::NIL {
+                self.warning_warn(format!("{}:{line}: warning: {msg}\n", u.path), top)?;
+            }
+        }
+        Ok(())
     }
 
     /// Runs the top level `main` of a unit with its frame at register `base`: `self` is main,
@@ -2543,6 +2560,9 @@ impl<'p> Vm<'p> {
         if !self.late_loaded && matches!(mid.name().as_str(), "collect_concat" | "cycle" | "zip" | "sum" | "__enum_sum" | "with_object" | "each_with_index" | "values_at" | "product" | "at_exit" | "nonzero?" | "to_int" | "`" | "clone" | "__round_kw" | "__step_generic") {
             crate::structs::load_late(self, top)?;
         }
+        if !self.regexp_loaded && matches!(mid.name().as_str(), "named_captures" | "deconstruct_keys" | "match_length" | "integer_at" | "values_at" | "try_convert") {
+            crate::regexp::load(self, top)?;
+        }
         if !self.pack_loaded && matches!(mid.name().as_str(), "unpack" | "unpack1") {
             crate::structs::load_pack(self, top)?;
         }
@@ -3339,7 +3359,7 @@ impl<'p> Vm<'p> {
             DefinedType::Gvar => {
                 let e = self.global_entry(name);
                 if e == name {
-                    if let Some(d) = crate::regexp_stub::special_defined(self, e) {
+                    if let Some(d) = crate::regexp::special_defined(self, e) {
                         return d;
                     }
                 }
@@ -3821,6 +3841,13 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     fn global_miss(&mut self, name: Sym, top: usize) -> Result {
+        if let Some(i) = name.name().strip_prefix(crate::insn::REGEXP_LITERAL) {
+            // A Regexp literal evaluated for the first time: one object from now on.
+            let (src, tag, flags) = self.regexps[i.parse::<usize>().expect("a number")];
+            let v = crate::regexp::literal(self, src, tag, flags)?;
+            self.globals.insert(name, v);
+            return Ok(v);
+        }
         // `$VERBOSE = true`: reading a global that is not defined warns (CRuby -w).
         if self.global(intern("$VERBOSE")) == Value::TRUE && !self.defined(DefinedType::Gvar, Value::NIL, name, Value::NIL) {
             let mut msg = String::new();
@@ -3848,9 +3875,9 @@ impl<'p> Vm<'p> {
             Some(&t) if t == self.errinfo_sym => self.ec.errinfo,
             Some(&t) => match self.globals.get(&t) {
                 Some(&v) => v,
-                None => crate::regexp_stub::special_global(self, t).unwrap_or(Value::NIL),
+                None => crate::regexp::special_global(self, t).unwrap_or(Value::NIL),
             },
-            None => crate::regexp_stub::special_global(self, name).unwrap_or(Value::NIL),
+            None => crate::regexp::special_global(self, name).unwrap_or(Value::NIL),
         }
     }
 

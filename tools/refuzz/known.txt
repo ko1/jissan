@@ -1,0 +1,1 @@
+# A pattern of the line of case.rb (CRuby's), a tab, why it is not a mistake.

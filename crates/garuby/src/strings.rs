@@ -145,7 +145,7 @@ pub fn define(vm: &mut Vm) {
     });
     vm.def(string, "start_with?", -1, |vm, a| {
         for i in 0..a.argc {
-            let hit = match crate::regexp_stub::start_with(vm, &a, i)? {
+            let hit = match crate::regexp::start_with(vm, &a, i)? {
                 Some(hit) => hit,
                 None => {
                     let o = str_value_at(vm, &a, i)?;
@@ -277,7 +277,7 @@ fn natives(vm: &mut Vm) {
         Ok(vm.new_string_part(ClassId::STRING, vm.recv(&a), from, from + n, false))
     });
     // The MatchData of the whole receiver, which may be broken (strscan.rb).
-    vm.def_private(string, "__whole_match", 0, |vm, a| Ok(crate::regexp_stub::whole_match(vm, &a)));
+    vm.def_private(string, "__whole_match", 0, |vm, a| Ok(crate::regexp::whole_match(vm, &a)));
     // The bytes of `s` at byte `pos` of the receiver, whatever the two encodings (an IO's write).
     vm.def_private(string, "__bput", 2, |vm, a| {
         let pos = num2long(vm, &a, 0)?;
@@ -840,7 +840,7 @@ fn pad(vm: &mut Vm, a: &Args, left: bool, right: bool) -> Result {
     Ok(vm.new_string_tagged(ClassId::STRING, &out, Tag::new(e, cr)))
 }
 
-/// String#split without a Regexp (that is regexp_stub.rs's).
+/// String#split without a Regexp (that is regexp.rs's).
 fn split(vm: &mut Vm, a: Args) -> Result {
     if a.argc > 2 {
         return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..2)", a.argc));
@@ -848,9 +848,9 @@ fn split(vm: &mut Vm, a: Args) -> Result {
     let lim = if a.argc > 1 { int_at(vm, &a, 1)? } else { 0 };
     let sep = if a.argc > 0 { vm.arg(&a, 0) } else { Value::NIL };
     let regexp = vm.heap.is_a(sep, crate::heap::Kind::Regexp);
-    let plain = crate::regexp_stub::split_as_string(vm, sep);
+    let plain = crate::regexp::split_as_string(vm, sep);
     if regexp && lim != 1 && plain.is_none() {
-        return crate::regexp_stub::split(vm, &a, lim);
+        return crate::regexp::split(vm, &a, lim);
     }
     // nil and " " split at runs of whitespace (awk); `$;` is not looked at.
     let sep = if sep == Value::NIL {
