@@ -1,0 +1,10 @@
+cr: [true, false, true, true, false, false, false, true, true, true, false, false, false, true]
+cs: [true, true, true, false]
+warm: [true, false, :y, :n]
+redef: [true, :y, true, true, true, false, false]
+log: 14
+log_first: [[2, 3], [3, 5], [2, 3], [3, 5]]
+nil: [false, :n, false]
+sort: [[1, 2, 3], 3, ["a", "b"]]
+s<=>
+ssort: ["a", "b"]

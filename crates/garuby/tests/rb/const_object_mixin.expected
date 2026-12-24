@@ -1,0 +1,34 @@
+pre: "NameError: uninitialized constant Mod::K"
+pre2: "NameError: uninitialized constant A::K"
+hot0: [:own]
+k: 1
+q: 2
+k2: :own
+hot1: [:own]
+hotk: [1]
+ak: 1
+aq: 2
+ak2: :p
+cg: 1
+cgq: 2
+cd: true
+cd2: true
+cdA: true
+cgA: 1
+cgA2: "NameError: uninitialized constant A::K"
+cgM: "NameError: uninitialized constant Mod::K"
+mod2: 1
+objK: 1
+aob: "NameError: uninitialized constant A::Object"
+aobj: "NameError: uninitialized constant A::KK"
+mstr: String
+src: 4
+mod_str: "NameError: uninitialized constant Mod::String"
+modK: "NameError: uninitialized constant Mod::K"
+cnst: false
+evalK: 1
+ofm: 1
+dm: nil
+dA: "constant"
+hot3a: [:none]
+hot3b: [:r]

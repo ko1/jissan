@@ -6,6 +6,12 @@
 
 - [x] `[P1][M]` 要旨: 同じ object の検査と読みの使い回し（O5 の後半、docs/jit.md 5.14「Not done」）。いまは op ごとに shape / class を検査して、外れたら helper に行くので、後ろのコードが検査の結果に頼れない。検査を KASSAN の guard にして `jit/opt/` の事実にする。docs/jit-opt.md 12。block の body と `Jit::poly` の関数の `self` も、最初の 1 回の後は検査しない。
 - [x] Optcarrot ⑦ `render_pixel` の inline 化: clone の上限を 48 / 480 から 56 / 800 命令に（docs/jit-inline.md 7）
+## 2026-12-24 sem-2（言語の意味、照合先 CRuby master）
+
+- [x] `[P2]` `Object` に include / prepend した module の定数が module の中・`A::K`・`const_get`・`const_defined?`・`const_source_location` から見えない: 検索を `const_owner_from` 1 つにした（JIT の `lookup_const_now` も通る）。tests/rb/const_object_mixin.rb
+- [x] `[P3]` Integer の Range の `===` / `cover?`、sort が再定義した `Integer#<=>` / `String#<=>` を呼ばない（`<=>` を `redefined` の演算に、`BOP_CMP`）。`cover?(range)` が false を返す誤り。tests/rb/range_eqq_cmp.rb
+- [x] `[P3]` `extend` 済みの module に後から `prepend` / `include` すると singleton の `ancestors` が足りない・順番が違う（superclass を見ない、後の prepend が先）。tests/rb/mixin_propagate.rb
+- [x] `[P2]` rubyharness `garuby_*_1224` の (2) `Integer#divmod(±Infinity)`、(5) `Proc#clone(freeze:)`、(6) Float の幅・index が RangeError、Struct#select が `each` を呼ぶ。`Module#name` が singleton class で nil。tests/rb/numeric_args_edges.rb、singleton_name.rb
 
 ## 2026-12-24 gate-2（試験の道具）
 

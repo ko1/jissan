@@ -480,6 +480,9 @@ const FLOAT_PROFILE_FLAG: u16 = 1 << 15;
 /// The operators with a Float case (`flo_op`).
 const FLONUM_OPS: [BinaryOp; 8] = [BinaryOp::Plus, BinaryOp::Minus, BinaryOp::Mult, BinaryOp::Div, BinaryOp::Lt, BinaryOp::Le, BinaryOp::Gt, BinaryOp::Ge];
 const STRING_FLAG: u16 = 1 << 2;
+/// The classes `cmp_builtin` asks about.
+pub(crate) const INT_CMP: u16 = INTEGER_FLAG;
+pub(crate) const STR_CMP: u16 = STRING_FLAG;
 const ARRAY_FLAG: u16 = 1 << 3;
 const HASH_FLAG: u16 = 1 << 4;
 const SYMBOL_FLAG: u16 = 1 << 5;
@@ -487,13 +490,14 @@ const NIL_FLAG: u16 = 1 << 6;
 const TRUE_FLAG: u16 = 1 << 7;
 const FALSE_FLAG: u16 = 1 << 8;
 /// The operators of `Vm::redefined`, by the number of their name (insn.rs): those of `BinaryOp`
-/// (by `as usize`), then `!`, `[]=`, `size`, `length` and `to_s`.
+/// (by `as usize`), then `!`, `[]=`, `size`, `length`, `to_s` and `<=>`.
 const BOP_NOT: usize = BinaryOp::ALL.len();
 const BOP_ASET: usize = BOP_NOT + 1;
 const BOP_SIZE: usize = BOP_ASET + 1;
 const BOP_LENGTH: usize = BOP_SIZE + 1;
 const BOP_TO_S: usize = BOP_LENGTH + 1;
-const NBOPS: usize = BOP_TO_S + 1;
+pub(crate) const BOP_CMP: usize = BOP_TO_S + 1;
+const NBOPS: usize = BOP_CMP + 1;
 
 /// The Float case of a binary `opt_*` op, as the builtin does it (`run`, `opt_float`,
 /// `jit_step`).  None: the result has no flonum, or the op has no such case.
@@ -1648,19 +1652,17 @@ impl<'p> Vm<'p> {
         Ok(self.eval_scopes.get(&cref).copied().unwrap_or(self.crefs[cref as usize].0))
     }
 
-    /// The constant `name` of `c` or its ancestors (Object's too if `c` is a module).
+    /// The constant `name` of `c` or its ancestors (Object's, and what is mixed into it, too if `c` is a module).
     fn const_in_ancestors(&self, c: ClassId, name: Sym) -> Option<Value> {
-        let found = self.const_ancestors(c).into_iter().find_map(|a| self.classes[a.0 as usize].constants.get(&name).copied());
-        if found.is_none() && self.classes[c.0 as usize].is_module {
-            return self.classes[ClassId::OBJECT.0 as usize].constants.get(&name).copied();
-        }
-        found
+        let o = self.const_owner_from(c, name, false)?;
+        self.classes[o.0 as usize].constants.get(&name).copied()
     }
 
-    /// `c::name`: the constant of `c` or its ancestors up to Object, past it only if `c` is
-    /// Object (CRuby's `exclude`: no top-level constant through `A::B`).
+    /// `c::name`: the constant of `c` or its ancestors, but not Object's own (CRuby's `exclude`:
+    /// no top-level constant through `A::B`; what is mixed into Object is found).
     fn const_from(&self, c: ClassId, name: Sym) -> Option<Value> {
-        self.const_ancestors(c).into_iter().take_while(|&a| a != ClassId::OBJECT || c == ClassId::OBJECT).find_map(|a| self.classes[a.0 as usize].constants.get(&name).copied())
+        let o = self.const_owner_from(c, name, true)?;
+        self.classes[o.0 as usize].constants.get(&name).copied()
     }
 
     /// The class whose constant `name` a lexical reference in `cref` finds.
@@ -1678,17 +1680,20 @@ impl<'p> Vm<'p> {
         self.const_owner_from(self.crefs[cref as usize].0, name, false)
     }
 
-    /// The class whose constant `name` is found from `c`: its ancestors (`strict`: up to Object, as `c::name`), and Object's for a module.
+    /// The class whose constant `name` is found from `c`: the first of its ancestors that has it
+    /// (`strict`, as `c::name`: none if that is Object, unless `c` is Object); for a module (not
+    /// `strict`) then Object and its ancestors (CRuby's rb_const_search).
     #[cold]
     #[inline(never)]
     pub(crate) fn const_owner_from(&self, c: ClassId, name: Sym, strict: bool) -> Option<ClassId> {
-        let mut chain = self.const_ancestors(c);
-        if strict {
-            chain.truncate(chain.iter().position(|&a| a == ClassId::OBJECT && c != ClassId::OBJECT).unwrap_or(chain.len()));
-        } else if self.classes[c.0 as usize].is_module {
-            chain.push(ClassId::OBJECT);
+        let has = |a: &ClassId| self.classes[a.0 as usize].constants.contains_key(&name);
+        if let Some(a) = self.const_ancestors(c).into_iter().find(has) {
+            return if strict && a == ClassId::OBJECT && c != ClassId::OBJECT { None } else { Some(a) };
         }
-        chain.into_iter().find(|&a| self.classes[a.0 as usize].constants.contains_key(&name))
+        if !strict && self.classes[c.0 as usize].is_module {
+            return self.const_ancestors(ClassId::OBJECT).into_iter().find(has);
+        }
+        None
     }
 
     /// CRuby's rb_const_warn_if_deprecated: "constant A::B is deprecated" (category :deprecated); `site`: a syntactic reference.
@@ -1716,7 +1721,7 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     fn private_const_owner(&self, c: ClassId, name: Sym) -> Option<ClassId> {
-        let owner = self.const_ancestors(c).into_iter().take_while(|&a| a != ClassId::OBJECT || c == ClassId::OBJECT).find(|&a| self.classes[a.0 as usize].constants.contains_key(&name))?;
+        let owner = self.const_owner_from(c, name, true)?;
         self.classes[owner.0 as usize].constants.is_private(name).then_some(owner)
     }
 
@@ -1894,7 +1899,7 @@ impl<'p> Vm<'p> {
         // is not rb_const_search)
         let mut from = if inherit { self.const_order(c, true) } else { vec![c] };
         if inherit && self.classes[c.0 as usize].is_module {
-            from.push(ClassId::OBJECT);
+            from.extend(self.const_order(ClassId::OBJECT, true));
         }
         let k = from.into_iter().find(|&a| self.classes[a.0 as usize].constants.contains_key(&name))?;
         Some(self.const_places.get(&(k, name)).map(|&(file, line)| (self.files[file as usize].clone(), line)))
@@ -1941,7 +1946,7 @@ impl<'p> Vm<'p> {
         if chain.contains(&c) {
             return err(ClassId::ARGUMENT_ERROR, if prepend { "cyclic prepend detected" } else { "cyclic include detected" });
         }
-        self.insert_mixins(c, &chain, 0, prepend);
+        self.insert_mixins(c, &chain, 0, prepend, true);
         if self.classes[c.0 as usize].is_module {
             for k in 0..self.classes.len() {
                 let k = ClassId(k as u32);
@@ -1949,12 +1954,19 @@ impl<'p> Vm<'p> {
                     continue;
                 }
                 let kc = &self.classes[k.0 as usize];
+                // (a prepend goes before the ones `c` has already, which `k` has before `c`)
+                let at = |list: &[ClassId], i: usize| {
+                    if !prepend {
+                        return i + 1;
+                    }
+                    self.classes[c.0 as usize].prepends.iter().filter_map(|p| list.iter().position(|x| x == p)).filter(|&j| j < i).min().unwrap_or(i)
+                };
                 if let Some(i) = kc.includes.iter().position(|&x| x == c) {
-                    let at = if prepend { i } else { i + 1 };
-                    self.insert_mixins(k, &chain, at, false);
+                    let at = at(&kc.includes, i);
+                    self.insert_mixins(k, &chain, at, false, false);
                 } else if let Some(i) = kc.prepends.iter().position(|&x| x == c) {
-                    let at = if prepend { i } else { i + 1 };
-                    self.insert_mixins(k, &chain, at, true);
+                    let at = at(&kc.prepends, i);
+                    self.insert_mixins(k, &chain, at, true, false);
                 }
             }
         }
@@ -1971,8 +1983,11 @@ impl<'p> Vm<'p> {
         Ok(())
     }
 
-    /// Inserts `chain` into the includes (prepends) of `c` from the index `at`.
-    fn insert_mixins(&mut self, c: ClassId, chain: &[ClassId], mut at: usize, prepend: bool) {
+    /// Inserts `chain` into the includes (prepends) of `c` from the index `at`.  `search_super`
+    /// (an `include` into `c` itself): a module `c`'s superclasses have is skipped; not for what
+    /// is passed on from a module (CRuby's include_modules_at: it then looks no further than
+    /// `c`'s own prepends).
+    fn insert_mixins(&mut self, c: ClassId, chain: &[ClassId], mut at: usize, prepend: bool, search_super: bool) {
         let sup = self.classes[c.0 as usize].superclass;
         let in_supers = |vm: &Self, x: ClassId| sup.is_some_and(|s| vm.subclass_of(s, x));
         for &x in chain {
@@ -1982,7 +1997,7 @@ impl<'p> Vm<'p> {
                 at = at.max(i + 1);
                 continue;
             }
-            if !prepend && (other.contains(&x) || in_supers(self, x)) {
+            if !prepend && (other.contains(&x) || search_super && in_supers(self, x)) {
                 continue;
             }
             let k = &mut self.classes[c.0 as usize];
@@ -5629,7 +5644,7 @@ impl<'p> Vm<'p> {
         };
         if r.is_object() {
             let class = self.heap.class(r);
-            if class == ClassId::RANGE && x.is_fixnum() && own(class, class) {
+            if class == ClassId::RANGE && x.is_fixnum() && self.redefined[BOP_CMP] & INTEGER_FLAG == 0 && own(class, class) {
                 // `Range#cover?` of Integers (`array::compare_or_none`)
                 let (b, e, excl) = self.heap.range(r)?;
                 let int = |v: Value| v == Value::NIL || v.is_fixnum();
@@ -5651,6 +5666,10 @@ impl<'p> Vm<'p> {
             _ => self.is_plain_eq(r).then_some(r == x),
         }
     }
+
+    /// `<=>` is the builtin's for the class of the flag (`INT_CMP`, `STR_CMP`).
+    #[inline(always)]
+    pub(crate) fn cmp_builtin(&self, flag: u16) -> bool { self.redefined[BOP_CMP] & flag == 0 }
 
     /// `v` is nil, true, false or a Symbol whose `===` and `==` are the builtins (the same object).
     #[inline(always)]
