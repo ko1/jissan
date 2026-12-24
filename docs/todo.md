@@ -171,10 +171,23 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 
 ## テストと道具
 
-- [ ] `[P1][M]` 要旨: ruby/spec と btest を定期に流す（docs/tests.md「CRuby 自身のテスト」、2026-12-24 に初めて流した。`tools/upstream/run.rb`）。次: (1) file ごとの基準の表を置き、減ったら落とす段を `tools/gate.sh` に足す（koruby の `tools/spec_sweep/gate.rb` の形）。(2) 失敗のうち値が違うもの（mspec の FAILED 1,462 件）を仕分けて直す順を決める。(3) 1 つの機能が無いために file ごと読めない 213 本（`fork`・`autoload`・`refine`・`main.public` ほか）。
-- [ ] `[P2][S]` 要旨: rubyharness の `run_specs.rb` は garuby の Rust panic（終了コード 101）を crash と数えず、標準出力が合えば PASS にする（確認 12-24、偽の処理系で再現）。`tools/gate.sh` は wrapper で数えるが、素の `make test` では見えない。共有の道具なので、koruby・saruby の lead と決めて直す（`--panic-status 101` のような引数の案）。
-- [ ] `[P2][S]` 要旨: tests/rb の `.expected` のうち 3 本（`fiber_builtin`・`stdio_lazy`・`stringio`）が、いまの CRuby master（97ba7325bc）の出力と違う（確認 12-24）。CRuby が変わったのか、作ったときから違うのかを見て直す。全部を流し直す点検を `tools/` に置く。
-- [ ] `[P2][M]` 要旨: 関門の make test の比較を、合計の行数でなく file ごとにする（koruby の `ab_cmp.rb`）。いまは、増えた PASS が減った PASS を隠す。
+- [ ] `[P1][M]` 要旨: ruby/spec の失敗を減らす（段は関門に入った: docs/tests.md「関門の段」、基準は `tools/upstream/baseline/`）。(1) 値が違うもの（mspec の FAILED 約 1,460 件）を仕分けて直す順を決める。(2) 読み込めない 274 本の足りないもの（次の項目）。(3) 基準を上げる（直したら `ruby tools/upstream/baseline.rb raise` を流して commit）。
+- [ ] `[P1][M]` 要旨: ruby/spec の読み込めないファイル（例が 0 個。language と core の 274 本、CRuby ではこの 274 本に 4,459 例。2026-12-24、garuby 7083a45・CRuby 97ba7325bc）を、足りないもの別に。少ない手間で多く動く順（左の数は「ファイル数 / CRuby の例の数」）。1 つ直すと次の足りないものが出るので、例の数は上限。**[builtin]** の印は CLAUDE.md の「builtin は増やさない」に当たりうるもの（lead が user に聞く）。
+  1. `Kernel#fork`（private、`public :fork` が fixture に出る）が無い: **89 / 1,809**。S。`fork` は今 NameError（確認 12-24）。private メソッドを置いて NotImplementedError を上げれば load は通る（CRuby の fork 無しの機械と同じ）。**[builtin]**（stub）
+  2. `deprecate_constant` の後で `Math` が消える（上の `[P1][S]`）: **27 / 220**。S。builtin ではなくバグ
+  3. `define_method(:now, &Time.method(:now))`（`Method#to_proc` の block を `define_method` へ）: **6 / 247**。S〜M。core/time の fixture。言語の機能
+  4. `Module#autoload` / `Kernel#autoload`（`autoload?` も）: **66 / 870**。M。**[builtin]**（遅延 require の仕組み）
+  5. `Errno::ENOTEMPTY`・`ECHILD` などの定数: **16 / 116**。S。**[builtin]**（定数だけ）
+  6. トップレベルの `public` / `private` / `define_method` / `include`（`main` の singleton）と `attr`: **8 / 128**。S。言語の機能
+  7. `refine`・`Module#refine`: **8 / 88**。L（Not there）。**[builtin]**
+  8. `FileTest` module、`File::Stat#chardev?` ほか: **16 / 91**。S。**[builtin]**
+  9. `Process.euid` / `uid`、`Process.waitall`: **15 / 85**。S。**[builtin]**
+  10. `Marshal`: **2 / 481**（dump・load の本体。ほかに Marshal を使うファイルも）。L。**[builtin]**
+  11. 残り: `Method#parameters` の eval の SyntaxError（1 / 53）、`require 'fcntl'`・`etc`・`io/nonblock`（3 / 66）、`Encoding.aliases`・`__callee__`（2 / 25）、`$&` の encoding（1 / 172、encoding が無い）、`Dir#fileno`・`close` ほか（13 / 12）
+- [ ] `[P1][S]` 要旨: `$stdout = $stderr`（STDERR という IO）の後の `p` / `puts` / `print` が STDOUT に出る（確認 12-24、CRuby master 97ba7325bc・koruby・saruby は STDOUT に何も出さない。garuby だけの誤り）。`$stdout.puts` は STDERR に行く。再現は rubyharness `t/hand/garuby_stdout_is_stderr_1224.rb`（commit cc6a5d0）。
+- [ ] `[P2][S]` 要旨: `StringIO#gets("")`（段落モード）が改行を 1 つ多く返す（確認 12-24）: `StringIO.new("p1\n\n\np2\nx\n\n")` の `gets("")` が actual `"p1\n\n\n"` / expected `"p1\n\n"`。saruby も同じ（koruby は正しい）。再現は rubyharness `t/hand/garuby_stringio_paragraph_1224.rb`。tests/rb の `stringio` からは外した。
+- [ ] `[P3][S]` 要旨: `Array#sort` が比較を呼ぶ順と回数は CRuby の実装で、garuby は CRuby の少し前のものと同じ（3 要素 `[3, 1, 2]` で CRuby master は比較の順が変わった）。決まりではないので合わせなくてよい見込み。tests/rb の `fiber_builtin` は順・回数に依らない形にした。
+- [ ] `[P2][S]` 要旨: rubyharness の `run_specs.rb` は garuby の Rust panic（終了コード 101）を crash と数えず、標準出力が合えば PASS にする（確認 12-24、偽の処理系で再現）。`tools/gate.sh` は wrapper で数えるが、素の `make test` では見えない。共有の道具なので、koruby・saruby の lead と決めて直す。案: `--rc-diff`（終了コードが違うファイルを `RCDIFF <file> actual=<n> expected=<m>` の行と `RCDIFF-TOTAL` で足すだけ。既存の出力と終了コードは 1 byte も変えない。koruby の lead は賛成、saruby の lead は差分待ち。patch は `~/ruby/src/trials/2026-12-24-garuby-tests-doc/run_specs_rcdiff.patch`）。panic（101）はこれに出る。関門の側は panic と、新しく終了コード・例外で終わるファイルを old と比べて落とす。
 - [ ] `[P3][S]` 要旨: `tools/gc_audit.rb --check` が 37 秒かかる（12-24、load 19）。毎回の関門に入っているので、速くする。
 - [ ] `[P2][S]` 要旨: jitfuzz の残り（tools/jitfuzz/README.md）。`GARUBY_JIT_CHECK`・debug build での実行、site で変わる Symbol と `send(*array)`、Regexp / 文字列の eval、見つけた再現を tests/rb に足す仕組みが無い（旧 L44・L57 (6)）。
 - [ ] `[P2][S]` 要旨: rubyharness の runner が死ぬと garuby が孤児で残る。直す patch（`setpriv --pdeathsig KILL`）は rubyharness 側で未適用。patch は前の session の scratch にあったので、残っていなければ作り直す（旧 L508）。

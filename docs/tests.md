@@ -53,13 +53,15 @@ garuby は同じプログラムを何通りもの動かし方（JIT 有り無し
 | 同 `STRESS=1` | GC で動いた後の古い参照 | 同じテスト | `make test STRESS=1` | 17〜26 分（2026-11-27 の記録） | GC・heap・組み込みを触ったら |
 | 同 `JIT=1 STRESS=1` | 機械語が持つ参照 | 同じテスト | `make test JIT=1 STRESS=1` | 未計測 | JIT の割り当て・呼び出しを触ったら |
 | 同 exit stress | side exit の書き戻し | 同じテスト | 関門の段 `mt-exit` | 未計測 | exit・inline 化を触ったら |
+| 同 old と new の行ごとの比較 | 1 行でも PASS から FAIL になったか、新しく途中で落ちるファイルが無いか | `tools/mt_cmp.rb` | make test の段（`--old` があるとき）が自動で | 段に含む（CRuby を数十本流し直す程度） | 毎回 |
 | 同 `GARUBY_NO_OPT=1` | `opt_*` 命令が無くても同じ | 同じテスト | 関門の段 `mt-noopt`・`mt-jitnoopt` | 未計測 | 命令・compiler を触ったら |
 | jitfuzz | CRuby・インタプリタ・JIT の 7 通り・GC stress が同じ結果 | 自作の生成器 | `ruby tools/jitfuzz/run.rb --garuby BIN --out DIR 1 1000` | 1,000 本で 9 分（load 12〜20、2 並列） | JIT・呼び出し・数値を触ったら。merge の**前** |
 | 検査 build | 古い参照を読んだら必ず止まる | tests/rb の `gc_root_*`・`jit_*` | 関門の段 `gcbuild`・`gcmodes` | 13 分（load 10） | GC・heap・割り当てを触ったら |
 | `gc_audit.rb --check` | 古い参照を持ちうる場所が増えていない（静的） | 自作 | `ruby tools/gc_audit.rb --check` | 37 秒（load 19） | 毎回 |
 | Miri | heap の `unsafe` が Rust の決まりを破っていない | heap の単体テスト | `cargo +nightly miri test -p garuby --lib heap::` | 約 17 分（1,033 秒、a4c0fe3、2026-12-23） | `heap/` の `unsafe` を触ったら |
 | Optcarrot の checksum | 大きい実プログラムが正しく動く | mame/optcarrot（書き換えなし） | 関門の段 `checksum` | 14 秒（load 22） | 毎回 |
-| ruby/spec・btest | CRuby 自身のテスト | CRuby の木から | `ruby tools/upstream/run.rb --garuby BIN --out DIR spec` | 下の節 | 2026-12-24 に始めた。関門にはまだ無い |
+| ruby/spec・btest | CRuby 自身のテスト。ファイルごとの基準（`tools/upstream/baseline/`）より悪くなったら落とす | CRuby の木から | 関門の段 `spec`・`btest`・`spec-jit`（閾値 30） | spec 3 分・btest 40 秒・spec-jit 3 分（load 10〜17、並列 2） | 組み込み・compiler・言語を触ったら（`lang`）。`full` にも入っている |
+| tests/rb の `.expected` | 期待値が今の CRuby とまだ同じ | 自作の点検 | 関門の段 `rbexp`（`ruby tools/rb_expected_check.rb`） | 25 秒 | `lang`・`full` |
 | docs の点検 | todo の付け忘れ、命令の表の抜け | 自作 | `ruby tools/check_todo.rb`・`ruby tools/check_bassan_doc.rb` | 1 秒未満 | 毎回 |
 | 命令数 | 遅くなっていない（試験ではないが、出力も確かめる） | 自作のベンチ 12 本 + Optcarrot | `tools/bench_counts.sh --dir DIR OLD NEW` | 約 4 分（2 つの binary、load 22） | 性能・呼び出しを触ったら |
 
@@ -69,7 +71,7 @@ garuby は同じプログラムを何通りもの動かし方（JIT 有り無し
 |---|---|---|
 | 比べる相手の CRuby | `~/ruby/install/master/bin/ruby` | `master.<revision>` への symlink。毎朝の nightly が更新する。2026-12-24 は `8c579c076a`（4.1.0dev） |
 | tests/rb のプログラム | `crates/garuby/tests/rb/*.rb`（428 本、81e8bdc） | garuby の commit |
-| tests/rb の期待値 | 隣の `.expected`（**保存してある**） | 作った日の CRuby の出力。どの版かは書いていない |
+| tests/rb の期待値 | 隣の `.expected`（**保存してある**） | 作った日の CRuby の出力。どの版かは書いていない。**`rbexp` の段が、今の CRuby で流し直して比べる**（2026-12-24 は 97ba7325bc で全部同じ） |
 | make test のテスト | `~/ruby/rubyharness/t/`（別の repo。koruby・saruby と共有） | その時の作業の木。garuby と別に、毎日増える |
 | make test の期待値 | 置いていない | 流すたびに、上の CRuby で同じファイルを流して作る |
 | jitfuzz の生成器 | `tools/jitfuzz/gen.rb`・`focus.rb` | garuby の commit。生成器が変わると、同じ seed でも別のプログラムになる |
@@ -79,7 +81,10 @@ garuby は同じプログラムを何通りもの動かし方（JIT 有り無し
 
 ### 今ある食い違い（2026-12-24）
 
-- **tests/rb の期待値は、作った日の CRuby のもの。** CRuby master が変わっても気づかない。今の master で全部を流し直して比べる段は無い（2026-12-24 に 435 本を手で流し直すと、`fiber_builtin`・`stdio_lazy`・`stringio` の 3 本が違った。todo）。
+- **tests/rb の期待値は、作った日の CRuby のもの。** CRuby master が変わっても気づかない。2026-12-24 に 446 本を流し直すと 3 本が違った（下）。今は `rbexp` の段が毎回流し直す。
+  - `fiber_builtin`: `Array#sort` が比較を呼ぶ順と回数が CRuby で変わった（3 要素で 3 回 → 2 回の例）。順・回数は決まりではないので、試験を「全部が比較で、1 回以上、結果はこれ」の形にした。
+  - `stdio_lazy`: `$stdout = $stderr` の後の `p` は STDERR に出るのが CRuby の挙動。garuby は STDOUT に出す（garuby だけの誤り。koruby・saruby は CRuby と同じ）。試験は `STDOUT.puts` に替え、再現は rubyharness の `garuby_stdout_is_stderr_1224`。
+  - `stringio`: `StringIO#gets("")`（段落モード）が `"p1\n\n\n"` で、CRuby は `"p1\n\n"`（garuby と saruby の誤り）。試験から外し、再現は rubyharness の `garuby_stringio_paragraph_1224`。
 - **make test は rubyharness の作業の木を直接読む。** 別の session が足している途中のファイルも流れ、1 回の途中でも中身が変わる（2026-12-22〜24 に、古い版と新しい版の比較が 3 回これで狂った）。関門の script は、最初に clone して固定する。
 - 照合先は毎朝変わる。日をまたいだ PASS の数は比べられない。変更の前後は、同じ日に 2 つの binary を並べて流す。
 
@@ -89,8 +94,8 @@ CRuby の開発で使われているテストを、garuby に流しているか�
 
 | テスト | 何か | 定期に流しているか | 流した結果 |
 |---|---|---|---|
-| ruby/spec（`spec/ruby`） | Ruby の仕様をメソッドごとに書いたもの。3,859 ファイル（core 2,159、library 1,526、language 80 ほか、8c579c076a） | **いない** | 2026-12-24 に初めて流した（下） |
-| btest（`bootstraptest`） | CRuby をビルドした直後に「まず動くか」を見る、小さいプログラムと期待値の組。test_*.rb 35 本・2,281 件 | **いない** | 2026-12-24 に初めて流した（下） |
+| ruby/spec（`spec/ruby`） | Ruby の仕様をメソッドごとに書いたもの。3,859 ファイル（core 2,159、library 1,526、language 80 ほか、8c579c076a） | **language と core は関門の段 `spec`**（library ほかは流していない） | 下 |
+| btest（`bootstraptest`） | CRuby をビルドした直後に「まず動くか」を見る、小さいプログラムと期待値の組。test_*.rb 35 本・2,281 件 | **関門の段 `btest`** | 下 |
 | test-all（`test/`） | CRuby の一番大きいテスト（test-unit で書かれている） | **いない** | 一度も流していない。garuby には `test/unit` が無く（`cannot load such file -- test/unit`、2026-12-24 に確かめた）、今は 1 本も動かない |
 | rubyharness の `t/cov/cruby`（38 本） | 名前は似ているが CRuby のものではない。koruby の作業が CRuby の `test/ruby` の形で生成したもの | `make test` に入っている | make test の数に含む |
 
@@ -128,11 +133,23 @@ garuby 81e8bdc（`--jit` 無し）、テストは CRuby 8c579c076a のもの。�
 
 - `--jit`（閾値 1）では 652。増えた 3 件は、1 件の上限を 10 秒から 60 秒にすると `--jit` 無しと同じになった（時間切れだった。大きい関数を機械語にするのに時間がかかる）。道具の上限は 60 秒にした。
 - 30 分ほどで両方流せる（ruby/spec は garuby が約 6 分、btest は約 2 分、load 20）。
-- どちらもまだ関門には入れていない。基準の表が無いので「減ったら落とす」ができない（todo `[P1]`）。
+
+### 関門の段（2026-12-24）
+
+`tools/gate.sh` の `spec`・`btest`・`spec-jit`（`full` と `lang`）。ファイルごとの基準は `tools/upstream/baseline/{spec,btest}.tsv`。
+
+- **基準の取り方**: 先頭の行に、取った CRuby の revision（97ba7325bcedeb0cf79703a3cc3b34d60e2725f5）と garuby の commit（7083a45）がある。3 回流して、回ごとに違うファイルは範囲（pass_min〜pass_max）で持つ（`core/random/bytes_spec.rb`・`urandom_spec.rb` の 2 本だけ。乱数）。`ruby tools/upstream/baseline.rb make OUT RUN1.tsv RUN2.tsv ..` で作る。
+- **「通った例」**: 例の数 − 失敗 − エラー（0 未満は 0）。基準より少ないファイル、数が取れなかったファイル、無くなったファイルがあれば FAIL。多いファイルは一覧に出て、**基準を上げる命令**（`ruby tools/upstream/baseline.rb raise BASE RUN.tsv`）が出る。FAIL にはしない。
+- **revision**: 段は、基準の revision の木を `git archive` で取り出して流す（`run.rb --rev`）。照合先の CRuby が毎朝変わっても、テストの中身は動かない。出力に「基準の revision / 今の照合先」を両方書く。`baseline.rb` は、基準と流した結果の revision が違えば比べずに終了コード 2 で止まる。基準を作り直すのは、revision を上げるとき（`~/ruby/src/master` に無い revision は取れない）。
+- **時間切れ**: 悪くなったファイルだけを、並列 1 でもう 1 回流して判定する（負荷で 60 秒の上限をまたぐものを救う）。
+- **`--jit`**: 閾値 30 と 1 のどちらも、基準（`--jit` 無し）との差は **0 ファイル**（spec 2,239・btest 35、2026-12-24）。前に見た閾値 1 の 3 件の差は時間切れで、60 秒の上限になってからは出ていない。
+- 結果（97ba7325bc、garuby 7083a45、`--jit` 無し）: spec は 2,239 ファイルのうち 736 が全部通り（CRuby は 2,226）、22,150 例・失敗とエラー 10,888。btest は 35 本中 10 本、2,281 件・失敗 649。
+- 所要: spec 2〜3 分（2 並列、load 10〜17）、btest 30〜40 秒（閾値 1 では spec 5 分・btest 100 秒）。
+- 確かめたこと（2026-12-24）: 本物の garuby で 3 段とも ok。1 ファイルだけ失敗を 1 つ増やす偽の garuby と、数を出さない偽の garuby で FAIL（下の「関門」）。
 
 ## 何を変えたら何を流すか
 
-`tools/gate.sh` の段で書いた。`quick` = todo などの点検・build の警告 0・cargo test・checksum・fuzzer 200 本（`--cat` を付けると、その範囲の make test を素と閾値 30 で）。
+`tools/gate.sh` の段で書いた（`lang` = 組み込み・compiler・言語を触ったとき: `quick` + make test の素と `opt_*` 無し + CRuby 自身のテスト + tests/rb の期待値）。`quick` = todo などの点検・build の警告 0・cargo test・checksum・fuzzer 200 本（`--cat` を付けると、その範囲の make test を素と閾値 30 で）。
 
 | 変えたもの | 流すもの | 足すもの・理由 |
 |---|---|---|
@@ -148,6 +165,7 @@ garuby 81e8bdc（`--jit` 無し）、テストは CRuby 8c579c076a のもの。�
 | inline 化 | `jit` と `gc` | review 2 本（コードを読む・プログラムから壊す）、mutation |
 | 無効化（再定義・特異クラス・alias） | `jit` | 「変えるのが何か」×「いつ変えるか」の組を tests/rb に足す |
 | compiler（AST → BASSAN）・命令 | `full` | `GARUBY_NO_OPT=1` の段、`check_bassan_doc.rb`、`--dump` |
+| 組み込みメソッド・言語の機能（出力が変わる） | `lang`（`--old BIN` つき） | `spec` で通る例が増えたら基準を上げる（`baseline.rb raise`） |
 
 ## 試験の種類
 
@@ -255,27 +273,34 @@ tools/gate.sh --dir /scratch/y --old BIN jit             # 途中で止まった
 tools/gate.sh --list full                                # 段の一覧
 ```
 
-| 段 | 中身 | quick | jit | gc | full |
-|---|---|:-:|:-:|:-:|:-:|
-| `static` | check_todo・check_bassan_doc・gc_audit、`unsafe` の行数 | ○ | ○ | ○ | ○ |
-| `build` | release build、警告 0。できた binary を写して固定する | ○ | ○ | ○ | ○ |
-| `cargo` | `cargo test --release` | ○ | ○ | ○ | ○ |
-| `checksum` | Optcarrot を `--jit` 有り無しで | ○ | ○ | ○ | ○ |
-| `rbcheck` | tests/rb 全部を閾値 1・3・30 と `GARUBY_JIT_CHECK=1` で | | ○ | | ○ |
-| `gcbuild`・`gcmodes` | 検査 build を作り、`gc_root_*`・`jit_*` を 7 通りで（`jit_array_leaf` は検査 build だと 300 秒で終わらないので、そこだけ外す） | | | ○ | ○ |
-| `mt-plain` | make test（素） | `--cat` | ○ | ○ | ○ |
-| `mt-jit30` | 同（閾値 30 + `GARUBY_JIT_CHECK=1`） | `--cat` | ○ | | ○ |
-| `mt-jit1`・`mt-exit`・`mt-jitnoopt` | 同（閾値 1、+ exit stress 3、+ `opt_*` 無し） | | ○ | | ○ |
-| `mt-noopt` | 同（`opt_*` 無し） | | | | ○ |
-| `mt-stress`・`mt-jitstress` | 同（GC stress、+ 閾値 1） | | | ○ | ○ |
-| `fuzz` | jitfuzz（quick は 200 本、ほかは 1,000 本） | ○ | ○ | ○ | ○ |
+| 段 | 中身 | quick | jit | gc | full | lang |
+|---|---|:-:|:-:|:-:|:-:|:-:|
+| `static` | check_todo・check_bassan_doc・gc_audit、`unsafe` の行数 | ○ | ○ | ○ | ○ | ○ |
+| `build` | release build、警告 0。できた binary を写して固定する | ○ | ○ | ○ | ○ | ○ |
+| `cargo` | `cargo test --release` | ○ | ○ | ○ | ○ | ○ |
+| `checksum` | Optcarrot を `--jit` 有り無しで | ○ | ○ | ○ | ○ | ○ |
+| `rbcheck` | tests/rb 全部を閾値 1・3・30 と `GARUBY_JIT_CHECK=1` で | | ○ | | ○ |  |
+| `gcbuild`・`gcmodes` | 検査 build を作り、`gc_root_*`・`jit_*` を 7 通りで（`jit_array_leaf` は検査 build だと 300 秒で終わらないので、そこだけ外す） | | | ○ | ○ |  |
+| `mt-plain` | make test（素） | `--cat` | ○ | ○ | ○ | ○ |
+| `mt-jit30` | 同（閾値 30 + `GARUBY_JIT_CHECK=1`） | `--cat` | ○ | | ○ |  |
+| `mt-jit1`・`mt-exit`・`mt-jitnoopt` | 同（閾値 1、+ exit stress 3、+ `opt_*` 無し） | | ○ | | ○ |  |
+| `mt-noopt` | 同（`opt_*` 無し） | | | | ○ | ○ |
+| `mt-stress`・`mt-jitstress` | 同（GC stress、+ 閾値 1） | | | ○ | ○ |  |
+| `spec`・`btest` | ruby/spec の language・core と btest を、ファイルごとの基準と比べる（上の「関門の段」） | | | | ○ | ○ |
+| `spec-jit` | 同じ spec を `--jit`（閾値 30）で、同じ基準と比べる | | | | ○ | |
+| `rbexp` | tests/rb の `.expected` を今の CRuby で流し直して比べる | | | | ○ | ○ |
+| `fuzz` | jitfuzz（quick は 200 本、ほかは 1,000 本） | ○ | ○ | ○ | ○ | ○ |
 
 - **固定する**: binary・rubyharness・ソースの状態を DIR に控え、違うものを混ぜようとすると断る。
 - **黙って通さない**: 各段は「欲しい数が取れたか」まで見る。取れなければ FAIL。最後の行は必ず `GATE-END rc=…` で、途中で死んだときも出る。
-- **make test の判定**: new だけの crash・時間切れ・**Rust の panic**（rubyharness は数えない。下）と、PASS が 10 行より多く減ったこと（`PASS_SLACK`）。同じ binary でも数行動くので 0 にはしていない。1〜10 行の減りは表に数字で出る。
+- **make test の判定**（`--old` があるとき）: (1) new だけの crash・時間切れ・**Rust の panic**（rubyharness は数えない。下）、(2) **1 行でも PASS から FAIL になった行**（`tools/mt_cmp.rb`。ファイルと行番号が出る）、(3) new だけが**途中で落ちる**ファイル（終了コードが 0 でない・標準エラーに捕まえない例外・panic）。合計の PASS の数は参考に出すだけ。
+  - 仕組み: 各 program の標準出力・終了コード・標準エラーの例外の有無を `panic_log.sh` が保存し（標準エラーは標準出力と混ぜない）、old と new の出力が違う program だけ CRuby で流し直して、行ごとに「CRuby と同じ」だった行が違う行になったかを見る。
+  - **出力の行がずれる**形（new が行を 1 つ多く・少なく出す）は、以降の行が全部 FAIL になるので全部 REGRESSED になる。出力が実際に変わっているので FAIL でよい。一覧に「shift」と付くので、原因は最初の行。
+  - **同じ binary で 2 回流した**（2026-12-24、3,425 本、1 回 11 分）: PASS・FAIL の合計は同じ（451,730 / 489,742）。出力が 1 byte でも違った program は 118 本あったが、PASS と FAIL が入れ替わった行は **0**（`tools/mt-flaky.list` は空）。「PASS が回ごとに数行動く」のは、CRuby 側の出力が回ごとに違う program（時刻・乱数・path）で、old と new を直接比べるこの方法では出ない。出たら `ruby tools/mt_cmp.rb flaky ..` で一覧にして `tools/mt-flaky.list` に書く（理由つき）。
+  - 参考: 同じ形の比較（違う行の集合）を koruby は `ab_cmp.rb` で持つ。
 - 判定は `--old` があるときの方が強い。無いと、時間切れになる既知のファイルでも FAIL になる。
-- 入れていないもの: Miri、mutation、review、命令数、ruby/spec・btest、debug build の cargo test（40 分でも終わらなかった、2026-12-24）。
-- 確かめたこと: `quick`（`--cat garuby_`）・`jit`・`gc`（`--cat garuby_jit`）を 2026-12-24 に実際に流した。続きから流すと済んだ段を飛ばす。別の引数では断る（終了コード 2）。わざと panic する偽の garuby を渡すと、PASS の数が同じでも FAIL になる。**`full` と、`--cat` なしの make test の段は、まだ通して流していない**（ほかの作業と重なるため）。
+- 入れていないもの: Miri、mutation、review、命令数、debug build の cargo test（40 分でも終わらなかった、2026-12-24）。
+- 確かめたこと: `quick`（`--cat garuby_`）・`jit`・`gc`（`--cat garuby_jit`）を 2026-12-24 に実際に流した。続きから流すと済んだ段を飛ばす。別の引数では断る（終了コード 2）。わざと壊した garuby で FAIL になることを確かめた（2026-12-24）: panic する偽物（PASS の数が同じでも FAIL）、1 つの program の 1 行だけ違う出力（`1 lines PASS -> FAIL`、PASS は 1 行しか減らない）、出力が途中で終わる（23 行）、全部出力したあとで終了コード 1 と例外を出す（NEWSTOP）、spec の 1 ファイルの失敗を 1 つ増やす・数を出さない（`WORSE`）、基準の revision が存在しない（FAIL）、基準と結果の revision が違う（`baseline.rb` が終了コード 2）。**`full` は、まだ通して流していない**（ほかの作業と重なるため。段は 1 つずつ流した）。`--cat` なしの make test は、同じ binary の old・new で 1 回流した（上）。
 - 所要（load 11〜23）: `static` 37 秒、`build` 2 分、`cargo` 11 分半、`checksum` 10 秒、`rbcheck` 1 分（1,326 回、load 10）、`gcbuild` 1 分半、`gcmodes` 12 分（331 回、load 10）、`fuzz` 1,000 本 9 分
 
 `tools/known-hangs.list`（素）と `known-hangs-stress.list` は、時間切れまで待つだけのファイルの一覧で、make test と関門が飛ばす。2026-12-24 に 1 本ずつ流して、今の要否を確かめた。
@@ -344,20 +369,17 @@ tools/gate.sh --list full                                # 段の一覧
 
 ## 守られていない所
 
-重い順。「確かめた」は 2026-12-24 に再現したもの。大きさは見積もり（S: 半日まで、M: 1〜3 日、L: それ以上）。
+重い順。2026-12-24 に、元の 2・3・9（CRuby 自身のテスト、行ごとの比較、tests/rb の期待値）は埋めた。番号はそのまま。「確かめた」は 2026-12-24 に再現したもの。大きさは見積もり（S: 半日まで、M: 1〜3 日、L: それ以上）。
 
 | # | 守られていない所 | 根拠 | 埋める案 | 大きさ |
 |---:|---|---|---|---|
-| 1 | 標準エラー・終了コード・panic を make test が見ない | **確かめた**（上の「make test」。偽の処理系で PASS になり、本物でも 4 本） | `run_specs.rb` に終了コードの比較と panic の数を足す（共有の道具なので koruby・saruby と決める）。関門は panic だけ数えている | S |
-| 2 | CRuby 自身のテストが関門に無い | **確かめた**。初めて流した日に、知らなかった違いが 4 件出た | ruby/spec の language・core と btest を、ファイルごとの基準の表つきで段にする | M |
-| 3 | make test の比較が合計の行数だけ | **確かめた**（`gate.sh` の作り）。増えた PASS が減った PASS を隠す。PASS が 10 行減るまで通す | ファイルごと・行ごとに old と new を比べる（koruby の `ab_cmp.rb`） | M |
+| 1 | 標準エラー・終了コード・panic を make test が見ない | **確かめた**（上の「make test」。偽の処理系で PASS になり、本物でも 4 本）。**関門の側は埋めた**: panic、新しく終了コードが 0 でない・捕まえない例外で終わるファイルを old と比べて落とす。素の `make test` では見えないまま | `run_specs.rb` に `--rc-diff`（終了コードが違うファイルを `RCDIFF` の行で足すだけの patch）。koruby の lead は賛成、saruby の lead は差分を見てから。patch は trials の `run_specs_rcdiff.patch`、未 commit | S |
 | 4 | exit で書き戻した**値そのもの**の誤りと、OSR の入口 | 記録（jit-fix4）。`GARUBY_JIT_CHECK` は「書いたか」だけを見る | exit のたびに、インタプリタで同じ所まで走らせた値と比べる検査モード | L |
 | 5 | 機械語を作る `crates/jissan` のレジスタ割り付けを、別の目で見ていない | 記録。最初の版（2026-12-22）は manager が差分を読んだ。その後の変更（呼び出しをまたいでレジスタに残す、5ce1bc1 ほか）に独立の review の記録は無い。守るのは乱数テスト 4 本と、上の層の試験 | 読む review を 1 回。乱数テストの長い版（`#[ignore]`）を定期に | S |
 | 6 | mutation で気づかれず、誤りになり得る検査が残っている | 記録（todo）。`jit_const` の `COMPACT`、`block_yield` の比較、レジスタ 8〜15 の nil 埋めなど | 衝突させるテストを書く | S |
 | 7 | GC の漏れの監査が、道具の外を見ていない | 記録（gc.md）。`gc_sites.rb` が「参照なし」とした 905 の呼び出しは読んでいない。検査 build で make test 全体を流した回は、FAIL の行を比べていない | 検査 build の make test を old / new で比べる。Rust の lint（todo、user に問い） | M |
 | 8 | 11 本のベンチと Optcarrot 以外の実プログラム | 記録（todo `[P1]`）。gem のテストも流していない | ruby-bench のうち動くものを数え、checksum の段に足す | M |
-| 9 | tests/rb の期待値が古くなっても気づかない | **確かめた**（435 本中 3 本が今の CRuby と違う） | 流し直して比べる script を週 1 回 | S |
-| 10 | 時間切れが 1 本 15 秒で、負荷で動く | 記録（`cstack_overflow_1206` ほか）と 12-24 の実測 | 命令数の上限に替えるか、時間切れだけ単独で流し直す段 | S |
+| 10 | 時間切れが 1 本 15 秒で、負荷で動く | 記録（`cstack_overflow_1206` ほか）と 12-24 の実測。spec・btest は悪くなったファイルを並列 1 で流し直すようにした。make test は未 | 命令数の上限に替えるか、時間切れだけ単独で流し直す段 | S |
 | 11 | fuzzer が作らない形 | README に一覧。Regexp・文字列の `eval`・`ObjectSpace`・refinement など | rubyharness と ruby/spec に任せるか、部品を足すかを形ごとに決める | M |
 | 12 | 長い時間動かす試験 | 記録なし。長くても 1 分ほど。機械語の領域（64 MiB）を使い切る道、shape・symbol が増え続ける道は、流した記録を見つけていない | 再定義しながら数十分回すプログラムを 1 本、小さい `--jit-code-size` でも | M |
 | 13 | Miri が Ruby のプログラムを通していない | 記録（gc.md）。heap の単体テストだけ | 小さい tests/rb を数本。FFI（prism）を越えられるかは未確認 | M |
@@ -393,7 +415,7 @@ tools/gate.sh --list full                                # 段の一覧
 - **binary を固定しないと入れ替わる。** `target/release/garuby` を指したまま長く流し、途中で別の merge の build に替わった（2026-12-23）。
 - **mutation でも同じ。** build に失敗して前の binary のまま流した 5 件を捨てた。
 - **時間切れは負荷で動く。** `cstack_overflow_1206`・`cov_branch14_1128`・`kfail49_1210` は単独でも 9〜16 秒で、上限の 15 秒をまたぐ。単独で流して、old と new の命令数を比べて決める。
-- **PASS は同じ binary でも数行動く**（420,820〜420,824 など）。どのファイルかは特定していない。
+- **PASS の合計は、CRuby 側の出力が回ごとに違う program で動くことがある**（420,820〜420,824 など）。同じ binary を 2 回流しても、行ごとの比較（`tools/mt_cmp.rb`）は 0 行（上の「make test の判定」）。
 - **メモリの上限（`systemd-run … MemoryMax=4G`）で make test 全体を包まない。** 照合先の CRuby が 4〜16 GB 使うテストがあり、全体が止まる。
 - **address space の上限（`ulimit -v`）は使えない。** Fiber が 1 本 32 MiB を予約する。
 - `make 2>&1 | grep warning` は build の失敗を隠す。終了コードを見る。
@@ -406,19 +428,19 @@ koruby の詳細は `~/ruby/astro/sample/koruby/docs/tests.md`。saruby は `~/r
 |---|---|---|---|
 | CRuby との差 | `make test` | 同じ（同じテスト） | 同じ |
 | 自分の repo の小さいテスト | tests/rb（`cargo test`） | 無い（全部 rubyharness へ） | `tools/unit` |
-| ruby/spec | `tools/upstream`（始めたばかり） | `make rubyspec`、gate に入っている | 手で全体を流した記録（2026-11-24） |
-| btest・test-all | btest を 1 回。test-all は無い | どちらも手で流した記録がある | 記録を見つけていない |
+| ruby/spec | 関門の段 `spec`（language・core をファイルごとの基準と比べる） | `make rubyspec`、gate に入っている | **全部の関門に入っていて、前回との regression を見ている**（script は `~/ruby/src/trials/2026-12-23-saruby-fullgate-team11/`。saruby の lead から、2026-12-24） |
+| btest・test-all | 関門の段 `btest`。test-all は無い | どちらも手で流した記録がある | 記録を見つけていない |
 | 別々の動かし方を比べる fuzzer | jitfuzz | `fuzz_soundness.rb`（SEGV と出力の差。最後に流した日は未確認） | 見つけていない |
-| 機械語・AOT の正しさ | JIT の各 mode、`GARUBY_JIT_CHECK`、exit stress | AOT の checksum 4 本、PGO の段、`make test-sd-entry` | `aot_fork_test.sh`・`reuse_test.sh` |
+| 機械語・AOT の正しさ | JIT の各 mode、`GARUBY_JIT_CHECK`、exit stress | AOT の checksum 4 本、PGO の段、`make test-sd-entry` | `aot_fork_test.sh`・`reuse_test.sh`、**`tools/aot_interp_share.sh`（AOT 中にインタプリタで動く割合。20 本、期待 0.00 %、2026-12-23。saruby の lead から、2026-12-24）** |
 | GC stress | 毎回の GC、`STRESS_CALLS` | 間隔 64・17・7 と毎回 major | 間隔を振る `gc_stress_gate.sh` |
 | 古い参照で必ず止まる | fresh-ranges・検査 build | PURGE | `FEATURES=gc_check` |
 | 落ちた GC の地点を絞る | **無い** | 無い | `gc_bisect.rb`（何回目の割り当ての GC で落ちるかを 2 分探索） |
 | 静的な検査 | `gc_audit.rb`（文字列で探す） | CodeQL、Lean の証明 | `heap_audit.rb`、CodeQL |
 | `unsafe` の検査 | Miri、`docs/unsafe.md` | （C なので無い） | `unsafe_catalog.rb` |
-| 実アプリ | Optcarrot | Optcarrot・DOOM・rubykon・ruby-json ほか | 未確認 |
+| 実アプリ | Optcarrot | Optcarrot・DOOM・rubykon・ruby-json ほか | Optcarrot を通常実行と AOT で sp4 で測っている（ほかと gem は未確認。saruby の lead から、2026-12-24） |
 | gem のテスト | **無い** | 131 gem ほか（2026-09） | 未確認 |
 | C 拡張 | 無い（機能が無い） | `make cext-test` | 無い |
 | mutation | 束ごとに手で | 記録を見つけていない | 記録を見つけていない |
 | 全体の関門 | `tools/gate.sh` | `ab_go.sh`（sp3 で base と new） | `CLAUDE.md` の関門（数時間に 1 回） |
 
-すぐ借りられるもの: koruby の「比べ方」（ファイルごとに違う行の集合を old と new で比べる `ab_cmp.rb`。今の関門は合計の行数しか見ていない）、saruby の `gc_bisect.rb`。
+借りたもの: koruby の「比べ方」（ファイルごとに違う行の集合を old と new で比べる `ab_cmp.rb`）は `tools/mt_cmp.rb` に、ruby/spec の基準の表（`tools/spec_sweep/`）は `tools/upstream/baseline.rb` に。すぐ借りられるもの: saruby の `gc_bisect.rb`、`aot_interp_share.sh` の考え方（機械語の中で動いた割合を数える）。
