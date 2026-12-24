@@ -1023,6 +1023,11 @@ impl<'p> Vm<'p> {
         for &m in &self.jit.exit_moves[moves.clone()] {
             vals.push(self.jit.read_place(m, saved, |r| self.ec.regs[base + r as usize].raw()));
         }
+        // (before the frames are made: a block's needs its environment)
+        for (m, v) in self.jit.exit_moves[moves].iter().zip(&vals) {
+            self.ec.regs[base + m.slot as usize] = Value::from_raw(*v);
+        }
+        self.jit.exit_buf = vals;
         // In a clone: its frames, over this one (`GuardRoom` saw to the room).
         let (mut top, mut inner) = (depth - 1, base);
         if e.chain != NO_CHAIN {
@@ -1033,10 +1038,6 @@ impl<'p> Vm<'p> {
             (inner, code) = (f.base as usize, f.func);
             self.jit.clone_exits += !e.leave as u64;
         }
-        for (m, v) in self.jit.exit_moves[moves].iter().zip(&vals) {
-            self.ec.regs[base + m.slot as usize] = Value::from_raw(*v);
-        }
-        self.jit.exit_buf = vals;
         if e.doubles != 0 {
             self.jit_exit_box(&e, saved, base, top);
         }
@@ -1067,7 +1068,7 @@ impl<'p> Vm<'p> {
                 self.jit_record(site, crate::jit::SAW_OTHER);
                 self.jit_retire(e.entry as usize, Retired::Late);
             }
-            return self.jit_leave(depth - 1);
+            return self.jit_leave_chain(e.chain, depth - 1);
         }
         let pre = self.jit_exit_learn(code, e.pc, inner, e.entry, func);
         if e.chain != NO_CHAIN {
@@ -1083,7 +1084,7 @@ impl<'p> Vm<'p> {
                 }
                 self.jit_clone_left(e.entry as usize, func, false);
             }
-            return self.jit_leave(depth - 1);
+            return self.jit_leave_chain(e.chain, depth - 1);
         }
         let Entry { limit, head, .. } = self.jit.entries[e.entry as usize];
         // A guard before the body's own loop (in its entry block): the interpreter does a
@@ -1144,7 +1145,7 @@ impl<'p> Vm<'p> {
     /// by a native call (`NATIVE`) nothing under it can go on with the frame, so it is
     /// finished here, in a nested `run` (docs/jit.md 3.5), and the body returns the frame's
     /// value, or `EXC` with the frame gone.
-    fn jit_leave(&mut self, at: usize) -> u64 {
+    pub(super) fn jit_leave(&mut self, at: usize) -> u64 {
         if self.ec.frames.get(at).is_none_or(|f| f.flags & NATIVE == 0) {
             return if self.jit_err.is_some() { EXC } else { CONT };
         }
@@ -1452,6 +1453,12 @@ impl<'p> Vm<'p> {
                 self.send_miss(class, site, base);
             }
             let c = self.caches[site as usize];
+            if c.serial == self.serial && c.fast == 0 && let Some(callee) = self.jit_block_callee(&c, site, pc as u32, dst, true) {
+                if callees.insert(site, callee).is_some() {
+                    twice.push(site);
+                }
+                continue;
+            }
             if c.serial == self.serial && c.fast != 0 && let Method::Func(id, owner, mid, cref) = c.method {
                 // Decided by this body, one way or the other (`jit_late`).
                 self.jit.see_site(site);
@@ -1475,7 +1482,7 @@ impl<'p> Vm<'p> {
                 // the caller's pc while the callee runs: past the send
                 let desc = self.jit.desc(crate::jit::Desc { func: id.0, owner: owner.0, mid: mid.0, cref, frame: code.frame, pc: pc as u32 + 1, block: false });
                 // One op a site: the descriptor has the op's pc.
-                if callees.insert(site, Callee { func: id.0, owner: owner.0, mid: mid.0, name: self.sites[site as usize].mid.0, cref, frame: c.fast as u32, class: c.class.0, cell, site, pc: pc as u32, dst, desc, full: self.jit.full.get(id.0 as usize).is_some_and(|f| *f), guard, alloc: None }).is_some() {
+                if callees.insert(site, Callee { func: id.0, owner: owner.0, mid: mid.0, name: self.sites[site as usize].mid.0, cref, frame: c.fast as u32, class: c.class.0, cell, site, pc: pc as u32, dst, desc, full: self.jit.full.get(id.0 as usize).is_some_and(|f| *f), guard, alloc: None, block: crate::jit::kassan::BlockUse::None }).is_some() {
                     twice.push(site);
                 }
             } else if c.serial == self.serial && c.fast != 0 && matches!(c.method, Method::Builtin(..)) {
@@ -1519,7 +1526,7 @@ impl<'p> Vm<'p> {
         let this = self.ec.regs[base];
         let self_heap = this.is_object() && self.jit_heap_class(class);
         let heap = if self.jit.opts.heap { self.jit_heap_sites(code) } else { Default::default() };
-        Some(crate::jit::build::Sites { callees, self_class, self_heap, attr_sites, attrs, builtins, leaves, known, yield_to, yields, sym_sends, heap, consts, scope: Some(scope), same, clone: None, not: false })
+        Some(crate::jit::build::Sites { callees, self_class, self_heap, attr_sites, attrs, builtins, leaves, known, yield_to, yields, sym_sends, heap, consts, scope: Some(scope), same, clone: None, not: false, yield_calls: Default::default(), block_given: None, block: false })
     }
 
     /// The helper that the plain send at `site` of a builtin of Array has, by its cache `c`.

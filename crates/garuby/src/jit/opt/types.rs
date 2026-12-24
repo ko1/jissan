@@ -98,7 +98,7 @@ pub fn run(k: &mut Kfunc, cfg: &Cfg) -> u32 {
         for inst in &b.insts {
             match *inst {
                 Kassan::Const(d, bits) => fx.base[d.index()] = (Num::Fix.is(bits) as u8) << Num::Fix as u8 | (Num::Flo.is(bits) as u8) << Num::Flo as u8,
-                Kassan::FixnumArith { dst, .. } | Kassan::FloatToInt { dst, .. } => fx.base[dst.index()] = 1 << Num::Fix as u8,
+                Kassan::FixnumArith { dst, .. } | Kassan::FloatToInt { dst, .. } | Kassan::IterNext { dst, .. } => fx.base[dst.index()] = 1 << Num::Fix as u8,
                 Kassan::FloatArith { dst, .. } | Kassan::IntToFloat { dst, .. } | Kassan::FloatUn { dst, .. } => fx.base[dst.index()] = 1 << Num::Flo as u8,
                 Kassan::NumToFloat { dst, v, .. } => {
                     fx.base[dst.index()] = 1 << Num::Flo as u8;

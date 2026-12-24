@@ -4,7 +4,7 @@
 //! have its operands, and what its handler reads, in their registers.  What is read is computed
 //! from the ops alone, not from the SSA liveness that made the snapshots.
 
-use super::kassan::{Kassan, Kfunc};
+use super::kassan::{FrameKind, Iter, Kassan, Kfunc};
 use crate::code::{Code, LowerMap, NO_PC, Op, SiteBlock};
 use crate::vm::Vm;
 use bassan::{ArgList, BitSet, Term, Value};
@@ -169,12 +169,30 @@ impl Vm<'_> {
                 // (an exit gives nil to the registers of an inlined callee that it does not store)
                 // (a `Finish` keeps frame 0 to itself: it goes on in machine code)
                 for n in finish as usize..=s.frames.len() {
+                    let kind = if n == 0 { FrameKind::Method } else { s.frames[n - 1].kind };
+                    let stored = |r: u32| s.entries.iter().any(|e| e.frame as usize == n && e.slot == r);
+                    // A builtin's frame has no ops: what `Vm::jit_iterate` goes on with.
+                    if let FrameKind::Iter { iter, .. } = kind {
+                        let miss: Vec<u32> = (0..if iter == Iter::Map { 3 } else { 2 }).filter(|&r| !stored(r)).collect();
+                        if !miss.is_empty() {
+                            errs.push(format!("s{id}, frame {n} ({iter:?}): registers {miss:?} are read and not stored"));
+                        }
+                        continue;
+                    }
+                    // (the block that the frame over this one is given: `Vm::jit_push_chain`)
+                    if let Some(FrameKind::Given { env, .. } | FrameKind::Iter { env, .. }) = s.frames.get(n).map(|f| f.kind) {
+                        let env = env - if n == 0 { 0 } else { s.frames[n - 1].base };
+                        if !stored(env) {
+                            errs.push(format!("s{id}, frame {n}: the environment of the block in r{env} is not stored"));
+                        }
+                    }
+                    let block = matches!(kind, FrameKind::Block { .. });
                     let f = if n == 0 { func } else { s.frames[n - 1].func };
                     let (pc, but) = match s.frames.get(n) {
                         Some(over) => (over.ret_pc, Some(over.dst - if n == 0 { 0 } else { s.frames[n - 1].base })),
                         None => (s.pc, None),
                     };
-                    let miss = lack(f, pc, but, &|r| (if n == 0 { fixed.contains(r as usize) } else { nil(f, r) }) || s.entries.iter().any(|e| e.frame as usize == n && e.slot == r));
+                    let miss = lack(f, pc, but, &|r| (if n == 0 { fixed.contains(r as usize) } else { nil(f, r) || block && r == 0 }) || stored(r));
                     if !miss.is_empty() {
                         errs.push(format!("s{id}, frame {n} (func{f}) at pc {pc}: registers {miss:?} are read and not stored"));
                     }

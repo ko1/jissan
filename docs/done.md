@@ -2,13 +2,19 @@
 
 `docs/todo.md` の整理で、済みの項目をここへ移す（文面は変えない。元の節見出しの下に、新しい順）。
 
-
 ## 2026-12-24 sem-2（言語の意味、照合先 CRuby master）
 
 - [x] `[P2]` `Object` に include / prepend した module の定数が module の中・`A::K`・`const_get`・`const_defined?`・`const_source_location` から見えない: 検索を `const_owner_from` 1 つにした（JIT の `lookup_const_now` も通る）。tests/rb/const_object_mixin.rb
 - [x] `[P3]` Integer の Range の `===` / `cover?`、sort が再定義した `Integer#<=>` / `String#<=>` を呼ばない（`<=>` を `redefined` の演算に、`BOP_CMP`）。`cover?(range)` が false を返す誤り。tests/rb/range_eqq_cmp.rb
 - [x] `[P3]` `extend` 済みの module に後から `prepend` / `include` すると singleton の `ancestors` が足りない・順番が違う（superclass を見ない、後の prepend が先）。tests/rb/mixin_propagate.rb
 - [x] `[P2]` rubyharness `garuby_*_1224` の (2) `Integer#divmod(±Infinity)`、(5) `Proc#clone(freeze:)`、(6) Float の幅・index が RangeError、Struct#select が `each` を呼ぶ。`Module#name` が singleton class で nil。tests/rb/numeric_args_edges.rb、singleton_name.rb
+
+## 2026-12-24 gate-2（試験の道具）
+
+- [x] `[P1][M]` ruby/spec（language・core）と btest を、ファイルごとの基準の表つきで関門の段（`spec`・`btest`・`spec-jit`）にした（`tools/upstream/baseline.rb`・`baseline/`、`gate.sh` の `lang` と `full`）。CRuby の revision は表の先頭に、段はその revision の木で流す。
+- [x] `[P2][S]` 要旨: tests/rb の `.expected` のうち 3 本（`fiber_builtin`・`stdio_lazy`・`stringio`）が、いまの CRuby master（97ba7325bc）の出力と違う（確認 12-24）。CRuby が変わったのか、作ったときから違うのかを見て直す。全部を流し直す点検を `tools/` に置く。
+- [x] `[P2][M]` 要旨: 関門の make test の比較を、合計の行数でなく file ごとにする（koruby の `ab_cmp.rb`）。いまは、増えた PASS が減った PASS を隠す。
+- [x] tests/rb の 3 本（`fiber_builtin`・`stdio_lazy`・`stringio`）の `.expected` を今の CRuby に合わせ、garuby の誤り 2 件は todo と rubyharness の `t/hand` に分けた。流し直す `tools/rb_expected_check.rb` と段 `rbexp`
 
 ## 2026-12-23 sem-1（正しさの `[P1]`）
 
@@ -20,6 +26,7 @@
 - [x] `[P2]` `Thread.new` / `start` / `fork` が何も言わずに何もしない: NotImplementedError
 - [x] `[P2]` ハング 3 件: `Integer#pow(e, m)` を Rust に（jitfuzz 840466・840511）、`ensure` と block の中の `retry` は SyntaxError、`Time.dup`（`File.dup` / `Dir.dup` も）は元の class を読み込んでから写す（tests/rb/small_sem1.rb）
 ## 2026-12-24（jit-fix4）
+- [x] インライン化の merge の後に、sp4 で 11 本（+ inline 2 本）と monoruby を測り直す: ea1eb91、trials `2026-12-24-garuby-jit-blocks-sp4`。Optcarrot `--jit` 397.6 → 670.2 fps
 
 - [x] `[P1]` `--jit` で局所変数が別の値になる（jitfuzz seed 1300218）: ループだけの本体（OSR）の途中の exit が、ループの後でしか読まない literal を register へ書いていなかった。`Leave` の snapshot が literal を先に定数へ畳み、生存解析から見えなくなっていた（jit/build.rs、docs/jit.md 5.11）。tests/rb/jit_loop_leaves_const.rb。同じ種類の漏れは `GARUBY_JIT_CHECK=1` の検査（jit/frames.rs、docs/jit.md 4.6。debug build と jitfuzz の JIT の mode では常に）で捕まえる
 
