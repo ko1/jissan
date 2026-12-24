@@ -4,7 +4,7 @@ use crate::tossan::{ExitId, Func};
 use crate::mem::{CodeMem, MemError};
 use crate::verify::verify;
 use crate::x64::asm::Asm;
-use crate::x64::emit::{ARG_REGS, Options, assemble, trampoline};
+use crate::x64::emit::{ARG_REGS, Options, PollJump, assemble, trampoline};
 use std::fmt;
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -43,6 +43,8 @@ pub struct Code {
     /// The bytes as installed (`--jit-dump=asm`).
     pub bytes: Vec<u8>,
     pub patch_points: Vec<PatchSite>,
+    /// The jumps to headers with a `poll`, as addresses.
+    pub polls: Vec<PollJump>,
     /// The offset of each block's code, in layout order.
     pub blocks: Vec<(crate::tossan::Block, usize)>,
     /// The stubs, by their number less `Options::stub_base`.
@@ -69,7 +71,8 @@ impl Jit {
         let entry = self.mem.install(&a.bytes)?;
         let patch_points =
             a.patch_points.iter().map(|p| PatchSite { exit: p.exit, at: entry + p.at, stub: entry + p.stub }).collect();
-        Ok(Code { entry, bytes: a.bytes, patch_points, blocks: a.blocks, stubs: a.stubs, stack_slots: a.stack_slots })
+        let polls = a.polls.iter().map(|p| PollJump { at: entry + p.at, home: entry + p.home, stub: entry + p.stub }).collect();
+        Ok(Code { entry, bytes: a.bytes, patch_points, polls, blocks: a.blocks, stubs: a.stubs, stack_slots: a.stack_slots })
     }
 
     /// Installs bytes made with the assembler directly (stubs that are not TOSSAN).

@@ -504,8 +504,13 @@ impl Vm<'_> {
         let (regs, blk) = (self.ec.frames[at].base as usize, self.ec.frames[at].blk);
         // (the registers of the turn and of the Array are arguments: roots)
         let a = Args { at: regs, argc: ITER_FRAME as usize - 1, blk, kw: false };
-        self.ec.frames[at + 1].flags |= ENTRY;
-        let r = self.run();
+        let r = if self.ec.frames.len() > at + 1 {
+            self.ec.frames[at + 1].flags |= ENTRY;
+            self.run().map(Some)
+        } else {
+            // (left between two turns, by a `Poll`)
+            Ok(None)
+        };
         self.ec.frames.truncate(at + 1);
         self.ec.sp = a.top();
         let r = r.and_then(|v| self.jit_iterate_on(iter, &a, v));
@@ -521,16 +526,16 @@ impl Vm<'_> {
         self.after_block_call(r, blk)
     }
 
-    /// `jit_iterate` after the turn it was in, whose value is `v`.
-    fn jit_iterate_on(&mut self, iter: Iter, a: &Args, v: Value) -> Result {
+    /// `jit_iterate` after the turn it was in, whose value is `v` (None: from that turn on).
+    fn jit_iterate_on(&mut self, iter: Iter, a: &Args, v: Option<Value>) -> Result {
         let mut i = self.arg(a, 0).as_fixnum() as usize;
-        if iter == Iter::Map {
+        if let Some(v) = v.filter(|_| iter == Iter::Map) {
             let out = self.arg(a, 1);
             self.heap.array_push(out, v);
         }
+        i += v.is_some() as usize;
         let mut c = self.block_call(a);
         loop {
-            i += 1;
             let recv = self.recv(a);
             let x = match iter {
                 Iter::Times if (i as i64) < recv.as_fixnum() => Value::fixnum(i as i64).expect("below a Fixnum"),
@@ -549,6 +554,7 @@ impl Vm<'_> {
                 let out = self.arg(a, 1);
                 self.heap.array_push(out, y);
             }
+            i += 1;
         }
     }
 

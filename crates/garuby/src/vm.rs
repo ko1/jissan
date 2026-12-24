@@ -45,6 +45,8 @@ mod jit_alloc;
 mod jit_consts;
 #[path = "jit/clone.rs"]
 pub(crate) mod jit_clone;
+#[path = "signals.rs"]
+pub(crate) mod signals;
 
 thread_local! {
     /// `missing_error_named` is calling a `name` / `inspect` (one that fails the same way would recurse).
@@ -481,6 +483,11 @@ const FLOAT_PROFILE_FLAG: u16 = 1 << 15;
 /// The operators with a Float case (`flo_op`).
 const FLONUM_OPS: [BinaryOp; 8] = [BinaryOp::Plus, BinaryOp::Minus, BinaryOp::Mult, BinaryOp::Div, BinaryOp::Lt, BinaryOp::Le, BinaryOp::Gt, BinaryOp::Ge];
 const STRING_FLAG: u16 = 1 << 2;
+
+/// The bits that `run` tests, of an entry of `Vm::redefined`, in a byte (`interrupt::OPS`): Integer's, and
+/// Float's, which is on too while the JIT learns.  A byte: `test byte [mem], imm` is one instruction.
+pub(crate) const fn ops_word(redefined: u16) -> u8 { (redefined & (INTEGER_FLAG | FLOAT_FLAG)) as u8 | if redefined & FLOAT_PROFILE_FLAG != 0 { FLOAT_FLAG as u8 } else { 0 } }
+
 /// The classes `cmp_builtin` asks about.
 pub(crate) const INT_CMP: u16 = INTEGER_FLAG;
 pub(crate) const STR_CMP: u16 = STRING_FLAG;
@@ -498,7 +505,7 @@ const BOP_SIZE: usize = BOP_ASET + 1;
 const BOP_LENGTH: usize = BOP_SIZE + 1;
 const BOP_TO_S: usize = BOP_LENGTH + 1;
 pub(crate) const BOP_CMP: usize = BOP_TO_S + 1;
-const NBOPS: usize = BOP_CMP + 1;
+pub(crate) const NBOPS: usize = BOP_CMP + 1;
 
 /// The Float case of a binary `opt_*` op, as the builtin does it (`run`, `opt_float`,
 /// `jit_step`).  None: the result has no flonum, or the op has no such case.
@@ -582,6 +589,8 @@ pub struct Uncaught {
     pub causes: Vec<Uncaught>,
     /// The status of an uncaught SystemExit: the process ends with it, nothing is printed.
     pub exit_status: Option<i32>,
+    /// The signal of an uncaught SignalException: the process ends by it.
+    pub signal: Option<i32>,
 }
 
 /// An execution context (CRuby's `rb_execution_context_t`): what a fiber has of its own, besides
@@ -730,6 +739,14 @@ pub struct Vm<'p> {
     /// YARV's `ruby_vm_redefined_flag`: for each operator an `opt_*` op may do itself (`BOP_*`),
     /// the bits (`*_FLAG`) of the classes whose instances do not find the builtin method.
     redefined: [u16; NBOPS],
+    /// What an interrupt changes for machine code (docs/interrupts.md).
+    pub(crate) ints: crate::interrupt::Words,
+    /// `GARUBY_INT_STRESS=N`: every N-th event is an interrupt (0: none); the events so far.
+    pub(crate) int_stress: u32,
+    int_events: u32,
+    /// The checks that found a signal, and the side exits for one.
+    int_served: u64,
+    int_exits: u64,
     pub(crate) methods: crate::insn::FxMap<(ClassId, Sym), Method>,
     /// The Procs of the `Method::Proc` methods (roots; never dropped, as the method entries
     /// that a Method object or an inline cache may hold refer to them by index).
@@ -840,6 +857,11 @@ impl<'p> Vm<'p> {
             global_aliases: HashMap::new(),
             main: Value::NIL,
             redefined: [0; NBOPS],
+            ints: Default::default(),
+            int_stress: 0,
+            int_events: 0,
+            int_served: 0,
+            int_exits: 0,
             methods: Default::default(),
             bmethods: Vec::new(),
             bmethod_owners: Vec::new(),
@@ -985,6 +1007,7 @@ impl<'p> Vm<'p> {
     /// Runs the top levels of the units added (the prelude's, then the script `file`'s).
     pub fn run_main(&mut self, file: &str) -> std::result::Result<Value, Uncaught> {
         self.ec.native_base = native_sp();
+        self.signals_start();
         let name = self.new_string(file.as_bytes().to_vec());
         self.globals.insert(intern("$0"), name);
         self.globals.insert(intern("$$"), Value::fixnum(std::process::id() as i64).unwrap());
@@ -1007,21 +1030,28 @@ impl<'p> Vm<'p> {
         // Read before the at_exit blocks: a collection there moves the exception object.
         let mut status = self.system_exit_status(&r);
         let mut causes = self.uncaught_causes(&r);
+        let mut signal = self.exit_signal(&r);
+        if let Err(e) = self.run_trap_exit() {
+            r = Err(e);
+            (status, causes, signal) = (self.system_exit_status(&r), self.uncaught_causes(&r), self.exit_signal(&r));
+        }
         // at_exit blocks run before the uncaught error is reported (as CRuby); an error in one replaces `r`.
         if self.globals.contains_key(&intern("$__at_exit")) {
             if let Err(e) = self.send(Value::NIL, intern("__run_at_exit"), &[], 0) {
                 r = Err(e);
                 status = self.system_exit_status(&r);
                 causes = self.uncaught_causes(&r);
+                signal = self.exit_signal(&r);
             }
         }
         self.out.flush().ok();
+        crate::signal_os::disconnect();
         // No code suspended in a fiber outlives this borrow of the Vm (docs/unsafe.md 2.1).
         self.fibers.reset();
         r.map_err(|e| {
             let class = if e.jump.is_some() { "LocalJumpError".to_string() } else { self.classes[e.class.0 as usize].name.clone() };
             let backtrace = e.backtrace.iter().map(|p| self.place_string(p)).collect();
-            Uncaught { class, msg: e.msg, backtrace, causes, exit_status: status }
+            Uncaught { class, msg: e.msg, backtrace, causes, exit_status: status, signal }
         })
     }
 
@@ -1037,7 +1067,7 @@ impl<'p> Vm<'p> {
                 break;
             }
             let class = self.class_name(self.real_class(self.heap.class(c))).to_string();
-            out.push(Uncaught { class, msg: d.msg.clone(), backtrace: d.backtrace.iter().map(|p| self.place_string(p)).collect(), causes: Vec::new(), exit_status: None });
+            out.push(Uncaught { class, msg: d.msg.clone(), backtrace: d.backtrace.iter().map(|p| self.place_string(p)).collect(), causes: Vec::new(), exit_status: None, signal: None });
             seen.push(c);
             c = cause(c);
         }
@@ -2763,6 +2793,7 @@ impl<'p> Vm<'p> {
         for i in (0..NBOPS).filter(|&i| mid.is_none_or(|m| m.0 as usize == i || m == BinaryOp::Eq.sym() && also(i))) {
             self.recompute_redefined(i, u16::MAX);
         }
+        crate::interrupt::set_ops(&self.redefined);
     }
 
     /// `update_redefined` after `chain` was mixed into `c`: only the operators the modules define,
@@ -2778,6 +2809,7 @@ impl<'p> Vm<'p> {
                 }
             }
         }
+        crate::interrupt::set_ops(&self.redefined);
     }
 
     /// Recomputes the bits `classes` of `redefined[i]`.
@@ -3799,6 +3831,15 @@ impl<'p> Vm<'p> {
 
     #[inline(always)]
     fn invoke_block_checked(&mut self, h: Blk, args: &[Value], kw: bool, blk: Blk, top: usize) -> Result {
+        if crate::interrupt::pending() {
+            let args = self.check_ints_rooted(args, top)?;
+            return self.invoke_block_now(h, &args, kw, blk, top);
+        }
+        self.invoke_block_now(h, args, kw, blk, top)
+    }
+
+    #[inline(always)]
+    fn invoke_block_now(&mut self, h: Blk, args: &[Value], kw: bool, blk: Blk, top: usize) -> Result {
         if self.enter_block_fast(h, args, top, 0, ENTRY) {
             return self.run();
         }
@@ -4489,6 +4530,7 @@ impl<'p> Vm<'p> {
     #[inline]
     fn run_body(&mut self) -> Result {
         // The frame's top is `self.ec.sp`, not a local: one fewer value to keep in a register.
+        use crate::interrupt::OPS;
         let (mut code, mut base, mut pc, mut ops): (CodeRef<'p>, usize, usize, &[std::cell::Cell<Op>]);
         // The frame's registers, so that an access does not reload `regs`' pointer and length.
         // Taken again after anything that may grow `regs` or move what is in it (GC): every
@@ -4525,7 +4567,7 @@ impl<'p> Vm<'p> {
         macro_rules! binop {
             ($op:ident, $d:expr, $a:expr, $b:expr, |$x:ident, $y:ident| $fast:expr) => {{
                 let ($x, $y) = (reg!($a), reg!($b));
-                if $x.both_fixnum($y) && self.redefined[BinaryOp::$op as usize] & INTEGER_FLAG == 0 && let Some(v) = $fast {
+                if $x.both_fixnum($y) && OPS.get(BinaryOp::$op as usize) & INTEGER_FLAG as u8 == 0 && let Some(v) = $fast {
                     reg!($d) = v;
                     continue;
                 }
@@ -4537,11 +4579,11 @@ impl<'p> Vm<'p> {
                 let ($x, $y) = (reg!($a), reg!($b));
                 // `else`: a Fixnum overflow does not come to the flonum test (it kept `x` alive: +1 an op).
                 if $x.both_fixnum($y) {
-                    if self.redefined[BinaryOp::$op as usize] & INTEGER_FLAG == 0 && let Some(v) = $fast {
+                    if OPS.get(BinaryOp::$op as usize) & INTEGER_FLAG as u8 == 0 && let Some(v) = $fast {
                         reg!($d) = v;
                         continue;
                     }
-                } else if $x.both_flonum($y) && self.redefined[BinaryOp::$op as usize] & (FLOAT_FLAG | FLOAT_PROFILE_FLAG) == 0 && let Some(v) = flo_op(BinaryOp::$op, $x.as_flonum(), $y.as_flonum()) {
+                } else if $x.both_flonum($y) && OPS.get(BinaryOp::$op as usize) & FLOAT_FLAG as u8 == 0 && let Some(v) = flo_op(BinaryOp::$op, $x.as_flonum(), $y.as_flonum()) {
                     reg!($d) = v;
                     continue;
                 }
@@ -4551,7 +4593,7 @@ impl<'p> Vm<'p> {
         macro_rules! binop_imm {
             ($op:ident, $d:expr, $a:expr, $i:expr, |$x:ident, $y:ident| $fast:expr) => {{
                 let ($x, $y) = (reg!($a), Value::from_i32($i));
-                if $x.is_fixnum() && self.redefined[BinaryOp::$op as usize] & INTEGER_FLAG == 0 && let Some(v) = $fast {
+                if $x.is_fixnum() && OPS.get(BinaryOp::$op as usize) & INTEGER_FLAG as u8 == 0 && let Some(v) = $fast {
                     reg!($d) = v;
                     continue;
                 }
@@ -4561,7 +4603,7 @@ impl<'p> Vm<'p> {
         macro_rules! cmp_branch {
             ($op:ident, $d:expr, $x:expr, $y:expr, $fix:expr, |$a:ident, $b:ident| $cmp:expr) => {{
                 let ($a, $b) = ($x, $y);
-                if $fix && self.redefined[BinaryOp::$op as usize] & INTEGER_FLAG == 0 {
+                if $fix && OPS.get(BinaryOp::$op as usize) & INTEGER_FLAG as u8 == 0 {
                     let c = $cmp;
                     reg!($d) = Value::bool(c);
                     let Op::Branch(_, t, f) = ops[pc].get() else { unreachable!("no branch after a fused op") };
@@ -4574,14 +4616,14 @@ impl<'p> Vm<'p> {
         macro_rules! fcmp_branch {
             ($op:ident, $d:expr, $x:expr, $y:expr, |$a:ident, $b:ident| $cmp:expr, |$p:ident, $q:ident| $fcmp:expr) => {{
                 let ($a, $b) = ($x, $y);
-                if $a.both_fixnum($b) && self.redefined[BinaryOp::$op as usize] & INTEGER_FLAG == 0 {
+                if $a.both_fixnum($b) && OPS.get(BinaryOp::$op as usize) & INTEGER_FLAG as u8 == 0 {
                     let c = $cmp;
                     reg!($d) = Value::bool(c);
                     let Op::Branch(_, t, f) = ops[pc].get() else { unreachable!("no branch after a fused op") };
                     pc = if c { t } else { f } as usize;
                     continue;
                 }
-                if $a.both_flonum($b) && self.redefined[BinaryOp::$op as usize] & (FLOAT_FLAG | FLOAT_PROFILE_FLAG) == 0 {
+                if $a.both_flonum($b) && OPS.get(BinaryOp::$op as usize) & FLOAT_FLAG as u8 == 0 {
                     let ($p, $q) = ($a.as_flonum(), $b.as_flonum());
                     let c = $fcmp;
                     reg!($d) = Value::bool(c);
@@ -4778,7 +4820,7 @@ impl<'p> Vm<'p> {
                 | Op::NewHash(..) | Op::ConcatArray(..) | Op::ToArray(..) | Op::ArrayElement(..) | Op::ArrayRest(..) | Op::ArrayPost(..)
                 | Op::NewRange(..) | Op::NewRangeExclusive(..) | Op::ConcatStrings(..) | Op::ToS(..) | Op::Intern(..)
                 | Op::GetClassVariable(..) | Op::SetClassVariable(..) | Op::Break(..) | Op::NonlocalReturn(..) | Op::Unreachable
-                | Op::Enter(..) | Op::LoopHead(..) => {}
+                | Op::Enter(..) | Op::LoopHead(..) | Op::CheckInts => {}
             }
             resume!(self.slow_op(&code, base, pc));
         }
@@ -4959,7 +5001,8 @@ impl<'p> Vm<'p> {
         if c.serial == self.serial && c.class == class && c.fast != 0 && let Method::Func(id, owner, mid, cref) = c.method {
             let frame = c.fast as usize;
             let ec = &mut self.ec;
-            if frame <= SMALL_FRAME
+            // (`SMALL_FRAME`; 0 when a signal came: `send_op_full` checks)
+            if c.fast <= crate::interrupt::SMALL.get(0)
                 && ec.frames.len() < MAX_FRAMES
                 && let Some((caller, rest)) = ec.regs.split_at_mut_checked(top)
                 && let Some(callee) = rest.first_chunk_mut::<SMALL_FRAME>()
@@ -5069,6 +5112,11 @@ impl<'p> Vm<'p> {
             {
                 if self.ec.frames.len() >= MAX_FRAMES {
                     return Self::stack_too_deep();
+                }
+                if crate::interrupt::came() {
+                    self.check_ints()?;
+                    // (the handler may have changed anything)
+                    return self.send_op_full(code, base, top, pc);
                 }
                 // The registers past the arguments start nil (no root left by an earlier frame).
                 // A small frame gets 8 or SMALL_FRAME nils in fixed stores: past the frame is unused.
@@ -5185,7 +5233,7 @@ impl<'p> Vm<'p> {
             Op::OptSize(..) => self.opt_size(code, base, top, pc),
             Op::GetConstant(..) => self.get_constant(code, base, top, pc),
             Op::InvokeBlock(.., false) => self.invoke_block_op(code, base, top, pc),
-            Op::Enter(n) if n >= crate::code::ENTER_JIT => self.enter_jit((n - crate::code::ENTER_JIT) as usize),
+            Op::Enter(n) if n >= crate::code::ENTER_JIT && !crate::interrupt::came() => self.enter_jit((n - crate::code::ENTER_JIT) as usize),
             Op::Enter(_) => self.count_op(code, pc),
             _ => self.other_op(code, base, top, pc),
         }
@@ -5196,6 +5244,9 @@ impl<'p> Vm<'p> {
     /// case is two flonums only, and none while the JIT learns (`jit_learn`).
     #[inline(never)]
     fn opt_float(&mut self, op: Op, base: usize, top: usize) -> Result<bool> {
+        if crate::interrupt::pending() {
+            self.check_ints()?;
+        }
         // 2^53: up to it `as f64` is exact, so the order of an Integer and a Float is the doubles'.
         let small = |v: Value| v.is_fixnum() && v.as_fixnum().unsigned_abs() <= 1 << 53;
         let reg = |v: u32| self.ec.regs[base + v as usize];
@@ -5616,6 +5667,7 @@ impl<'p> Vm<'p> {
             Op::Raise(v) => return Err(self.error_from(reg!(v))),
             Op::Unreachable => unreachable!("{}: reached an unreachable op", code.name),
             Op::Enter(_) | Op::LoopHead(_) => return self.count_op(code, pc),
+            Op::CheckInts => return self.check_ints().map(|()| false),
             Op::Lit(..) | Op::Move(..) | Op::Jump(_) | Op::Branch(..) | Op::BranchNil(..) | Op::Return(_) | Op::Send(..) | Op::GetLocal(..) | Op::SetLocal(..) | Op::OuterEnv(_) | Op::ArgumentMissing(..) => {
                 unreachable!("{op:?} is done by run")
             }
@@ -5718,6 +5770,10 @@ impl<'p> Vm<'p> {
     /// keeps its registers for `Op::Send`.
     #[inline(never)]
     fn opt_send(&mut self, op: Op, base: usize, top: usize) -> Result<bool> {
+        // (a check: docs/interrupts.md)
+        if crate::interrupt::pending() {
+            self.check_ints()?;
+        }
         let (d, recv, arg, site) = match op {
             Op::OptPlus(d, a, b, s) | Op::OptMinus(d, a, b, s) | Op::OptMult(d, a, b, s) | Op::OptDiv(d, a, b, s) | Op::OptMod(d, a, b, s) => (d, a, Some(b), s.get()),
             Op::OptLt(d, a, b, s) | Op::OptLe(d, a, b, s) | Op::OptGt(d, a, b, s) | Op::OptGe(d, a, b, s) | Op::OptEq(d, a, b, s) | Op::OptNeq(d, a, b, s) => (d, a, Some(b), s.get()),

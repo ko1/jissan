@@ -118,11 +118,11 @@ impl<'p> Vm<'p> {
         // The callee of a native call from frame `c` (a frame of at most `SMALL_FRAME`
         // registers, as every frame between) ends below `sp + SMALL_FRAME * (c + 2 - n)`.
         let most = (n - 1 + (self.ec.regs.len() - sp) / SMALL_FRAME).min(MAX_FRAMES - 1);
-        let outer = std::mem::replace(&mut self.ec.jit_limit, self.ec.frames_base as usize + most * size_of::<Frame>());
+        let outer = self.set_jit_limit(self.ec.frames_base as usize + most * size_of::<Frame>());
         let regs = self.ec.regs[base..].as_ptr() as usize;
         let frame = self.ec.frames[n - 1..].as_ptr() as usize;
         let r = enter::call(self, self.jit.entries[at].body, regs, frame);
-        self.ec.jit_limit = outer;
+        self.set_jit_limit(outer);
         Some(r)
     }
 
@@ -246,6 +246,8 @@ impl<'p> Vm<'p> {
     /// deep as it was.  Else `invoke_block`, and `c` is made again when bodies were made.
     #[inline(never)]
     pub(crate) fn block_yield(&mut self, c: &mut BlockCall<'p>, a: &Args, x: Value) -> Result {
+        // Once a turn of the builtin's loop (docs/interrupts.md).
+        let x = if crate::interrupt::pending() { self.check_ints_with(x)? } else { x };
         let h = a.blk;
         if let Some(code) = c.code
             && let Some(br) = self.ec.blocks.get(h as usize)
@@ -272,9 +274,9 @@ impl<'p> Vm<'p> {
             let outer = std::mem::replace(&mut self.ec.sp, c.sp);
             gc_point!(self);
             let r = if c.limit != 0 {
-                let limit = std::mem::replace(&mut self.ec.jit_limit, c.limit);
+                let limit = self.set_jit_limit(c.limit);
                 let r = enter::call(self, c.body, regs, frame);
-                self.ec.jit_limit = limit;
+                self.set_jit_limit(limit);
                 r
             } else {
                 enter::call(self, c.body, regs, frame)
@@ -1051,9 +1053,19 @@ impl<'p> Vm<'p> {
         if e.doubles != 0 {
             self.jit_exit_box(&e, saved, base, top);
         }
-        // The end of a loop's body: nothing was assumed wrongly.
-        if e.leave {
-            return self.jit_leave(depth - 1);
+        // The end of a loop's body, or an interrupt: nothing was assumed wrongly.  (Nor by the exits
+        // for want of room while one is pending: the limit is 0 then.)  The interpreter comes to a check before it enters machine code again for this frame's loop.
+        if e.leave || crate::interrupt::came() {
+            self.int_exits += crate::interrupt::came() as u64;
+            // (a guard of the entry of a loop's body: not entered again before a turn is done)
+            let head = self.jit.entries[e.entry as usize].head;
+            if !e.leave && e.chain == NO_CHAIN && head != 0 && e.pc == head {
+                self.ec.frames[depth - 1].pc = head + 1;
+            }
+            if !e.leave {
+                self.jit.exits[id].count = e.count;
+            }
+            return self.jit_leave_chain(e.chain, depth - 1);
         }
         let func = code.0;
         let code = self.code(code);
@@ -1701,7 +1713,8 @@ impl<'p> Vm<'p> {
             native_flags: ENTRY | IS_HOME | NATIVE,
             no_block: NO_BLOCK,
             vm_frame_serial: at(offset_of!(Vm, frame_serial)),
-            vm_limit: at(offset_of!(Vm, ec) + offset_of!(Ctx, jit_limit)),
+            vm_limit: at(offset_of!(Vm, ints) + offset_of!(crate::interrupt::Words, jit_limit)),
+            vm_int_flag: at(offset_of!(Vm, ints) + offset_of!(crate::interrupt::Words, flag)),
             vm_cells: at(offset_of!(Vm, jit) + crate::jit::Jit::cells_offset()),
             vm_clone_runs: at(offset_of!(Vm, jit) + crate::jit::Jit::clone_runs_offset()),
             b_size: at(size_of::<BlockRef>()),
@@ -1808,6 +1821,7 @@ impl<'p> Vm<'p> {
             let r = &mut self.redefined[op as usize];
             *r = if on { *r | FLOAT_PROFILE_FLAG } else { *r & !FLOAT_PROFILE_FLAG };
         }
+        crate::interrupt::set_ops(&self.redefined);
         self.jit.learn = if on { crate::jit::LEARN_OPS } else { 0 };
     }
 

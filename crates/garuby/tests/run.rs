@@ -767,3 +767,63 @@ fn argv() {
         assert_eq!(out, expected, "{args:?}");
     }
 }
+
+/// An interrupt at every N-th check, in the interpreter and in machine code (`GARUBY_INT_STRESS`,
+/// docs/interrupts.md): the loops leave their bodies, the native calls go the slow way, a
+/// collection may come at any check, and no output changes.
+#[test]
+fn ruby_programs_under_interrupt_stress() {
+    run_programs(&[("GARUBY_INT_STRESS", "1")]);
+    run_programs(&[JIT[0], JIT[1], ("GARUBY_INT_STRESS", "1"), ("GARUBY_JIT_CHECK", "1")]);
+    run_programs(&[JIT[0], ("GARUBY_JIT_THRESHOLD", "3"), ("GARUBY_INT_STRESS", "3"), ("GARUBY_JIT_CHECK", "1")]);
+    run_programs(&[JIT[0], ("GARUBY_INT_STRESS", "13"), ("GARUBY_JIT_CHECK", "1")]);
+}
+
+/// Signals from outside, while the program is in a loop, an iterator, a recursion without a loop,
+/// and `sleep`: each must see one in time (`output` kills what hangs), and end as CRuby does.
+#[test]
+fn signals_from_outside() {
+    use std::io::BufRead;
+    use std::os::unix::process::ExitStatusExt;
+    let cases = [
+        ("i = 0; x = 0.5; (x = x * 0.5 + 1.0; i += 1) while true", ""),
+        ("10_000_000_000_000.times { |k| k + 1 }", ""),
+        ("a = [1, 2]; loop { a.map { |x| x + 1 } }", ""),
+        ("def fib(n) = n < 2 ? n : fib(n - 1) + fib(n - 2)\nfib(90)", ""),
+        ("sleep", ""),
+        ("begin; while true; end; rescue Interrupt; puts 'rescued'; end; raise Interrupt", "rescued\n"),
+        ("begin; begin; until false; end; ensure; puts 'ensure'; end; ensure; puts 'outer'; end", "ensure\nouter\n"),
+    ];
+    for env in [&[][..], &[("GARUBY_NO_OPT", "1")], &[("GARUBY_JIT", "1")], JIT] {
+        for (src, want) in cases {
+            let src = format!("trap(:USR1) {{ }}; $stdout.puts 'ready'; $stdout.flush\n{src}");
+            let mut child = Command::new("env").args(["--default-signal=INT", env!("CARGO_BIN_EXE_garuby"), "-e", &src]).envs(env.iter().copied()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+            let mut out = std::io::BufReader::new(child.stdout.take().unwrap());
+            let mut line = String::new();
+            out.read_line(&mut line).unwrap();
+            assert_eq!(line, "ready\n");
+            let pid = child.id().to_string();
+            for s in ["-USR1", "-USR1", "-INT"] {
+                std::thread::sleep(Duration::from_millis(60));
+                Command::new("kill").args([s, &pid]).status().unwrap();
+            }
+            let start = Instant::now();
+            let status = loop {
+                if let Some(s) = child.try_wait().unwrap() {
+                    break s;
+                }
+                if start.elapsed() > Duration::from_secs(20) {
+                    child.kill().unwrap();
+                    child.wait().unwrap();
+                    panic!("{env:?} {src}: SIGINT was not seen in 20 s");
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            };
+            let (mut rest, mut err) = (String::new(), String::new());
+            out.read_to_string(&mut rest).unwrap();
+            child.stderr.take().unwrap().read_to_string(&mut err).unwrap();
+            assert_eq!((rest.as_str(), status.signal()), (want, Some(2)), "{env:?} {src}: {err}");
+            assert!(err.contains("Interrupt"), "{env:?} {src}: {err}");
+        }
+    }
+}

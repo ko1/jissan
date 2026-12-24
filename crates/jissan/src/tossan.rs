@@ -221,6 +221,9 @@ pub enum Op {
     CallJitMem { cell: Mem, regs_adv: i32, frame_adv: i32 },
     /// Five bytes that do nothing until they are patched into a jump to the exit.
     PatchPoint(ExitId),
+    /// The first instruction of a loop's header.  No code: every jump to the block can be made to go
+    /// to the exit instead ([`crate::jit::Code::polls`]).
+    Poll(ExitId),
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -418,7 +421,7 @@ impl Op {
     pub fn uses(&self, f: &mut dyn FnMut(Opnd)) {
         match self {
             Op::Mov(a) | Op::Un(_, a) | Op::IntToFloat(a) | Op::BitsToFloat(a) | Op::StoreSlot(_, a) => f(*a),
-            Op::Fconst(_) | Op::LoadSlot(_) | Op::PatchPoint(_) => {}
+            Op::Fconst(_) | Op::LoadSlot(_) | Op::PatchPoint(_) | Op::Poll(_) => {}
             Op::Bin(_, a, b) | Op::BinOvf(_, a, b, _) => {
                 f(*a);
                 f(*b)
@@ -443,7 +446,7 @@ impl Op {
 
     pub fn exit(&self) -> Option<ExitId> {
         match self {
-            Op::BinOvf(_, _, _, e) | Op::Guard(_, e) | Op::PatchPoint(e) => Some(*e),
+            Op::BinOvf(_, _, _, e) | Op::Guard(_, e) | Op::PatchPoint(e) | Op::Poll(e) => Some(*e),
             _ => None,
         }
     }
@@ -557,6 +560,7 @@ impl fmt::Display for Op {
                 write!(f, "call_jit [{}{:+}] regs+{regs_adv} frame+{frame_adv}", cell.base, cell.disp)
             }
             Op::PatchPoint(e) => write!(f, "patch_point exit{}", e.0),
+            Op::Poll(e) => write!(f, "poll exit{}", e.0),
         }
     }
 }

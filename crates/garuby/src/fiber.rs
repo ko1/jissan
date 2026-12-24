@@ -257,6 +257,7 @@ impl Vm<'_> {
         let next = std::mem::take(&mut self.fibers.list[to].ec);
         self.fibers.list[from].ec = std::mem::replace(&mut self.ec, next);
         self.fibers.cur = to;
+        self.jit_limit_of_context();
         fiber_os::switch(self, from, to);
     }
 

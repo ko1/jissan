@@ -37,12 +37,71 @@ module Process
   def self.exit(*args) = Kernel.exit(*args)
   def self.exit!(*args) = Kernel.exit!(*args)
   def self.abort(*args) = Kernel.abort(*args)
+
+  # (signals.rs has the real one, made by `__define_kill`: its frame is the only one)
+  def kill(*) = nil
+  Kernel.__send__(:__define_kill)
 end
 
 module Signal
   LIST = {"EXIT" => 0, "HUP" => 1, "INT" => 2, "QUIT" => 3, "ILL" => 4, "TRAP" => 5, "ABRT" => 6, "IOT" => 6, "FPE" => 8, "KILL" => 9, "BUS" => 7, "SEGV" => 11, "SYS" => 31, "PIPE" => 13, "ALRM" => 14, "TERM" => 15, "URG" => 23, "STOP" => 19, "TSTP" => 20, "CONT" => 18, "CHLD" => 17, "CLD" => 17, "TTIN" => 21, "TTOU" => 22, "IO" => 29, "XCPU" => 24, "XFSZ" => 25, "VTALRM" => 26, "PROF" => 27, "WINCH" => 28, "USR1" => 10, "USR2" => 12, "PWR" => 30, "POLL" => 29}.freeze
 
   def self.list = LIST.dup
+
+  # The number of a signal given to `trap` (CRuby's trap_signm).
+  def self.__number(sig)
+    if sig.is_a?(Integer)
+      raise ArgumentError, "invalid signal number (#{sig})" if sig < 0 || sig > 64
+      return sig
+    end
+    unless sig.is_a?(String) || sig.is_a?(Symbol)
+      s = sig.respond_to?(:to_str) ? sig.to_str : nil
+      raise ArgumentError, "bad signal type #{sig.class}" unless s.is_a?(String)
+      sig = s
+    end
+    name = sig.to_s
+    key = name.start_with?("SIG") ? name[3..] : name
+    LIST[key] or raise ArgumentError, "unsupported signal 'SIG#{key}'"
+  end
+
+  def self.trap(*args, &block)
+    raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 1..2)" unless args.size.between?(1, 2)
+    n = __number(args[0])
+    if [4, 7, 8, 11, 26].include?(n)
+      raise ArgumentError, "can't trap reserved signal: SIG#{signame(n)}"
+    end
+    cmd = block
+    if args.size == 1
+      raise ArgumentError, "tried to create Proc object without a block" unless block
+    else
+      cmd = args[1]
+    end
+    cmd = cmd.to_s if cmd.is_a?(Symbol)
+    how = "CATCH"
+    case cmd
+    when nil then how, cmd = "IGNORE", false
+    when "", "SIG_IGN", "IGNORE" then how, cmd = "IGNORE", true
+    when "SIG_DFL", "DEFAULT" then how, cmd = "DEFAULT", nil
+    when "SYSTEM_DEFAULT" then how, cmd = "SYSTEM_DEFAULT", nil
+    when "EXIT" then cmd = "EXIT"
+    when String
+      src = cmd
+      cmd = proc { eval(src, TOPLEVEL_BINDING) }
+    end
+    list = ($__trap ||= Array.new(65))
+    was = list[n]
+    was_os = nil
+    if n != 0
+      was_os = Kernel.__send__(:__sigaction, n, how)
+      raise SystemCallError.new("SIG#{signame(n)}", was_os) if was_os.is_a?(Integer)
+    end
+    list[n] = cmd
+    case was
+    when nil, true then was_os
+    when false then nil
+    else was
+    end
+  end
 
   def self.signame(n)
     n = n.to_int if !n.is_a?(Integer) && n.respond_to?(:to_int)
@@ -170,14 +229,13 @@ module Kernel
   end
 
   def sleep(secs = nil)
-    if secs.nil?
-      # Nothing (no threads, no signals) could wake it.
-      raise NotImplementedError, "sleep without a timeout"
-    end
+    return __sleep(nil) if secs.nil?
     raise TypeError, "can't convert #{secs.class} into time interval" unless secs.is_a?(Numeric)
     raise ArgumentError, "time interval must not be negative" if secs < 0
     __sleep(secs.to_f)
   end
+
+  def trap(*args, &block) = Signal.trap(*args, &block)
 
   def printf(*args)
     return nil if args.empty?
@@ -198,7 +256,7 @@ module Kernel
   end
 
   # Private Kernel methods that are also Kernel's own (CRuby: module_function).
-  module_function :exit, :exit!, :abort, :sleep, :catch, :throw, :printf, :putc, :Hash
+  module_function :exit, :exit!, :abort, :sleep, :trap, :catch, :throw, :printf, :putc, :Hash
 
   def itself = self
 

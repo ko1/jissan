@@ -1599,6 +1599,10 @@ impl<'a> Compiler<'a> {
             // The ensure clauses entered inside the loop run first.
             let keep = cx.ensures.iter().take_while(|e| e.loops < cx.loops.len()).count();
             self.run_ensures(cx, keep)?;
+            // (past the check at the loop's start)
+            if exit == Exit::Redo {
+                cx.push(Insn::CheckInts);
+            }
             // `break v`: the value of the loop; `next v` evaluates `v` only.
             if exit == Exit::Break {
                 cx.b.def_var(l.value, v);
@@ -1614,6 +1618,7 @@ impl<'a> Compiler<'a> {
             return Ok(cx.nil());
         } else if let (Exit::Redo, Some(start)) = (exit, cx.redo) {
             self.run_ensures(cx, 0)?;
+            cx.push(Insn::CheckInts);
             cx.b.jump(start);
         } else if cx.exits.is_some() {
             self.run_ensures(cx, 0)?;
@@ -2402,6 +2407,7 @@ impl<'a> Compiler<'a> {
                     return Err(CompileError { too_deep: false, syntax: true, line: self.pr.line_of(n.loc.start), msg: "Invalid retry without rescue".into() });
                 };
                 self.run_ensures(cx, ensures)?;
+                cx.push(Insn::CheckInts);
                 cx.b.jump(body);
                 cx.dead_block();
                 Ok(cx.nil())
@@ -3495,6 +3501,7 @@ impl<'a> Compiler<'a> {
             let (body_b, head, exit) = (cx.b.new_block(), cx.b.new_block(), cx.b.new_block());
             cx.b.jump(body_b);
             cx.b.switch_to(body_b);
+            cx.push(Insn::CheckInts);
             cx.loops.push(Loop { next: head, brk: exit, redo: body_b, value });
             let r = self.opt(cx, body);
             cx.loops.pop();
@@ -3517,6 +3524,7 @@ impl<'a> Compiler<'a> {
         let (head, body_b, exit) = (cx.b.new_block(), cx.b.new_block(), cx.b.new_block());
         cx.b.jump(head);
         cx.b.switch_to(head);
+        cx.push(Insn::CheckInts);
         cx.loops.push(Loop { next: head, brk: exit, redo: body_b, value });
         let c = self.expr(cx, pred);
         cx.loops.pop();

@@ -78,10 +78,19 @@ pub struct PatchOffset {
     pub stub: usize,
 }
 
+/// A jump to the header of a loop with a `poll`: its rel32 field, the header, the exit's stub.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PollJump {
+    pub at: usize,
+    pub home: usize,
+    pub stub: usize,
+}
+
 pub struct Assembled {
     /// Position-independent; the entry is offset 0.
     pub bytes: Vec<u8>,
     pub patch_points: Vec<PatchOffset>,
+    pub polls: Vec<PollJump>,
     /// Offset of each emitted block, in layout order.
     pub blocks: Vec<(Block, usize)>,
     pub stubs: Vec<StubData>,
@@ -181,6 +190,8 @@ struct Emit<'a> {
     stubs_of: std::collections::HashMap<u32, Vec<usize>>,
     pool: Vec<(usize, Label)>,
     patches: Vec<(ExitId, usize, Label)>,
+    /// (the header, the stub)
+    polls: Vec<(Label, Label)>,
     frame: i32,
 }
 
@@ -217,7 +228,7 @@ pub fn assemble(f: &Func, opts: &Options) -> Assembled {
     let labels = (0..f.blocks.len()).map(|_| a.label()).collect();
     // an odd number of words: with the return address the stack is aligned for calls
     let frame = 8 * (al.stack_slots | 1) as i32;
-    let mut e = Emit { f, al, a, opts: *opts, labels, stubs: Vec::new(), stubs_of: Default::default(), pool: Vec::new(), patches: Vec::new(), frame };
+    let mut e = Emit { f, al, a, opts: *opts, labels, stubs: Vec::new(), stubs_of: Default::default(), pool: Vec::new(), patches: Vec::new(), polls: Vec::new(), frame };
     e.a.alu_ri(Alu::Sub, RSP, frame);
     let order = layout(f, &e.al.live.order);
     let mut blocks = Vec::new();
@@ -285,8 +296,9 @@ pub fn assemble(f: &Func, opts: &Options) -> Assembled {
     }
     let off = |l: Label| e.a.offset(l).expect("bound");
     let patch_points = e.patches.iter().map(|&(exit, at, l)| PatchOffset { exit, at, stub: off(l) }).collect();
+    let polls = e.polls.iter().flat_map(|&(head, l)| e.a.jumps_to(head).map(move |at| (at, head, l))).map(|(at, head, l)| PollJump { at, home: off(head), stub: off(l) }).collect();
     let stack_slots = e.al.stack_slots;
-    Assembled { bytes: e.a.finish().expect("labels"), patch_points, blocks, stubs, stack_slots }
+    Assembled { bytes: e.a.finish().expect("labels"), patch_points, polls, blocks, stubs, stack_slots }
 }
 
 impl Emit<'_> {
@@ -447,13 +459,19 @@ impl Emit<'_> {
     }
 
     fn stub(&mut self, e: ExitId, at: u32) -> Label {
+        self.stub_from(e, at, false)
+    }
+
+    /// `edge`: the stub is entered instead of the block at whose start `at` is, before the
+    /// block stored its parameters: what is in a register is taken from there.
+    fn stub_from(&mut self, e: ExitId, at: u32, edge: bool) -> Label {
         let label = self.a.label();
         let mut moves = Vec::new();
         for &(slot, o) in &self.f.exits[e.0 as usize].stores {
             let dst = Loc::Slot(slot);
             // a value kept in memory at this very slot is there already
             if let Opnd::Val(v) = o {
-                if self.mem_of(v) == Some(dst) {
+                if self.mem_of(v) == Some(dst) && !(edge && self.reg_at(v, at).is_some()) {
                     continue;
                 }
             }
@@ -915,6 +933,7 @@ impl Emit<'_> {
                 }
                 self.after_call(inst.dst, at);
             }
+            Op::Poll(_) => unreachable!("a poll that does not start its block"),
             Op::PatchPoint(e) => {
                 let l = self.stub(*e, at + 1);
                 self.patches.push((*e, self.a.here(), l));
@@ -948,12 +967,18 @@ impl Emit<'_> {
         let bd = f.bd(b);
         let head = self.al.block_pos[b.0 as usize];
         self.a.bind(self.labels[b.0 as usize]);
+        let polls = matches!(bd.insts.first(), Some(Inst { op: Op::Poll(_), .. }));
+        if polls && let Op::Poll(e) = bd.insts[0].op {
+            self.a.far(self.labels[b.0 as usize]);
+            let l = self.stub_from(e, 2 * head + 1, true);
+            self.polls.push((self.labels[b.0 as usize], l));
+        }
         for p in &bd.params {
             if let (Some(r), Some(m)) = (self.reg_at(*p, 2 * head + 1), self.mem_of(*p)) {
                 self.mov(m, Src::Loc(r));
             }
         }
-        for (i, inst) in bd.insts.iter().enumerate() {
+        for (i, inst) in bd.insts.iter().enumerate().skip(polls as usize) {
             self.inst(inst, 2 * (head + 1 + i as u32));
         }
         let at = 2 * (head + 1 + bd.insts.len() as u32);

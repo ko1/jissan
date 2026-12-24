@@ -244,6 +244,8 @@ pub struct Layout {
     pub no_block: u32,
     pub vm_frame_serial: i32,
     pub vm_limit: i32,
+    /// `interrupt::Words::flag` of the `Vm`.
+    pub vm_int_flag: i32,
     pub vm_cells: i32,
     pub vm_clone_runs: i32,
     /// A block on `Ctx::blocks` (`BlockRef`): its size, its function, whether it is a lambda,
@@ -332,6 +334,24 @@ pub struct Helpers {
     pub redefined: (usize, i64, i64),
     pub layout: Layout,
     pub heap: HeapInfo,
+    pub poll: PollBy,
+    /// `GARUBY_INT_STRESS`: called after each `Poll` (0: none).
+    pub int_stress: usize,
+}
+
+/// How a loop in machine code sees an interrupt (docs/interrupts.md 3; `GARUBY_JIT_POLL`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PollBy {
+    /// (for measuring only: not at all)
+    None,
+    /// A word in memory is compared.
+    Flag,
+    /// (for measuring only) A load.
+    Load,
+    /// (for measuring only) A patch point.
+    Nop,
+    /// (for measuring only) The jumps to the loop's header.
+    Jump,
 }
 
 /// For heap reads in line (`Vm::jit_heap`): whether they are made (`GARUBY_JIT_HEAP=0`: not),
@@ -350,7 +370,7 @@ pub struct HeapInfo {
 }
 
 /// `native`: the body calls natively or may be called so.
-fn helpers(native: bool, stats: bool, heap: bool, check: bool) -> Helpers {
+fn helpers(native: bool, stats: bool, heap: bool, check: bool, poll: PollBy, int_stress: bool) -> Helpers {
     let addr = |f: *const ()| f as usize;
     Helpers {
         native,
@@ -400,6 +420,8 @@ fn helpers(native: bool, stats: bool, heap: bool, check: bool) -> Helpers {
         redefined: Vm::jit_redefined(),
         heap: Vm::jit_heap(heap),
         layout: Vm::jit_layout(),
+        poll,
+        int_stress: if int_stress { addr(enter::jit_int_stress as *const ()) } else { 0 },
     }
 }
 
@@ -425,6 +447,8 @@ pub struct Options {
     pub stats: u32,
     /// `GARUBY_JIT_EXIT_STRESS=N`: every N-th guard takes its side exit (0: off).
     pub exit_stress: u32,
+    /// `GARUBY_JIT_POLL`.
+    pub poll: PollBy,
     /// `GARUBY_JIT_EXIT_LIMIT=N` (0: a body is never given up).
     pub exit_limit: u32,
     /// `--jit-dump=kassan,tossan,asm` (`DUMP_*`), to stderr.
@@ -445,7 +469,7 @@ pub struct Options {
 }
 
 impl Default for Options {
-    fn default() -> Self { Options { on: false, threshold: DEFAULT_THRESHOLD, stats: 0, exit_stress: 0, exit_limit: DEFAULT_EXIT_LIMIT, dump: 0, code_mib: DEFAULT_CODE_MIB, perf_map: false, opt: true, heap: true, check: false, inline: true } }
+    fn default() -> Self { Options { on: false, threshold: DEFAULT_THRESHOLD, stats: 0, exit_stress: 0, exit_limit: DEFAULT_EXIT_LIMIT, dump: 0, code_mib: DEFAULT_CODE_MIB, perf_map: false, opt: true, heap: true, check: false, inline: true, poll: PollBy::Flag } }
 }
 
 impl Options {
@@ -474,6 +498,14 @@ impl Options {
         o.opt = !std::env::var("GARUBY_JIT_OPT").is_ok_and(|v| v == "0");
         o.heap = !std::env::var("GARUBY_JIT_HEAP").is_ok_and(|v| v == "0");
         o.check = std::env::var("GARUBY_JIT_CHECK").is_ok_and(|v| v == "1");
+        o.poll = match std::env::var("GARUBY_JIT_POLL").as_deref() {
+            Err(_) | Ok("" | "flag") => PollBy::Flag,
+            Ok("none") => PollBy::None,
+            Ok("load") => PollBy::Load,
+            Ok("nop") => PollBy::Nop,
+            Ok("jump") => PollBy::Jump,
+            Ok(v) => return Err(format!("GARUBY_JIT_POLL={v}: none, flag, load, nop or jump")),
+        };
         o.inline = !std::env::var("GARUBY_JIT_INLINE").is_ok_and(|v| v == "0");
         Ok(o)
     }
@@ -923,6 +955,10 @@ impl<'p> Vm<'p> {
     /// loop (the frame is as its header expects it).  A `loop_head` that names a body enters
     /// it.  As `slow_op`: true, `run` continues with the frame on top.
     pub(crate) fn count_op(&mut self, code: &Code, pc: usize) -> crate::vm::Result<bool> {
+        // The interpreter goes on to the next check first (docs/interrupts.md).
+        if crate::interrupt::came() {
+            return Ok(false);
+        }
         let cell = &code.ops[pc - 1];
         let (n, is_loop) = match cell.get() {
             Op::Enter(n) => (n.saturating_add(1), false),
@@ -1087,7 +1123,7 @@ impl<'p> Vm<'p> {
             assert!(errs.is_empty(), "a body of func{} ({}), loop {head:?}: {}", f.0, code.name, errs.join("; "));
         }
         let count_base = self.jit.counted.len() as u32;
-        let l = lower::lower(&k, map, code, &helpers(native, self.jit.opts.stats != 0, self.jit.opts.heap, cfg!(debug_assertions) || self.jit.opts.check), f.0, self.jit.opts.exit_stress != 0, patch_redef, (count_base, self.jit.finishes.len() as u32), &sites.heap)?;
+        let l = lower::lower(&k, map, code, &helpers(native, self.jit.opts.stats != 0, self.jit.opts.heap, cfg!(debug_assertions) || self.jit.opts.check, self.jit.opts.poll, self.int_stress != 0), f.0, self.jit.opts.exit_stress != 0, patch_redef, (count_base, self.jit.finishes.len() as u32), &sites.heap)?;
         self.jit.counted.extend(l.counted.iter().map(|&pc| (f.0, pc, 0)));
         if dump & DUMP_TOSSAN != 0 {
             eprint!("; tossan of func{}\n{}", f.0, l.f);
@@ -1218,6 +1254,8 @@ impl<'p> Vm<'p> {
         s += &format!("jit: exits: {records} records, {} stores; {} side exits taken\n", j.exit_moves.len(), j.exits.iter().map(|e| e.count as u64).sum::<u64>());
         s += &format!("jit: exits: {} records with doubles; doubles boxed at exits: {} as flonums, {} as Float objects\n", j.exits.iter().filter(|e| e.doubles != 0).count(), j.exit_boxed.0, j.exit_boxed.1);
         s += &format!("jit: shapes: {} tests left out, {} made after ops for that; {} exits for another shape, {} functions left for it; {} bodies retired for slots put in line\n", j.shape_tests.0, j.shape_tests.1, j.shape_exits, j.shapes_left.len(), j.remade_in_line);
+        let (served, exits) = self.int_counts();
+        s += &format!("jit: interrupts: {served} dealt with; {exits} side exits for one\n");
         s += &format!("jit: Float objects made in machine code: {}\n", j.floats_made);
         let (mut bytes, mut values, mut insts) = (0, 0, 0);
         for m in self.all_units().iter().flat_map(|u| &u.maps) {

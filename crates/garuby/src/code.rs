@@ -178,6 +178,8 @@ pub enum Op {
     /// (destination, receiver, index into `Program::sites`, `OPT_LENGTH` for `opt_length`).  One
     /// variant, last: two, or one elsewhere, cost mandelbrot +0.1 % or gcd +0.6 % (`run`'s code).
     OptSize(u32, u32, u32),
+    /// `Insn::CheckInts` (docs/interrupts.md), where the loop's header has no op that sees an interrupt itself (`sees_ints`).
+    CheckInts,
 }
 
 /// `Op::OptSize`'s bit for `opt_length` in the site operand (sites are below 2^24).
@@ -618,6 +620,9 @@ pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables, jit: bool) -> 
             }
         }
         for (i, inst) in b.insts.iter().enumerate() {
+            if !jit && matches!(inst, Insn::CheckInts) && sees_ints(f, bi) {
+                continue;
+            }
             l.at = if jit { ninsts + i as u32 } else { NO_ORIGIN };
             // A `lit nil` alone in its register: it is nil already, a frame starts with the
             // registers past its arguments nil (`Vm::enter_func`, `Vm::enter_block`, the main
@@ -648,6 +653,10 @@ pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables, jit: bool) -> 
                 let t = l.resolve(&to[0], 0, Some((cond.0, nil, true)));
                 let e = l.resolve(&to[1], 0, Some((cond.0, nil, false)));
                 l.emit(Dest::Branch(nil, cond.0, Box::new(t), Box::new(e)), bi);
+            }
+            Term::Try { inst: Insn::CheckInts, to } if !jit && sees_ints(f, bi) => {
+                let d = l.resolve(&to[0], 0, None);
+                l.emit(d, bi);
             }
             Term::Try { inst, to } => {
                 let pc = l.ops.len() as u32;
@@ -730,6 +739,33 @@ fn check_map(m: &LowerMap, l: &Lower) {
         assert!(matches!(l.ops[pc as usize], Op::LoopHead(_)) && l.loop_head[b as usize], "{}: no loop_head of block {b} at {pc}", l.f.name);
     }
     assert!(l.ops.iter().filter(|op| matches!(op, Op::LoopHead(_))).count() == m.loop_heads.len(), "{}: a loop_head not in the map", l.f.name);
+}
+
+/// Does every way from the `CheckInts` in block `b` back to it come to an op whose test in `Vm::run` an
+/// interrupt makes fail (`interrupt::OPS`)?  Then those ops are the check.
+fn sees_ints(f: &Func<Insn>, b: usize) -> bool {
+    if crate::interrupt::stress_every() != 0 {
+        return false;
+    }
+    use crate::insn::BinaryOp::*;
+    let sees = |i: &Insn| matches!(i, Insn::Binary { op: Plus | Minus | Mult | Div | Mod | Lt | Le | Gt | Ge | Eq | Neq | And | Or | Gtgt, .. });
+    let blind = |b: usize| !f.blocks[b].insts.iter().any(sees) && !matches!(&f.blocks[b].term, Term::Try { inst, .. } if sees(inst));
+    let mut seen = vec![false; f.blocks.len()];
+    let mut work = vec![b];
+    while let Some(x) = work.pop() {
+        if blind(x) {
+            for e in f.blocks[x].term.edges() {
+                let t = e.block.index();
+                if t == b {
+                    return false;
+                }
+                if !std::mem::replace(&mut seen[t], true) {
+                    work.push(t);
+                }
+            }
+        }
+    }
+    true
 }
 
 /// The blocks that an edge leads back to (from a block that they reach): the loop headers.
@@ -1588,6 +1624,7 @@ fn op_of(inst: &Insn, tables: &mut Tables, imm: Option<i32>) -> Op {
         Insn::GetClassVariable(d, name) => Op::GetClassVariable(d.0, name),
         Insn::SetClassVariable(name, v) => Op::SetClassVariable(name, v.0),
         Insn::Break(v) => Op::Break(v.0),
+        Insn::CheckInts => Op::CheckInts,
         Insn::NonlocalReturn(v) => Op::NonlocalReturn(v.0),
         Insn::Raise(v) => Op::Raise(v.0),
     }
@@ -1664,6 +1701,7 @@ impl fmt::Display for Code {
                 Op::GetClassVariable(d, name) => write!(f, "v{d} = get_class_variable :{}", name.name())?,
                 Op::SetClassVariable(name, v) => write!(f, "set_class_variable :{}, v{v}", name.name())?,
                 Op::Break(v) => write!(f, "break v{v}")?,
+                Op::CheckInts => f.write_str("check_ints")?,
                 Op::NonlocalReturn(v) => write!(f, "nonlocal_return v{v}")?,
                 Op::Raise(v) => write!(f, "raise v{v}")?,
                 Op::Move(d, s) => write!(f, "v{d} = move v{s}")?,
