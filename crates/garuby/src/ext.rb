@@ -1068,7 +1068,7 @@ class Array
   def intersect?(o)
     o = [] + o # (converts with to_ary)
     # (as CRuby: `eql?` alone for small ones)
-    return any? { |x| o.any? { |y| x.eql?(y) } } if size <= 16 && o.size <= 16
+    return any? { |x| o.any? { |y| __eql_opt(x, y) } } if size <= 16 && o.size <= 16
     h = {}
     o.each { |x| h[x] = true }
     any? { |x| h.key?(x) }

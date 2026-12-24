@@ -14,3 +14,4 @@ S = Struct.new(:a, :b); s = S.new(1, 2); p s.filter, s.select, s.select { |v| s.
 p [2**70, {a: 1}, 1r].intersect?([1r]), [2**70].intersect?([2**70]), (1..40).to_a.intersect?((40..80).to_a), [1].intersect?([1.0])
 p (1..3).include?(1..2), (1..3).cover?(1..2), (1..8).zip((1..3).cycle)
 $stdout.putc("ab"); $stdout.putc(10); p $stdout.putc("\n")
+x = Float::NAN; p [x, 1].intersect?([x]), [Float::NAN].intersect?([0.0 / 0.0 * 1])

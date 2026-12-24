@@ -3242,6 +3242,11 @@ fn tally_up(vm: &mut Vm, a: Args) -> Result {
 /// The natives of ext.rb: byte-wise substring search (`__bindex(sub, from)` first at or after `from`,
 /// `__brindex(sub, from)` last starting at or before `from`) and the codepoint of the first character.
 pub(crate) fn ext_natives(vm: &mut Vm) {
+    // rb_eql_opt: the same object (a NaN too) is not asked
+    vm.def_private(ClassId::KERNEL, "__eql_opt", 2, |vm, a| {
+        let (x, y) = (vm.arg(&a, 0), vm.arg(&a, 1));
+        if x == y { Ok(Value::TRUE) } else { vm.send(x, intern("eql?"), &[y], a.top()) }
+    });
     // rb_check_array_type
     vm.def_private(ClassId::KERNEL, "__check_array_type", 1, |vm, a| {
         let x = vm.arg(&a, 0);
