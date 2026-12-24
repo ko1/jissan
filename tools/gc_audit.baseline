@@ -662,7 +662,8 @@
 1 vm.rs send_kw: `args` call_kw
 1 vm.rs send_kw: `recv` call_kw
 1 vm.rs send_op_full: `r` run_pushed
-1 vm.rs send_op_other: `r` invoke
+1 vm.rs send_op_other: `c` run_pushed
+1 vm.rs send_op_other: `r` run_pushed
 1 vm.rs send_slow: `r` run_pushed
 1 vm.rs send_slow: `s` run_pushed
 1 vm.rs set_constant: `v` lazy_names
