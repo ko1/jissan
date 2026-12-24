@@ -682,6 +682,8 @@
 1 structs.rs xsh_run: `out` check_ints_at
 1 structs.rs xsh_run: `pipe` check_ints_at
 1 vm.rs alias_method: `is_module` load_late_for
+1 vm.rs alias_method: `m` taken
+1 vm.rs alias_method: `taken` taken
 1 vm.rs block_arg0: `r` check_array_type
 1 vm.rs block_args: `code` block_arg0
 1 vm.rs block_args: `given` block_arg0
