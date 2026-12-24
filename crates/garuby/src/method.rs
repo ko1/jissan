@@ -216,7 +216,7 @@ pub fn define(vm: &mut Vm) {
         });
         let inspect: Builtin = |vm, a| {
             let s = method_inspect(vm, &a)?;
-            Ok(vm.new_string(s.into_bytes()))
+            Ok(vm.new_formatted(s))
         };
         vm.def(class, "inspect", 0, inspect);
         vm.def(class, "to_s", 0, inspect);

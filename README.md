@@ -1,10 +1,10 @@
 # JISSAN / BASSAN / garuby
 
-garuby is a Ruby implementation in Rust: an interpreter on an SSA-based register bytecode, a
+garuby is a Ruby implementation in Rust: an interpreter (OBVM) on a register bytecode made from an SSA form, a
 JIT compiler to x86-64 with a backend of its own, and a precise moving GC.
 
 ```
-Ruby -> prism AST -> BASSAN (SSA bytecode) -> linear code      the interpreter
+Ruby -> prism AST -> BASSAN (SSA) -> OBASSAN (bytecode)        OBVM, the interpreter
                           |
                           v
                      KASSAN (guards, typed ops, snapshots)      the optimizer works here
@@ -15,7 +15,7 @@ Ruby -> prism AST -> BASSAN (SSA bytecode) -> linear code      the interpreter
 
 | crate | what |
 |---|---|
-| `crates/bassan` | BASSAN, the SSA bytecode: functions, blocks with parameters, builder (variables to SSA), verifier, liveness, disassembler.  `#![forbid(unsafe_code)]`. |
+| `crates/bassan` | BASSAN, the SSA form of a program: functions, blocks with parameters, builder (variables to SSA), verifier, liveness, disassembler.  `#![forbid(unsafe_code)]`. |
 | `crates/jissan` | The JIT's backend: TOSSAN, its verifier, the linear-scan register allocator, the x86-64 assembler, code memory and patching.  Knows nothing of Ruby. |
 | `crates/garuby` | Ruby: prism (C, vendored) -> AST -> BASSAN, the interpreter, the heap and collector, the builtins, and the JIT's front half (`src/jit/`: BASSAN -> KASSAN, the passes, the lowering to TOSSAN). |
 
@@ -31,7 +31,7 @@ target/release/garuby prog.rb a b          # ARGV == ["a", "b"]
 target/release/garuby --jit prog.rb        # the JIT is off unless asked for (also GARUBY_JIT=1)
 target/release/garuby -e 'p 1 + 2'
 target/release/garuby --dump prog.rb       # the BASSAN code
-target/release/garuby --dump-code prog.rb  # the linear code the interpreter runs
+target/release/garuby --dump-code prog.rb  # OBASSAN, the bytecode the interpreter runs
 target/release/garuby --jit --jit-dump=kassan,tossan,asm prog.rb   # what the JIT makes (to stderr)
 GARUBY_JIT_STATS=1 target/release/garuby --jit prog.rb             # what it compiled, and its exits
 ```
@@ -64,8 +64,9 @@ compared with CRuby's.
 
 These are the thirteen programs the work was aimed at, not a sample of Ruby programs.  With
 `--jit` garuby is slower than monoruby on Optcarrot only.  garuby does less than the others: it
-has no threads and has one encoding for every String.  The table is from before it looked for
-interrupts (signals; [docs/interrupts.md](docs/interrupts.md)), which costs, in cycles with
+has no threads.  The table is from before Strings had an encoding (in instructions: docs/encoding.md 7)
+and from before it looked for interrupts
+(signals; [docs/interrupts.md](docs/interrupts.md)), which costs, in cycles with
 `--jit`, 0.1 % on Optcarrot, 9 % on yield, 3 % on inline_getter, 2 % on blocks and under 0.5 %
 on the others (`~/ruby/src/trials/2026-12-24-garuby-interrupt-check/`); the rest is not measured.
 Without `--jit`, garuby is slower than CRuby's interpreter on binary_trees.  Method,
@@ -100,8 +101,8 @@ registers, so the collector looks at one place and needs no stack maps.  [docs/g
 
 ## What runs
 
-Checked by [rubyharness](docs/coverage.md) (differential tests against CRuby master): 440,072
-output lines match and 485,924 do not (2026-12-23, 3,357 files, no crash, 3 timeouts).  A file
+Checked by [rubyharness](docs/coverage.md) (differential tests against CRuby master): 471,255
+output lines match and 472,472 do not (2026-12-24, 3,485 files, no crash, no timeout).  A file
 that stops at something missing loses all its later lines, so the second number is mostly what
 is listed below.
 
@@ -115,7 +116,10 @@ is listed below.
   `optparse`, ...)
 * [Optcarrot](https://github.com/mame/optcarrot) unmodified (checksum 59662)
 
-Not there: encodings other than UTF-8 per String (`force_encoding`, `encode`),
+Strings have an encoding ([docs/encoding.md](docs/encoding.md)): all of CRuby's by name, conversion
+between UTF-8/16/32, US-ASCII, BINARY, ISO-8859-1 and Windows-1252 only.
+
+Not there: `Encoding::Converter` and the other conversions (EUC-JP, Shift_JIS, ...),
 Thread (beyond a stub), Ractor, Marshal, `ObjectSpace.each_object`, `TracePoint`, C
 extensions (so `json`, `date`, `ripper`, ...).  The Regexp engine is a stand-in (no look-behind,
 for one).  Builtins are added only as needed; what is known to be missing or different is in
@@ -159,8 +163,11 @@ Switches that make rare paths common: `GARUBY_GC_STRESS=1` (collect at every all
 ## Names
 
 JISSAN: JIT Interpreter with Static Single Assignment and Native compilation, the framework.
-BASSAN: Bytecode As Static Single Assignment Notation.  KASSAN: Knowledge-Annotated Static
-Single Assignment Notation.  TOSSAN: Target-Oriented Static Single Assignment Notation.
+BASSAN: Block-Argument Static Single Assignment Notation.
+OBASSAN: Ordered Bytecode Allocated from Static Single Assignment Notation.
+OBVM: OBASSAN Virtual Machine, the interpreter.
+KASSAN: Knowledge-Annotated Static Single Assignment Notation.
+TOSSAN: Target-Oriented Static Single Assignment Notation.
 garuby: Grand Ancestor Ruby.
 
 `crates/garuby/vendor/prism` and `src/prism*.rs` are copied from ASTrust's saruby;

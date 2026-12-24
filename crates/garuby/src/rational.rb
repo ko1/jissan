@@ -31,6 +31,7 @@ class Rational < Numeric
     # CRuby's read_rat: [sign] num [/ num], num = digits [. digits] [e [sign] digits]; `strict` (Kernel#Rational)
     # takes surrounding white space only, else (String#to_r) the longest valid prefix (0 if none).
     def __parse(s, strict)
+      given, s = s, s.__send__(:__number).b
       i = 0
       i += 1 while i < s.size && " \t\n\v\f\r".include?(s[i])
       neg = false
@@ -50,7 +51,7 @@ class Rational < Numeric
       end
       if strict
         i += 1 while i < s.size && " \t\n\v\f\r".include?(s[i])
-        raise ArgumentError, "invalid value for convert(): #{s.inspect}" if n.nil? || i < s.size
+        raise ArgumentError, "invalid value for convert(): #{given.inspect}" if n.nil? || i < s.size
       end
       return __new(0, 1) unless r
       neg ? -r : r
@@ -179,8 +180,8 @@ class Rational < Numeric
 
   def hash = [Rational, @numerator, @denominator].hash
   def eql?(o) = o.is_a?(Rational) && self == o
-  def to_s = "#{@numerator}/#{@denominator}"
-  def inspect = "(#{@numerator.inspect}/#{@denominator.inspect})"
+  def to_s = __ascii("#{@numerator}/#{@denominator}")
+  def inspect = __ascii("(#{@numerator.inspect}/#{@denominator.inspect})")
   def to_f = @numerator.fdiv(@denominator)
   def to_r = self
   def to_i = truncate

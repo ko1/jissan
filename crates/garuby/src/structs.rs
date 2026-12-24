@@ -323,7 +323,7 @@ fn xsh(vm: &mut Vm, a: Args) -> Result {
         Ok(r) => r,
         Err(e) => return Ok(Value::fixnum(e.raw_os_error().unwrap_or(2) as i64).unwrap()),
     };
-    let s = vm.new_string(out);
+    let s = vm.new_external_string(out);
     vm.push_root(s);
     // (`$?` is nil then, as CRuby has no status to get)
     let raw = if was == Ok(Action::Ignore) { Value::NIL } else { Value::fixnum(raw as i64).unwrap() };

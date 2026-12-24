@@ -84,7 +84,7 @@ fn own(vm: &Vm, c: ClassId, name: Sym) -> Option<Value> {
 }
 
 /// The receiver class and argument 0 as a class variable name (`@@x`), else a NameError.
-fn recv_name(vm: &Vm, a: &Args) -> Result<(ClassId, Sym)> {
+fn recv_name(vm: &mut Vm, a: &Args) -> Result<(ClassId, Sym)> {
     let Kind::Class(c) = vm.recv(a).kind() else { unreachable!() };
     let name = vm.name_arg(a, 0)?;
     let s = name.name();

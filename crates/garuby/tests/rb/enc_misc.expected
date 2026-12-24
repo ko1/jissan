@@ -1,0 +1,163 @@
+#<Encoding:UTF-8>
+#<Encoding:UTF-8>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:UTF-8>
+#<Encoding:UTF-8>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:US-ASCII>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:US-ASCII>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:UTF-8>
+#<Encoding:UTF-8>
+#<Encoding:UTF-8>
+#<Encoding:UTF-8>
+#<Encoding:UTF-8>
+#<Encoding:UTF-8>
+"incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8"
+"incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)"
+"incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)"
+"incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8"
+"a"
+"incompatible character encodings: UTF-16LE and UTF-8"
+"incompatible character encodings: UTF-8 and UTF-16LE"
+"\u007F"
+"\u0001"
+"\u0000"
+"​"
+" "
+"\u{10FFFF}"
+""
+"\x01"
+"\x7F"
+"\e"
+"#a"
+"\#{"
+"#"
+"\u0085"
+["a", #<Encoding:US-ASCII>, #<Encoding:US-ASCII>, 0, false, "/a/", #<Encoding:US-ASCII>, "(?-mix:a)", #<Encoding:US-ASCII>]
+["é", #<Encoding:UTF-8>, #<Encoding:UTF-8>, 16, true, "/é/", #<Encoding:UTF-8>, "(?-mix:é)", #<Encoding:UTF-8>]
+["a", #<Encoding:US-ASCII>, #<Encoding:US-ASCII>, 32, false, "/a/n", #<Encoding:US-ASCII>, "(?-mix:a)", #<Encoding:US-ASCII>]
+["a", #<Encoding:UTF-8>, #<Encoding:UTF-8>, 16, true, "/a/", #<Encoding:UTF-8>, "(?-mix:a)", #<Encoding:UTF-8>]
+["\\xff", #<Encoding:BINARY (ASCII-8BIT)>, #<Encoding:BINARY (ASCII-8BIT)>, 48, true, "/\\xff/n", #<Encoding:BINARY (ASCII-8BIT)>, "(?-mix:\\xff)", #<Encoding:BINARY (ASCII-8BIT)>]
+["あ", #<Encoding:UTF-8>, #<Encoding:UTF-8>, 16, true, "/あ/", #<Encoding:UTF-8>, "(?-mix:あ)", #<Encoding:UTF-8>]
+["\\xe3\\x81\\x82", #<Encoding:UTF-8>, #<Encoding:UTF-8>, 16, true, "/\\xe3\\x81\\x82/", #<Encoding:UTF-8>, "(?-mix:\\xe3\\x81\\x82)", #<Encoding:UTF-8>]
+["a", #<Encoding:US-ASCII>, #<Encoding:US-ASCII>, 0, false, "/a/", #<Encoding:US-ASCII>, "(?-mix:a)", #<Encoding:US-ASCII>]
+["\xFF", #<Encoding:BINARY (ASCII-8BIT)>, #<Encoding:BINARY (ASCII-8BIT)>, 16, true, "/\\xFF/", #<Encoding:BINARY (ASCII-8BIT)>, "(?-mix:\xFF)", #<Encoding:BINARY (ASCII-8BIT)>]
+["a", #<Encoding:UTF-8>, #<Encoding:UTF-8>, 16, true, "/a/", #<Encoding:UTF-8>, "(?-mix:a)", #<Encoding:UTF-8>]
+["a", #<Encoding:US-ASCII>, #<Encoding:US-ASCII>, 32, false, "/a/n", #<Encoding:US-ASCII>, "(?-mix:a)", #<Encoding:US-ASCII>]
+["a", #<Encoding:EUC-JP>, #<Encoding:EUC-JP>, 16, true, "/a/", #<Encoding:EUC-JP>, "(?-mix:a)", #<Encoding:EUC-JP>]
+["a", #<Encoding:Windows-31J>, #<Encoding:Windows-31J>, 16, true, "/a/", #<Encoding:Windows-31J>, "(?-mix:a)", #<Encoding:Windows-31J>]
+["\xE9", #<Encoding:ISO-8859-1>, #<Encoding:ISO-8859-1>, 16, true, "/\\xE9/", #<Encoding:ISO-8859-1>, "(?-mix:\xE9)", #<Encoding:ISO-8859-1>]
+RegexpError
+"invalid multibyte character: /\\xFF/"
+RegexpError
+"/.../n has a non escaped non ASCII character in non ASCII-8BIT script: /é/"
+Encoding::CompatibilityError
+"incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)"
+nil
+ArgumentError
+"invalid byte sequence in UTF-8"
+1
+Encoding::CompatibilityError
+"incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with UTF-8 string)"
+1
+1
+Encoding::CompatibilityError
+"incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)"
+0
+Encoding::CompatibilityError
+"incompatible encoding regexp match (US-ASCII regexp with UTF-16LE string)"
+nil
+#<Encoding:UTF-8>
+#<Encoding:UTF-8>
+Encoding::CompatibilityError
+"incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8"
+Encoding::CompatibilityError
+"incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)"
+Encoding::CompatibilityError
+"incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)"
+"--\x81-"
+Encoding::CompatibilityError
+"incompatible character encodings: US-ASCII and UTF-8"
+Encoding::CompatibilityError
+"incompatible character encodings: UTF-8 and US-ASCII"
+Encoding::CompatibilityError
+"incompatible character encodings: US-ASCII and UTF-8"
+Encoding::CompatibilityError
+"incompatible character encodings: US-ASCII and UTF-8"
+ArgumentError
+"invalid byte sequence in US-ASCII"
+Encoding::CompatibilityError
+"incompatible character encodings: UTF-8 and US-ASCII"
+nil
+nil
+Encoding::CompatibilityError
+"incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)"
+nil
+0
+0
+0
+nil
+nil
+0
+nil
+nil
+["a", "b", "c"]
+"ac"
+Range
+[""]
+[:a, :b, :c, :d, :e]
+["é", "ê", "ë"]
+["あ", "ぃ", "い", "ぅ", "う", "ぇ", "え", "ぉ", "お"]
+#<Encoding:UTF-8>
+#<Encoding:US-ASCII>
+:"\xFF"
+#<Encoding:BINARY (ASCII-8BIT)>
+true
+false
+true
+1
+{"\xFF": 1}
+"[:é, :\"\\xFF\"]"
+EncodingError
+"invalid symbol in encoding UTF-8 :\"\\xFF\""
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:UTF-8>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:US-ASCII>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:US-ASCII>
+#<Encoding:BINARY (ASCII-8BIT)>
+"aé\xFF\xE3"
+#<Encoding:UTF-8>
+3
+4
+IndexError
+"hello"
+"hello"
+"\"\\u00E9\""
+"é"
+"\"\\xFF\\n\\e1\""
+"\"a\\\"\\\#{\""
+"\"\\xE9\\x00\".dup.force_encoding(\"UTF-16LE\")"
+200
+#<Encoding:BINARY (ASCII-8BIT)>
+32
+64
+#<Encoding:UTF-8>
+Encoding
+#<Encoding:BINARY (ASCII-8BIT)>
+Encoding
+#<ArgumentError: unknown encoding name - nope>
+103
+175
+"ASCII-8BIT"
+["UTF-8", "CP65001"]
+#<Encoding:UTF-8>
+nil
+#<Encoding:UTF-8>
+#<Encoding:UTF-8>
+nil
+#<Encoding:BINARY (ASCII-8BIT)>

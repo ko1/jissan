@@ -231,7 +231,7 @@ class Time
   def utc_offset = @off
   alias_method :gmt_offset, :utc_offset
   alias_method :gmtoff, :utc_offset
-  def zone = @mode == :fixed ? nil : "UTC"
+  def zone = @mode == :fixed ? nil : __ascii(+"UTC")
   def dst? = false
   alias_method :isdst, :dst?
 
@@ -312,7 +312,7 @@ class Time
     __derive(Rational(yield(r * s), s))
   end
 
-  def asctime = strftime("%a %b %e %H:%M:%S %Y")
+  def asctime = __ascii(strftime("%a %b %e %H:%M:%S %Y"))
   def ctime = asctime
 
   # "+0900" (colons 0), "+09:00" (1), "+09:00:00" (2).
@@ -389,11 +389,11 @@ class Time
     s = strftime("%Y-%m-%dT%H:%M:%S")
     s = year.to_s.rjust(4, "0") + s[s.index("-", 1)..] if year.between?(0, 999)
     s << "." << (subsec * 10**ndigits).floor.to_s.rjust(ndigits, "0") if ndigits > 0
-    s << (@mode == :utc ? "Z" : __zstr(1))
+    __ascii(s << (@mode == :utc ? "Z" : __zstr(1)))
   end
   alias_method :iso8601, :xmlschema
 
-  def to_s = @mode == :utc ? strftime("%Y-%m-%d %H:%M:%S UTC") : strftime("%Y-%m-%d %H:%M:%S %z")
+  def to_s = __ascii(@mode == :utc ? strftime("%Y-%m-%d %H:%M:%S UTC") : strftime("%Y-%m-%d %H:%M:%S %z"))
 
   def inspect
     base = strftime("%Y-%m-%d %H:%M:%S")
@@ -401,6 +401,6 @@ class Time
     if sub != 0
       base << (@rem == 0 ? "." + @nsec.to_s.rjust(9, "0").sub(/0+\z/, "") : " #{sub}")
     end
-    base << (@mode == :utc ? " UTC" : " " + strftime("%z"))
+    __ascii(base << (@mode == :utc ? " UTC" : " " + strftime("%z")))
   end
 end

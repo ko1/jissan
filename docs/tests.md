@@ -242,6 +242,7 @@ garuby 81e8bdc（`--jit` 無し）、テストは CRuby 8c579c076a のもの。�
 | `GARUBY_GC_THRESHOLD_MIN=4096` + `GARUBY_GC_POISON=1` | 上の速い道。古い場所を毒で上書きするので違いが出やすい | GC が来ない間の誤り |
 | `GARUBY_GC_BACKING=fresh-ranges` | 古い場所を読んだ瞬間に止まる（どの build でも使える） | 割り当てが起きなかった道 |
 | 検査 build + `GARUBY_GC_STRESS_CALLS=1` | 「呼び出し先がたまたま割り当てなかった」道でも GC する | 置いた地点（`gc_point!`）以外 |
+| 検査 build の collector が見る String の印（heap/object.rs の `check_string`、2026-12-24） | header の coderange が中身と違う String（CRuby と同じ出力でも止まる） | GC のときに生きていない String |
 | `gc_audit.rb --check` | 参照を持ちうる場所の一覧（644 か所、964ff86）に、知らない行が増えていないか | 型も制御の流れも見ない。行の多くは無害 |
 | Miri | `heap/` の `unsafe` が Rust の決まりを破る所 | heap の単体テストだけ。Ruby のプログラムは流していない |
 

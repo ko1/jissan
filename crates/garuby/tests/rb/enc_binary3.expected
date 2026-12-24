@@ -1,0 +1,25 @@
+[x, y].min a7fbe5dbcc89
+(x..y).cover?(x) 539c05d00a25
+x.to_sym == y.to_sym a1bfdf477855
+x.encode(y.encoding) 74e6cbf35dd4
+x.dup.force_encoding(y.encoding) 2ed9e2e48839
+x.dup.bytesplice(0, 1, y) 3308f5b11895
+[x, y].inspect d7e71bcbe3f4
+{ x => y }.inspect 647b123561f5
+x.scrub(y) 7eabbf6876c1
+x.slice(0, 1) + y 67af4e8cd05c
+x + y == y + x 679e6e9015ed
+x.byterindex(y) 3a4c2d3411c2
+x.upto(y).first(3) cb95e5104df4
+(x..y).first(2) 4c4edf8a3bc8
+x.dup.append_as_bytes(y) a7a1580b61f3
+x.sub(/b/, y) 6aa70418b918
+x.sub("b") { y } a0595c94c674
+[x].pack("a*") + y 383378ef9a0
+x % [y] 6b7d6609d5e7
+[x, [y]].join 11e6c1a87871
+x.encode(y.encoding, invalid: :replace, undef: :replace) 5a6c35b80e08
+x[0, 1].eql?(y[0, 1]) 1c50980afa9d
+x.dup.tap { |z| z[/a/] = y } b59df20588c0
+x.dup.tap { |z| z["b"] = y } 196f04cc325d
+case x when y then 1 else 2 end 43681aad7afa

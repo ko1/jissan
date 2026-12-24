@@ -1,0 +1,102 @@
+s.size 854c0e8b384a
+s.bytesize 7b423c1c3fac
+s.inspect 24b5e176a810
+s.dump 7bed7882cb54
+s.chars cad1e91651fa
+s.each_char.to_a cad1e91651fa
+s.bytes f9e37a475ff
+s.codepoints e7ef202dd23a
+s.each_codepoint.to_a e7ef202dd23a
+s.reverse 5ff30ae42ccf
+s.upcase 944f873254ac
+s.downcase 6002361acc0c
+s.capitalize df188e425c35
+s.swapcase 944f873254ac
+s.upcase(:ascii) 8daac51669f
+s.dup.upcase! 735bf93d0021
+s.succ f94ed15c5890
+s.dup.succ! f94ed15c5890
+s.chop 376277ae1a20
+s.chomp 65e9dac79ebf
+s.chomp("b") fc2ce542d6fc
+s.strip 67be246f91d3
+s.lstrip 4882c7901878
+s.rstrip 59d2487b0563
+s.dup.strip! 189b50dda354
+s.split 13ab8c980be2
+s.split("") c411026d375c
+s.split(//) c411026d375c
+s.split(/b/) 74bf9029da21
+s.lines a050432cc073
+s.lines("b") 65006b4eddd7
+s.b cb79a1e2f119
+s.dup 65e9dac79ebf
++s 65e9dac79ebf
+-s 65e9dac79ebf
+s.to_s 65e9dac79ebf
+s.to_str 65e9dac79ebf
+s.to_sym b3797ef45f31
+s.to_i de9beb4ade89
+s.to_f 7e2e47c198b
+s.hex 455b744f70ce
+s.oct de9beb4ade89
+s.ord 7831f40691ce
+s.chr ef951bb43938
+s.encoding 97dd7c0738e8
+s.valid_encoding? 597133bd385
+s.ascii_only? 4e8eabccda80
+s.scrub 960199a6a40c
+s.scrub("?") 51b45de9bebd
+s.scrub { |x| "<#{x.bytes.join(",")}>" } bf454354a5e
+s * 2 11717fc7c662
+s * 0 115747df25a3
+s[0] 411340e0d595
+s[1] 7b31587cc221
+s[-1] 3f11484192b4
+s[1, 2] 932aefc2ee7d
+s[0, 0] 115747df25a3
+s[1..] 4c4fed67e3bb
+s[-2..] d0ffc43ab771
+s[10] de9d3f428d6a
+s.slice(0, 2) 984d120e0123
+s.byteslice(1) 1b8662335a49
+s.byteslice(0, 2) 66c542f31bb0
+s.byteslice(1..) 3b41fbb391a4
+s.byteslice(0..) 65e9dac79ebf
+s.getbyte(0) 3f23dfe92aa6
+s.getbyte(-1) 8b40e025c6a6
+s.dup.tap { |x| x.setbyte(0, 0xe3) unless x.empty? } 8f48fdcb8156
+s.sum 754401ba00a5
+s.hash == s.b.hash 5d1a33861a89
+s.hash == s.dup.hash 793ca16a052d
+{ s => 1 }[s.b] bab9c4dbb98a
+{ s => 1 }[s.dup] d09691e8ed4a
+s == s.b 5d1a33861a89
+s.eql?(s.b) 5d1a33861a89
+s <=> s.b 1d1b96a3ada9
+s.ljust(8) aed9d0cf45fa
+s.rjust(8, "é") 5bc1cb73a4af
+s.center(8, "xy") 162369217bc9
+s.squeeze 2374e45472e3
+s.tr("a", "b") 17cfc1aa1101
+s.tr("a", "é") 705208c7b604
+s.tr("é", "e") 69cca97d0d97
+s.tr("^a", "x") a9c32f1d7334
+s.tr("a-z", "A-Z") 4879d58ee6e3
+s.tr_s("ab", "x") 68571bde074e
+s.delete("a") 7bfa1714c57d
+s.delete("^a") 8ff884f92531
+s.delete("é") 368e8d1ff1b7
+s.count("a") 6664fc4a61f3
+s.count("a-c") 4b2aba8b9432
+s.count("é") f6208d6a15a
+s.dup.clear 115747df25a3
+s.dup.insert(1, "Z") 5531869d3df0
+s.dup.insert(-1, "é") 55369b912f1d
+s.dup.tap { |x| x[0] = "é" } d5f7924e6521
+s.dup.tap { |x| x[0, 1] = "" } 1c1b148b6f38
+s.dup.tap { |x| x[-1] = "z" } 2c2731dea7d7
+s.dup.prepend("é") 5153ce06eb1d
+s.dup << 65 9af3f7a59d15
+s.dup << 233 4304ce33ea2c
+s.dup << 0x3042 4396b7024253

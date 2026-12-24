@@ -160,7 +160,7 @@ impl Vm<'_> {
             self.load_ext(top)?;
         }
         let class = const_class(self, ClassId::OBJECT, class).expect("ext.rb");
-        let data = crate::heap::ExceptionData { msg, backtrace: Vec::new(), jump: None };
+        let data = crate::heap::ExceptionData { msg, enc: crate::enc::Enc::BINARY, raw: None, backtrace: Vec::new(), jump: None };
         let v = self.new_exception(class, data, &[(intern(ivar), Value::fixnum(n as i64).expect("a small number"))]);
         let _ = crate::builtins::set_cause(self, v, None);
         Ok(self.error_from(v))

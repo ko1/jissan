@@ -124,5 +124,5 @@ class File
   end
 
   def self.binwrite(path, data, mode: nil) = write(path, data, mode: mode)
-  def self.read(path) = binread(path(path))
+  def self.read(path) = binread(path(path)).force_encoding(Encoding.default_external)
 end

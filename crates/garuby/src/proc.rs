@@ -149,7 +149,7 @@ pub fn define(vm: &mut Vm) {
             }
         }
         text += if p.lambda { " (lambda)>" } else { ">" };
-        Ok(vm.new_string(text.into_bytes()))
+        Ok(vm.new_formatted(text))
     };
     vm.def(class, "inspect", 0, inspect);
     vm.def(class, "to_s", 0, inspect);

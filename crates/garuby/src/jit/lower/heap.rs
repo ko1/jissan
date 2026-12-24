@@ -25,7 +25,7 @@ enum Plan {
     SetIvar(Opnd, u32, u32, Opnd),
     /// An Array literal of these elements; a String literal of these bytes.
     NewArray(Vec<Opnd>),
-    NewString(Vec<u8>),
+    NewString((Vec<u8>, crate::enc::Tag)),
     /// A set that adds the variable: `self`, the shape before and after, the slot, the value.
     AddIvar(Opnd, u32, u32, u32, Opnd),
     /// `a[i]`: an Array's element, or a Fixnum's bit.
@@ -427,8 +427,8 @@ impl Lower<'_> {
                 let p = self.new_literal(&elems, None, slow)?;
                 ends.push((self.cur, Some(p.into())));
             }
-            Plan::NewString(bytes) => {
-                let p = self.new_literal(&[], Some(&bytes), slow)?;
+            Plan::NewString((bytes, tag)) => {
+                let p = self.new_literal(&[], Some((&bytes, tag)), slow)?;
                 ends.push((self.cur, Some(p.into())));
             }
             Plan::AddIvar(s, shape, next, slot, v) => {
