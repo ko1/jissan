@@ -1,0 +1,58 @@
+lower case: NameError: autoload must be constant name: foo
+no name: TypeError: 1 is not a symbol nor a string
+empty path: ArgumentError: empty feature name
+path type: TypeError: no implicit conversion of Integer into String
+arity: ArgumentError: wrong number of arguments (given 1, expected 2)
+autoload? arity: ArgumentError: wrong number of arguments (given 0, expected 1..2)
+to_path: [nil, "from_to_path", true]
+string name: [nil, "sn"]
+frozen: FrozenError
+private / public: [true, true, true]
+again: [nil, 1, "e2", [:E, :K]]
+over an entry: [nil, 5]
+class over an entry: LoadError
+remove_const: [nil, false, 1]
+autoload? inherit: ["xx", nil, "yy", nil]
+const_defined? does not load: [true, false, true, "constant", [:X, :Y]]
+toplevel: ["D/top.rb", "D/top.rb", "constant", [], 1, [:top], nil]
+A::Top loads, then is none: ["uninitialized constant Ar::AlTop2", [], "D/top2.rb"]
+Kernel#autoload in a method: ["in_inst", "in_body", "in_meth", "in_inst", "in_sing"]
+raises 1: RuntimeError: half way
+raises: still there: ["D/raises.rb", true, [:R], "constant"]
+raises 2: RuntimeError: half way
+raises 3: 1
+raises: loaded: [[:raises, :raises, :raises], nil]
+LoadError: LoadError: cannot load such file -- /nonexistent/zz
+LoadError: still there: "D/loaderr.rb"
+no file: ["/nonexistent/nn", true, "constant"]
+no file, read: LoadError: cannot load such file -- /nonexistent/nn
+SyntaxError: [SyntaxError, "D/synerr.rb"]
+does not define: NameError: uninitialized constant Nd::X
+does not define: gone: [[:nodef], nil, false, []]
+feature is loaded already: [nil, false, nil, [:X]]
+feature is loaded already, read: NameError: uninitialized constant Nd::X
+feature is loaded already, lexical: ["constant", 0]
+goes on to the superclass: [:sup, []]
+removes itself: NameError: constant Nd::Rs not defined
+const_missing after: [:missing, :Q]
+while loading: [[2, 3], [[nil, false, "constant", [:A]], [nil, true, "constant", 3, "Sf::A", true, true], nil, [ThreadError, "deadlock; lock already owned by another fiber belonging to the same thread"]]]
+names while loading: [Sf::An2, Sf::An, ["Sf::An", "Sf::An2", "#<struct Sf::An2 a=1>"], nil]
+circular: [Sf::C2, [:c1, :c2, NameError], nil]
+required by its path: [true, [nil, nil, nil], Sf::Dr, nil]
+several: [1, [:A, :C], "private constant Mn::B referenced", nil, "uninitialized constant Mn::C", [nil, nil]]
+private before: ["private constant Mn::D referenced", 1, 1, "private constant Mn::D referenced", 2, [1, 2]]
+-w: ["warning: Expected D/nowarn.rb to define Wn::X but it didn't\n"]
+set twice: [2, 0]
+const_source_location: [true, "lo.rb", 3]
+dup: ["D/du.rb", [:X], [1], NameError]
+path: [true, 1, true, nil, 7]
+||=: 8
+inherited: 1
+cache: [[:outer], [:inner], [:outer]]
+require overridden: [1, ["rq.rb"]]
+require that gives nil: NameError: uninitialized constant Pa::Rq2
+require that evaluates: =: [1, [1, "constant", nil]]
+require that evaluates: class: NameError: uninitialized constant Ev::B
+require that evaluates: module: NameError: uninitialized constant Ev::C
+by $LOAD_PATH: ["lp_x", LpX, nil]
+autoload_relative: ["D/rel_x", 6]

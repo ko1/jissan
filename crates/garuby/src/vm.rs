@@ -64,6 +64,9 @@ thread_local! {
 /// has no `Vm` (several `Vm`s in one process only invalidate each other's caches).
 static CONST_SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+/// A class's name is of a constant (not `""`, nor that of one in a class without a name).
+fn stays(name: &str) -> bool { !name.is_empty() && !name.starts_with("#<") }
+
 fn const_changed() { CONST_SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
 
 /// A class's constants: a map, and the names in definition order (`Module#constants`).
@@ -1671,7 +1674,7 @@ impl<'p> Vm<'p> {
         const_changed();
     }
 
-    /// A class with no name yet (`resolve_anon_name`).
+    /// A class with no name yet (`name_class`).
     pub(crate) fn new_anon_class(&mut self, superclass: ClassId) -> ClassId { self.new_anon(Some(superclass), false) }
 
     /// `Module.new`: as `new_anon_class`.
@@ -1696,14 +1699,52 @@ impl<'p> Vm<'p> {
         c
     }
 
-    /// The name of a class made without one: the first constant found that holds it (CRuby
-    /// names it at the assignment; looking here keeps that out of the constant-set path).
-    pub(crate) fn resolve_anon_name(&mut self, c: ClassId) {
-        if let Some(full) = self.find_anon_name(c) {
-            if let Some(m) = self.classes[c.0 as usize].meta {
-                self.classes[m.0 as usize].name = format!("#<Class:{full}>");
+    /// The constant `name` of `under` is the class `k`: that is its name if it has none that stays (CRuby
+    /// names it at the assignment, and what is in it with it).  One in a class without a name gets a name that
+    /// begins with the class's `#<Module:0x...>`, until that has one.
+    #[inline]
+    fn name_class(&mut self, under: ClassId, name: Sym, k: ClassId) {
+        let k0 = &self.classes[k.0 as usize];
+        if !k0.is_singleton && !stays(&k0.name) {
+            self.name_class_now(under, name, k);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn name_class_now(&mut self, under: ClassId, name: Sym, k: ClassId) {
+        let path = self.path_in(under, name);
+        if stays(&path) {
+            self.set_class_path(k, path);
+        } else if self.classes[k.0 as usize].name.is_empty() {
+            self.set_class_name(k, path);
+        }
+    }
+
+    /// The name of the constant `name` of `under`.
+    fn path_in(&self, under: ClassId, name: Sym) -> String {
+        if under == ClassId::OBJECT { name.name() } else if self.classes[under.0 as usize].is_singleton { format!("#<Class:0x{:016x}>::{}", 0x1000 + 8 * under.0 as u64, name.name()) } else { format!("{}::{}", self.class_display(under), name.name()) }
+    }
+
+    fn set_class_name(&mut self, k: ClassId, path: String) {
+        if let Some(m) = self.classes[k.0 as usize].meta {
+            self.classes[m.0 as usize].name = format!("#<Class:{path}>");
+        }
+        self.classes[k.0 as usize].name = path;
+    }
+
+    /// set_namespace_path: `k` and the classes in it that have no name that stays.
+    fn set_class_path(&mut self, k: ClassId, path: String) {
+        let t = &self.classes[k.0 as usize].constants;
+        // (`X = Class.new`: most have none)
+        let inner: Vec<(Sym, ClassId)> = t.names().iter().filter_map(|&n| match t.get(&n)?.kind() { Kind::Class(c) => Some((n, c)), _ => None }).collect();
+        self.set_class_name(k, path);
+        for (n, c) in inner {
+            let kc = &self.classes[c.0 as usize];
+            if !kc.is_singleton && !stays(&kc.name) {
+                let path = format!("{}::{}", self.class_name(k), n.name());
+                self.set_class_path(c, path);
             }
-            self.classes[c.0 as usize].name = full;
         }
     }
 
@@ -1712,33 +1753,21 @@ impl<'p> Vm<'p> {
 
     /// `c` as an error message names it: its name, or `#<Class:0x...>` while it has none.
     pub(crate) fn class_display(&self, c: ClassId) -> String {
-        match self.find_anon_name(c).unwrap_or_else(|| self.class_name(c).to_string()).as_str() {
+        let k = &self.classes[c.0 as usize];
+        if let (true, Some(a)) = (k.is_singleton, k.attached) {
+            return format!("#<Class:{}>", self.class_display(a));
+        }
+        match self.class_name(c) {
             "" if self.refined_class(c).is_some() => self.refinement_inspect(c).unwrap_or_default(),
             "" => self.anon_label(c),
             n => n.to_string(),
         }
     }
 
-    /// The constant path holding `c`, when `c` has no name yet.
-    fn find_anon_name(&self, c: ClassId) -> Option<String> {
-        if !self.classes[c.0 as usize].name.is_empty() {
-            return None;
-        }
-        let me = Value::class(c);
-        // (in the order they were set: `iter` is in no order)
-        (0..self.classes.len()).find_map(|u| {
-            let k = &self.classes[u];
-            if k.is_singleton {
-                return None;
-            }
-            k.constants.names().iter().find(|&&n| k.constants.get(&n) == Some(&me) || self.loading_const(ClassId(u as u32), n) == Some(me)).map(|n| if u == ClassId::OBJECT.0 as usize { n.name() } else { format!("{}::{}", k.name, n.name()) })
-        })
-    }
-
     /// A new class or module, the constant `name` of `under`.
     pub(crate) fn new_class(&mut self, under: ClassId, name: Sym, superclass: Option<ClassId>, is_module: bool) -> ClassId {
         let c = ClassId(self.classes.len() as u32);
-        let full = if under == ClassId::OBJECT { name.name() } else { format!("{}::{}", self.class_name(under), name.name()) };
+        let full = self.path_in(under, name);
         self.classes.push(Class { name: full, superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new(), frozen: false, slots_hint: 0, alloc: None });
         self.add_meta(c);
         self.link_meta(c);
@@ -1757,6 +1786,9 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     pub(crate) fn set_constant(&mut self, c: ClassId, name: Sym, v: Value, top: usize) -> Result<()> {
         self.check_class_frozen(c)?;
+        if let Kind::Class(k) = v.kind() {
+            self.name_class(c, name, k);
+        }
         let mut warned = None;
         // `Time = x` replaces CRuby's Time (with the warning): make ours first.
         if c == ClassId::OBJECT && !self.lazy_made {
@@ -1768,8 +1800,7 @@ impl<'p> Vm<'p> {
         let old = self.classes[c.0 as usize].constants.insert(name, v);
         self.consts_changed(Some(name), false);
         if old.is_some() && self.global(intern("$VERBOSE")) != Value::NIL {
-            self.resolve_anon_name(c);
-            let full = if c == ClassId::OBJECT { name.name() } else { format!("{}::{}", self.class_name(c), name.name()) };
+            let full = if c == ClassId::OBJECT { name.name() } else { format!("{}::{}", self.class_display(c), name.name()) };
             let mut msg = String::new();
             if let Some((file, line)) = self.here() {
                 msg += &format!("{}:{line}: ", self.files[file as usize]);
@@ -1963,7 +1994,6 @@ impl<'p> Vm<'p> {
         if site {
             return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("warning of a deprecated constant ({}) at a constant reference with Warning[:deprecated] on", name.name()));
         }
-        self.resolve_anon_name(o);
         let owner = match self.class_name(o) {
             "" => self.anon_label(o),
             n => n.to_string(),
@@ -1985,7 +2015,6 @@ impl<'p> Vm<'p> {
     fn check_private_const(&mut self, c: ClassId, name: Sym) -> Result<()> {
         match self.private_const_owner(c, name) {
             Some(o) => {
-                self.resolve_anon_name(o);
                 err_named(ClassId::NAME_ERROR, format!("private constant {}::{} referenced", crate::builtins::inspect_plain(self, Value::class(o)), name.name()), name, Value::class(o))
             }
             None => Ok(()),
@@ -2347,10 +2376,7 @@ impl<'p> Vm<'p> {
         if under == ClassId::OBJECT && self.internal_load == 0 {
             self.lazy_lib_const(name, top).transpose()?;
         }
-        if self.may_autoload(name) {
-            self.autoload_load(under, name, top)?;
-        }
-        match self.own_const(under, name).map(|v| v.kind()) {
+        match self.const_to_reopen(under, name, top)?.map(|v| v.kind()) {
             Some(Kind::Class(c)) if self.classes[c.0 as usize].is_module => Ok(c),
             Some(_) => self.not_reopened(under, name, "module"),
             None => {
@@ -2381,10 +2407,7 @@ impl<'p> Vm<'p> {
                 self.lazy_lib_const(name, top).transpose()?;
             }
         }
-        if self.may_autoload(name) {
-            self.autoload_load(under, name, top)?;
-        }
-        match self.own_const(under, name).map(|v| v.kind()) {
+        match self.const_to_reopen(under, name, top)?.map(|v| v.kind()) {
             Some(Kind::Class(c)) if !self.classes[c.0 as usize].is_module => {
                 if sup.is_some() && sup != self.classes[c.0 as usize].superclass {
                     return err(ClassId::TYPE_ERROR, format!("superclass mismatch for class {}", name.name()));
@@ -6996,7 +7019,13 @@ impl<'p> Vm<'p> {
 
 
     /// `#<Foo>`: what Kernel#to_s gives.
-    pub(crate) fn any_to_s(&self, v: Value) -> String { format!("#<{}>", self.class_name(self.real_class(self.class_of(v)))) }
+    pub(crate) fn any_to_s(&self, v: Value) -> String {
+        let c = self.real_class(self.class_of(v));
+        match self.class_name(c) {
+            "" => format!("#<{}>", self.class_display(c)),
+            n => format!("#<{n}>"),
+        }
+    }
 }
 
 #[cfg(test)]

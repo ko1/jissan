@@ -125,6 +125,10 @@ about in a `begin` whose `rescue` / `else` / `ensure` / `retry` reads locals tha
 * `super_mix` (alone, `seed % 25 == 21`, super_mix.rb), 2026-12-24: class trees with `super` in blocks, lambdas,
   `define_method` and modules that are there more than once, called in many ways and changed in between; every
   other program with refinements.
+* `args_mix` (alone, `seed % 25 == 9`, args_mix.rb), 2026-12-24: arguments passed on by `ruby2_keywords` methods,
+  `*a, **k`, `...`, `send`, Procs, `define_method`, `super` and `method_missing`; constants that an `autoload`
+  puts nearer while hot code reads them (`require` is the program's own and evaluates a String); hooks of
+  constants and mixins that come and go; subclasses of Module (docs/ruby2_keywords.md, docs/autoload.md).
 * `mixins`: a class with Comparable, one with Enumerable.
 * `fibers`: a Fiber, an external Enumerator, `catch` / `throw`, `define_method` and
   `instance_exec`, all in one loop, past the end of both.

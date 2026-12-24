@@ -1006,7 +1006,6 @@ fn ignored_block(vm: &mut Vm, a: &Args, m: ClassId, what: &str) -> Result<()> {
     if a.blk == NO_BLOCK {
         return Ok(());
     }
-    vm.resolve_anon_name(m);
     let anon = if vm.class_name(m).is_empty() { ", maybe for Module.new" } else { "" };
     vm.rb_warn(&format!("{what}using doesn't call the given block{anon}."), a.top())
 }

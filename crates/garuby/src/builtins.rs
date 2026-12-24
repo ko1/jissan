@@ -775,7 +775,6 @@ fn classes(vm: &mut Vm) {
         if vm.classes[c.0 as usize].is_singleton {
             return Ok(Value::NIL);
         }
-        vm.resolve_anon_name(c);
         if vm.class_name(c).is_empty() { Ok(Value::NIL) } else { Ok(vm.new_string(vm.class_name(c).as_bytes().to_vec())) }
     });
     // A class with no name yet (`Struct.new(...)` before `X = `) shows as `#<Class:0x...>`.
@@ -784,12 +783,8 @@ fn classes(vm: &mut Vm) {
         if let Some(s) = vm.refinement_inspect(c) {
             return Ok(vm.new_string(s.into_bytes()));
         }
-        vm.resolve_anon_name(c);
-        if vm.class_name(c).is_empty() {
-            let s = vm.anon_label(c);
-            return Ok(vm.new_string(s.into_bytes()));
-        }
-        Ok(vm.new_string(vm.class_name(c).as_bytes().to_vec()))
+        let s = vm.class_display(c);
+        Ok(vm.new_string(s.into_bytes()))
     };
     vm.def(module, "to_s", 0, to_s);
     vm.def(module, "inspect", 0, to_s);
@@ -2051,7 +2046,7 @@ fn exception(vm: &mut Vm) {
     vm.def(exc, "to_s", 0, message);
     vm.def(exc, "inspect", 0, |vm, a| {
         let s = vm.recv(&a);
-        let class = vm.class_name(vm.real_class(vm.class_of(s))).to_string();
+        let class = vm.class_display(vm.real_class(vm.class_of(s)));
         let msg = vm.heap.external::<ExceptionData>(s).map_or_else(String::new, |d| d.msg.clone());
         let text = if msg.is_empty() { class } else { format!("#<{class}: {msg}>") };
         Ok(vm.new_string(text.into_bytes()))

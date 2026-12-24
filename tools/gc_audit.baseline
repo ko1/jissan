@@ -173,7 +173,7 @@
 1 builtins.rs caller: `lines` new_array
 1 builtins.rs caller: `r` new_string
 1 builtins.rs check_funcall: `call` call
-1 builtins.rs check_funcall: `recv` (param impl Fn(&Vm) -> Value) -> 3761 send -> use 3762
+1 builtins.rs check_funcall: `recv` (param impl Fn(&Vm) -> Value) -> 3888 send -> use 3889
 1 builtins.rs class_method_visibility: `meta` set_visibility
 1 builtins.rs classes: `class` new_array
 1 builtins.rs classes: `inherit` load_ext_for
@@ -209,6 +209,8 @@
 1 builtins.rs defined_with: `inherit` load_ext_for
 1 builtins.rs defined_with: `name` load_ext_for
 1 builtins.rs dup_class: `copy` send
+1 builtins.rs dup_class: `is_module` new_module_of
+1 builtins.rs dup_class: `sup` new_module_of
 1 builtins.rs dup_with: `class` new_object
 1 builtins.rs dup_with: `r` dup_class
 1 builtins.rs errno_classes: `errno` new_exception
@@ -275,15 +277,20 @@
 1 builtins.rs minmax_by: `mn` key_cmp
 1 builtins.rs minmax_by: `mx` key_cmp
 1 builtins.rs minmax_by: `n` key_cmp
-1 builtins.rs module_const_defined: `first` lazy_const_in
-1 builtins.rs module_const_defined: `inherit` lazy_const_in
-1 builtins.rs module_const_defined: `m` lazy_const_in
+1 builtins.rs module_const_defined: `first` autoload_search
+1 builtins.rs module_const_defined: `inherit` autoload_search
+1 builtins.rs module_const_defined: `m` autoload_search
 1 builtins.rs module_const_defined: `name` warn_deprecated_const
-1 builtins.rs module_const_defined: `path` lazy_const_in
-1 builtins.rs module_const_defined: `rest` lazy_const_in
+1 builtins.rs module_const_defined: `path` autoload_search
+1 builtins.rs module_const_defined: `rest` autoload_search
 1 builtins.rs module_const_defined: `v` lazy_const_in
-1 builtins.rs module_const_defined: `wrong` lazy_const_in
+1 builtins.rs module_const_defined: `wrong` autoload_search
+1 builtins.rs module_const_get: `inherit` autoload_search
 1 builtins.rs module_const_get: `inherit` const_get_or_missing
+1 builtins.rs module_const_get: `name` autoload_search
+1 builtins.rs module_const_get: `orig` autoload_search
+1 builtins.rs module_const_get: `seg` autoload_search
+1 builtins.rs module_const_get: `segs` autoload_search
 1 builtins.rs module_const_get: `wrong` const_get_or_missing
 1 builtins.rs new_class_object: `c` hook
 1 builtins.rs new_locations: `arr` new_object
@@ -297,6 +304,7 @@
 1 builtins.rs new_locations: `ra` new_object
 1 builtins.rs new_locations: `ro` new_string
 1 builtins.rs new_locations: `sym` new_string
+1 builtins.rs new_module_of: `m` send_passing
 1 builtins.rs object_inspect: `n` inspect
 1 builtins.rs print_to_obj: `fs` write_parts
 1 builtins.rs print_to_obj: `last` write_parts
@@ -380,7 +388,7 @@
 1 float.rs sprintf: `spec` hash_get
 1 float.rs sprintf: `value` hash_get
 1 hash.rs array_hash: `r` key_hash
-1 hash.rs define: `class` block_to_proc
+1 hash.rs define: `class` keyword_hash
 1 hash.rs define: `copy` new_external
 1 hash.rs define: `drop` new_hash
 1 hash.rs define: `k` new_array
@@ -487,6 +495,7 @@
 1 method.rs define: `mid` define_method_from_builtin
 2 method.rs define: `mid` load_ext_for
 2 method.rs define: `mid` method_added
+1 method.rs define: `mid` send
 2 method.rs define: `r` new_array
 1 method.rs method_body: `mid` block_to_proc
 1 method.rs method_inspect: `d` inspect
@@ -495,7 +504,7 @@
 1 method.rs source_location: `file` new_array
 1 method.rs source_location: `line` new_array
 1 method.rs source_location: `r` new_string
-1 proc.rs define: `class` call_proc_with
+1 proc.rs define: `class` rb_warn
 1 proc.rs define: `kernel` block_to_proc
 1 random.rs define: `ary` shuffle_swaps
 1 random.rs define: `len` limited
@@ -525,8 +534,10 @@
 1 refine.rs inject: `recv` call
 1 refine.rs main_using: `m` ignored_block
 1 refine.rs module_using: `m` ignored_block
+1 refine.rs refine: `br` refinement_of
 1 refine.rs refine: `e` invoke_block
 1 refine.rs refine: `r` invoke_block
+1 refine.rs refinement_class: `c` refinement_class
 1 refine.rs send: `args` method_missing
 1 refine.rs send: `name` method_missing
 1 refine.rs send: `recv` method_missing
@@ -566,6 +577,7 @@
 1 regexp_stub.rs sub_gsub: `pos` new_external
 1 regexp_stub.rs sub_gsub: `rep` str_bytes_at
 1 regexp_stub.rs sub_gsub: `s` new_external
+1 require.rs autoload: `name` send
 1 require.rs def_rbconfig_paths: `ary` new_string
 1 require.rs def_rbconfig_paths: `root` new_string
 1 require.rs define: `features` set_global
@@ -604,16 +616,18 @@
 1 structs.rs xsh_run: `pipe` check_ints_at
 1 vm.rs alias_method: `is_module` load_late_for
 1 vm.rs block_arg0: `r` check_array_type
+1 vm.rs block_args: `br` block_arg0
 1 vm.rs block_args: `code` block_arg0
 1 vm.rs block_args: `given` block_arg0
 1 vm.rs block_args: `min` block_arg0
 1 vm.rs block_args: `outer` block_to_proc
+1 vm.rs block_args: `rest` block_arg0
 1 vm.rs call_proc_with: `h` invoke_block
 2 vm.rs call_site_flags: `a` enter_func
 1 vm.rs call_site_flags: `args` push_to_proc
 1 vm.rs call_site_flags: `h` push_to_proc
 1 vm.rs call_site_flags: `m` enter_func
-1 vm.rs call_site_flags: `recv` splat_args
+1 vm.rs call_site_flags: `recv` splat_marked
 1 vm.rs catch_tag: `r` taken
 1 vm.rs check_match: `e` call
 1 vm.rs check_match: `x` call
@@ -658,12 +672,14 @@
 1 vm.rs op_super: `holder` load_ext
 1 vm.rs op_super: `m` load_ext
 1 vm.rs op_to_s: `x` to_s_fast
-1 vm.rs open_class: `c` hook
+1 vm.rs open_class: `c` const_added
+1 vm.rs open_class: `sup` const_added
+1 vm.rs open_module: `c` const_added
 1 vm.rs opt_str: `s` new_string_sum
 1 vm.rs opt_str: `t` new_string_sum
 1 vm.rs other_op: `argv` yield_op
 1 vm.rs other_op: `b` check_range_ends
-1 vm.rs other_op: `c` const_missing
+1 vm.rs other_op: `c` autoload_search
 1 vm.rs other_op: `c` warn_not_at_refinement
 1 vm.rs other_op: `d` opt_float
 1 vm.rs other_op: `def` open_module
@@ -691,6 +707,8 @@
 1 vm.rs set_global_checked: `tn` exc_set_backtrace
 1 vm.rs set_global_checked: `v` check_special_global
 1 vm.rs set_visibility: `is_module` load_late_for
+1 vm.rs splat_marked: `h` keyword_hash
+1 vm.rs splat_marked: `outer` keyword_hash
 1 vm.rs splat_to_a: `r` check_conversion
 1 vm.rs to_s_fast: `b` to_s
 1 vm.rs to_s_fast: `redefined` to_s
@@ -698,4 +716,5 @@
 1 vm.rs unwind: `base` exception_value
 1 vm.rs unwind: `fr` exception_value
 1 vm.rs unwind: `h` exception_value
+1 vm.rs yield_splat: `at` keyword_hash
 1 vm.rs yield_under: `br` invoke_block

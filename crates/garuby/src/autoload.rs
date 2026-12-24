@@ -77,9 +77,6 @@ impl Vm<'_> {
 
     fn pending_mut(&mut self, c: ClassId, name: Sym) -> Option<&mut Pending> { self.autoloads.pending.get_mut(&(c, name)) }
 
-    /// The value of an entry being loaded, by any fiber: for the name of a class.
-    pub(super) fn loading_const(&self, c: ClassId, name: Sym) -> Option<Value> { self.pending(c, name)?.value }
-
     /// The feature is being loaded by the fiber that runs.
     fn loads_here(&self, feature: &str) -> bool { self.autoloads.loading.iter().any(|l| *l.0 == *feature && l.1 == self.fibers.current()) }
 
@@ -284,6 +281,20 @@ impl Vm<'_> {
             self.autoload_load(c, name, top)?;
         }
         Ok(self.own_const(c, name).is_some())
+    }
+
+    /// The constant of `c` that `class name` / `module name` opens again, loaded first if it is to be.
+    pub(super) fn const_to_reopen(&mut self, c: ClassId, name: Sym, top: usize) -> Result<Option<Value>> {
+        if self.may_autoload(name) {
+            self.autoload_load(c, name, top)?;
+            // The entry is being loaded and not by a file `require` knows of (a `require` of the program's that
+            // evaluates a String): for CRuby it is defined, and then has no value.
+            if self.own_const(c, name).is_none() && self.pending(c, name).is_some_and(|p| self.load_required(&p.feature, None)) {
+                let e = err_named::<()>(ClassId::NAME_ERROR, format!("uninitialized constant {}{}", if c == ClassId::OBJECT { String::new() } else { format!("{}::", self.class_display(c)) }, name.name()), name, Value::class(c)).unwrap_err();
+                return self.const_missing(c, name, e, top).map(Some);
+            }
+        }
+        Ok(self.own_const(c, name))
     }
 
     /// Before a lexical lookup of `name` (`may_autoload`): loads the entries met on the way to the constant.

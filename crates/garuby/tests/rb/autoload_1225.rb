@@ -191,6 +191,16 @@ end
 f("rq2", "module Pa; Rq2 = 1; end\n")
 Pa.autoload(:Rq2, "#{D}/rq2.rb")
 t("require that gives nil") { Pa::Rq2 }
+module Kernel
+  def require(x) = x.start_with?("ev:") ? (eval(x[3..], TOPLEVEL_BINDING); true) : __require(x)
+end
+module Ev; end
+Ev.autoload(:A, "ev:Ev::A = 1; $evn = [Ev::A, defined?(Ev::A), Ev.autoload?(:A)]")
+t("require that evaluates: =") { [Ev::A, $evn] }
+Ev.autoload(:B, "ev:module Ev; class B; end; end")
+t("require that evaluates: class") { Ev::B }
+Ev.autoload(:C, "ev:module Ev; module C; end; end")
+t("require that evaluates: module") { [(module Ev; C; end), 1] }
 module Kernel; alias require __require; end
 
 # --- autoload_relative, $LOAD_PATH
