@@ -139,6 +139,7 @@ pub enum Op {
     /// length in a `Site`'s three bytes, so that the op stays 16 bytes.
     ConcatStrings(u32, u32, Site, u32),
     ToS(u32, u32),
+    ToSRefined(u32, u32),
     Intern(u32, u32),
     /// (destination, and the inline cache: the shape and the slot of the last object read,
     /// `NO_SHAPE` before).  The VM writes the cache into the op (`Code::ops` are `Cell`s), so a
@@ -211,12 +212,36 @@ impl Site {
 pub struct SendSite {
     pub mid: Sym,
     pub args: ArgList,
-    pub vcall: bool,
+    pub form: SiteForm,
     /// The call may call a private method (`Insn::Send`'s `fcall`).
     pub fcall: bool,
     pub block: SiteBlock,
     pub splat: bool,
     pub kw: bool,
+}
+
+/// What a call site is besides a plain call.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SiteForm {
+    Call,
+    /// A bare name (`Insn::Send`'s `vcall`).
+    Vcall,
+    /// `Insn::Send`'s `refined` (docs/refinements.md): `Vm::send_miss` never fills its cache.
+    Refined,
+    RefinedVcall,
+}
+
+impl SiteForm {
+    fn of(vcall: bool, refined: bool) -> Self {
+        match (vcall, refined) {
+            (false, false) => SiteForm::Call,
+            (true, false) => SiteForm::Vcall,
+            (false, true) => SiteForm::Refined,
+            (true, true) => SiteForm::RefinedVcall,
+        }
+    }
+    pub fn vcall(self) -> bool { matches!(self, SiteForm::Vcall | SiteForm::RefinedVcall) }
+    pub fn refined(self) -> bool { matches!(self, SiteForm::Refined | SiteForm::RefinedVcall) }
 }
 
 /// `class name` / `module name`: its body, and the register of `under` in `class under::name`.
@@ -475,7 +500,7 @@ fn fuse_branches(ops: &mut [Op]) {
 
 impl SendSite {
     /// The site of an `opt_*` op: `argc` arguments in its registers, no block.
-    fn opt(mid: Sym, argc: u32, fcall: bool) -> Self { SendSite { mid, args: ArgList { start: 0, len: argc }, vcall: false, fcall, block: SiteBlock::None, splat: false, kw: false } }
+    fn opt(mid: Sym, argc: u32, fcall: bool) -> Self { SendSite { mid, args: ArgList { start: 0, len: argc }, form: SiteForm::Call, fcall, block: SiteBlock::None, splat: false, kw: false } }
 }
 
 impl Code {
@@ -1570,14 +1595,14 @@ fn op_of(inst: &Insn, tables: &mut Tables, imm: Option<i32>) -> Op {
             tables.site(cache, SendSite::opt(NOT, 0, fcall));
             Op::OptNot(dst.0, recv.0, cache)
         }
-        Insn::Send { dst, recv, mid, args, cache, vcall, fcall, block, splat, kw } => {
-            tables.site(cache, SendSite { mid, args, vcall, fcall, block: SiteBlock::of(block), splat, kw });
+        Insn::Send { dst, recv, mid, args, cache, vcall, fcall, block, splat, kw, refined } => {
+            tables.site(cache, SendSite { mid, args, form: SiteForm::of(vcall, refined), fcall, block: SiteBlock::of(block), splat, kw });
             Op::Send(dst.0, recv.0, cache)
         }
         Insn::DefineMethod { mid, func } => Op::DefineMethod(mid, func),
         Insn::DefineSingletonMethod { obj, mid, func } => Op::DefineSingletonMethod(obj.0, mid, func),
         Insn::Super { dst, args, cache, block, splat, kw } => {
-            tables.site(cache, SendSite { mid: Sym(0), args, vcall: false, fcall: true, block: SiteBlock::of(block), splat, kw });
+            tables.site(cache, SendSite { mid: Sym(0), args, form: SiteForm::Call, fcall: true, block: SiteBlock::of(block), splat, kw });
             Op::Super(dst.0, cache)
         }
         Insn::DefineClass { dst, name, superclass, body, module, under } => {
@@ -1624,6 +1649,7 @@ fn op_of(inst: &Insn, tables: &mut Tables, imm: Option<i32>) -> Op {
         Insn::NewRange { dst, begin, end, exclusive: true } => Op::NewRangeExclusive(dst.0, begin.0, end.0),
         Insn::ConcatStrings(d, args, t) => Op::ConcatStrings(d.0, args.start, Site::new(args.len), t),
         Insn::ToS(d, v) => Op::ToS(d.0, v.0),
+        Insn::ToSRefined(d, v) => Op::ToSRefined(d.0, v.0),
         Insn::Intern(d, v) => Op::Intern(d.0, v.0),
         // The name in the slot until `take_ivar_names`.
         Insn::GetInstanceVariable(d, name) => Op::GetInstanceVariable(d.0, crate::shape::NO_SHAPE, name.0),
@@ -1701,6 +1727,7 @@ impl fmt::Display for Code {
                 Op::NewRangeExclusive(d, b, e) => write!(f, "v{d} = new_range v{b}, v{e}, exclusive")?,
                 Op::ConcatStrings(d, start, len, t) => write!(f, "v{d} = concat_strings string{t}, pool[{start}..{}]", start + len.get())?,
                 Op::ToS(d, v) => write!(f, "v{d} = to_s v{v}")?,
+                Op::ToSRefined(d, v) => write!(f, "v{d} = to_s v{v} refined")?,
                 Op::Intern(d, v) => write!(f, "v{d} = intern v{v}")?,
                 Op::GetInstanceVariable(d, ..) => write!(f, "v{d} = get_instance_variable :{}", self.ivar_name(pc).0.name())?,
                 Op::GetInstanceVariableBranch(d, ..) => write!(f, "v{d} = {}_branch :{}", "get_instance_variable", self.ivar_name(pc).0.name())?,

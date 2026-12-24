@@ -418,7 +418,7 @@ impl Vm<'_> {
                     // as `call_site`
                     let fr = *self.cur();
                     let brk = self.ec.blocks.len() as Blk;
-                    self.ec.push_block(BlockRef { func: FuncId(func), self_v: self.ec.regs[fr.base as usize], env: self.ec.regs[base + env as usize], outer: fr.blk, home: fr.home, method: fr.method(), cref: fr.cref, lambda: false, sym: None, brk });
+                    self.ec.push_block(BlockRef { func: FuncId(func), self_v: self.ec.regs[fr.base as usize], env: self.ec.regs[base + env as usize], outer: fr.blk, home: fr.home, method: fr.method, cref: fr.cref, lambda: false, sym: None, brk, place: ASK_HOME, self_class: NO_CLASS });
                     (frame.blk, frame.flags) = (brk, IS_HOME | PUSHED);
                     if matches!(f.kind, FrameKind::Iter { .. }) {
                         // as `invoke`
@@ -432,7 +432,7 @@ impl Vm<'_> {
                     debug_assert!(br.func.0 == f.func, "another block than the clone's");
                     self.ec.regs[at] = br.self_v;
                     self.ec.regs[base + env as usize] = br.env;
-                    frame = Frame { func: br.func, blk: br.outer, own: h, cref: br.cref, flags: 0, method: br.method.unwrap_or((NO_CLASS, Sym(0))), home: br.home, ..frame };
+                    frame = Frame { func: br.func, blk: br.outer, own: h, cref: br.cref, flags: 0, method: br.method, home: br.home, ..frame };
                 }
             }
             self.ec.frames.push(frame);

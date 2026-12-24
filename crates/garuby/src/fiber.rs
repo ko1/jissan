@@ -167,6 +167,8 @@ impl Fibers<'_> {
     /// The contexts of the fibers that are not released (not the one running: `Vm::ec`).
     pub(crate) fn contexts(&self) -> impl Iterator<Item = &Ctx> { self.list.iter().filter(|f| f.state != State::Free).map(|f| &f.ec) }
 
+    pub(crate) fn contexts_mut(&mut self) -> impl Iterator<Item = &mut Ctx> { self.list.iter_mut().filter(|f| f.state != State::Free).map(|f| &mut f.ec) }
+
     fn trace_one(&mut self, i: usize, c: &mut Collector) {
         let f = &mut self.list[i];
         f.ec.forward_roots(c);

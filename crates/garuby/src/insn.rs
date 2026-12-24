@@ -78,6 +78,15 @@ impl Sym {
     pub fn name(self) -> String { SYMS.lock().unwrap().names[self.0 as usize].clone() }
 }
 
+/// A `Sym` whose `Option` is 4 bytes (`ProcData`, `BlockRef`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct SymKey(std::num::NonZeroU32);
+
+impl SymKey {
+    pub fn new(s: Sym) -> Self { SymKey(std::num::NonZeroU32::new(s.0 + 1).expect("a Symbol's number")) }
+    pub fn get(self) -> Sym { Sym(self.0.get() - 1) }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct FuncId(pub u32);
 
@@ -298,7 +307,9 @@ pub enum Insn {
     /// method.  `block` is the function of a block literal.
     /// `splat`: the only argument is an Array whose elements are the arguments (`f(*a)`).
     /// `kw`: the last argument is the Hash of keyword arguments (`f(a, k: 1)`).
-    Send { dst: Value, recv: Value, mid: Sym, args: ArgList, cache: u32, vcall: bool, fcall: bool, block: BlockArg, splat: bool, kw: bool },
+    /// `refined`: the method is looked up with the refinements of the lexical scope, and the
+    /// inline cache is never filled (docs/refinements.md).
+    Send { dst: Value, recv: Value, mid: Sym, args: ArgList, cache: u32, vcall: bool, fcall: bool, block: BlockArg, splat: bool, kw: bool, refined: bool },
     /// A new Array of the values in the list.
     NewArray(Value, ArgList),
     /// `*v` in a list: a new Array of the elements of `v` (an Array), `[]` for nil, else `[v]`.
@@ -358,6 +369,8 @@ pub enum Insn {
     ConcatStrings(Value, ArgList, u32),
     /// `v` if it is a String, else `v.to_s` (a String in any case): a part of an interpolation.
     ToS(Value, Value),
+    /// `ToS` in a scope with refinements (docs/refinements.md): `v.to_s` may be a refined one.
+    ToSRefined(Value, Value),
     /// The Symbol of the String `v` (`:"a#{x}"`; YARV's `intern`).
     Intern(Value, Value),
     /// `@name` of `self` (nil if it was never set).
@@ -431,7 +444,7 @@ impl Inst for Insn {
             GetConstantFrom(d, ..) | SingletonClass { dst: d, .. } => Some(d),
             InvokeBlock(d, ..) | BlockGiven { dst: d, .. } | Size { dst: d, .. } | Defined { dst: d, .. } | GetLocal(d, ..) | ArgumentMissing(d, _) | Super { dst: d, .. } | CheckMatch { dst: d, .. } => Some(d),
             NewEnv(d, ..) | OuterEnv(d) | BlockProc(d) | NewLambda(d, ..) => Some(d),
-            NewString(d, _) | ConcatStrings(d, ..) | ToS(d, _) | Intern(d, _) | GetInstanceVariable(d, _) | GetClassVariable(d, _) => Some(d),
+            NewString(d, _) | ConcatStrings(d, ..) | ToS(d, _) | ToSRefined(d, _) | Intern(d, _) | GetInstanceVariable(d, _) | GetClassVariable(d, _) => Some(d),
             NewArray(d, _) | SplatArray(d, _) | ConcatArray(d, ..) | ToArray(d, _) | ArrayElement(d, ..) | ArrayRest(d, ..) | ArrayPost(d, ..) | NewRange { dst: d, .. } | NewHash(d, _) => Some(d),
             Aset { .. } | DefineMethod { .. } | DefineSingletonMethod { .. } | SetMethodAlias(..) | UndefMethod(_) | SetConstant(..) | SetConstantIn(..) | SetGlobal(..) | Raise(_) | SetLocal(..) | Break(_) | NonlocalReturn(_) | SetInstanceVariable(..) | SetClassVariable(..) | CheckInts(_) => None,
         }
@@ -442,7 +455,7 @@ impl Inst for Insn {
             GetConstantFrom(d, ..) | SingletonClass { dst: d, .. } => Some(d),
             InvokeBlock(d, ..) | BlockGiven { dst: d, .. } | Size { dst: d, .. } | Defined { dst: d, .. } | GetLocal(d, ..) | ArgumentMissing(d, _) | Super { dst: d, .. } | CheckMatch { dst: d, .. } => Some(d),
             NewEnv(d, ..) | OuterEnv(d) | BlockProc(d) | NewLambda(d, ..) => Some(d),
-            NewString(d, _) | ConcatStrings(d, ..) | ToS(d, _) | Intern(d, _) | GetInstanceVariable(d, _) | GetClassVariable(d, _) => Some(d),
+            NewString(d, _) | ConcatStrings(d, ..) | ToS(d, _) | ToSRefined(d, _) | Intern(d, _) | GetInstanceVariable(d, _) | GetClassVariable(d, _) => Some(d),
             NewArray(d, _) | SplatArray(d, _) | ConcatArray(d, ..) | ToArray(d, _) | ArrayElement(d, ..) | ArrayRest(d, ..) | ArrayPost(d, ..) | NewRange { dst: d, .. } | NewHash(d, _) => Some(d),
             Aset { .. } | DefineMethod { .. } | DefineSingletonMethod { .. } | SetMethodAlias(..) | UndefMethod(_) | SetConstant(..) | SetConstantIn(..) | SetGlobal(..) | Raise(_) | SetLocal(..) | Break(_) | NonlocalReturn(_) | SetInstanceVariable(..) | SetClassVariable(..) | CheckInts(_) => None,
         }
@@ -486,7 +499,7 @@ impl Inst for Insn {
                 f(v);
             }
             Not { recv: v, .. } | BlockGiven { recv: v, .. } | Size { recv: v, .. } | Defined { recv: v, .. } | DefineSingletonMethod { obj: v, .. } | SetConstant(_, v) | SetGlobal(_, v) | Raise(v) | UndefMethod(v) => f(v),
-            Break(v) | NonlocalReturn(v) | ArgumentMissing(_, v) | ToS(_, v) | Intern(_, v) | SetInstanceVariable(_, v) | SetClassVariable(_, v) => f(v),
+            Break(v) | NonlocalReturn(v) | ArgumentMissing(_, v) | ToS(_, v) | ToSRefined(_, v) | Intern(_, v) | SetInstanceVariable(_, v) | SetClassVariable(_, v) => f(v),
             SplatArray(_, v) | ToArray(_, v) | ArrayElement(_, v, _) | ArrayRest(_, v, ..) | ArrayPost(_, v, ..) => f(v),
             Lit(..) | DefineMethod { .. } | SetMethodAlias(..) | GetConstant(..) | GetGlobal(..) | InvokeBlock(..) | Super { .. } | OuterEnv(_) | BlockProc(_) | CheckInts(_) => {}
             NewString(..) | ConcatStrings(..) | GetInstanceVariable(..) | GetClassVariable(..) | NewArray(..) | NewHash(..) => {}
@@ -511,9 +524,12 @@ impl Inst for Insn {
             Binary { op, dst, recv, arg, fcall, .. } => write!(f, "{dst} = {} {recv}, {arg}{}", op.name(), if fcall { " fcall" } else { "" }),
             Aset { recv, idx, val, fcall, .. } => write!(f, "opt_aset {recv}, {idx}, {val}{}", if fcall { " fcall" } else { "" }),
             Not { dst, recv, fcall, .. } => write!(f, "{dst} = opt_not {recv}{}", if fcall { " fcall" } else { "" }),
-            Send { dst, recv, mid, args, vcall, fcall, block, splat, kw, .. } => {
+            Send { dst, recv, mid, args, vcall, fcall, block, splat, kw, refined, .. } => {
                 write!(f, "{dst} = send :{}, {recv}, {}{:?}{}", mid.name(), if splat { "*" } else { "" }, args.get(pool), if kw { " keywords" } else { "" })?;
                 print_block(f, block)?;
+                if refined {
+                    f.write_str(" refined")?;
+                }
                 if vcall {
                     f.write_str(" vcall")
                 } else if fcall {
@@ -547,6 +563,7 @@ impl Inst for Insn {
             NewRange { dst, begin, end, exclusive } => write!(f, "{dst} = new_range {begin}, {end}{}", if exclusive { ", exclusive" } else { "" }),
             ConcatStrings(d, args, t) => write!(f, "{d} = concat_strings string{t}, {:?}", args.get(pool)),
             ToS(d, v) => write!(f, "{d} = to_s {v}"),
+            ToSRefined(d, v) => write!(f, "{d} = to_s {v} refined"),
             Intern(d, v) => write!(f, "{d} = intern {v}"),
             GetInstanceVariable(d, name) => write!(f, "{d} = get_instance_variable :{}", name.name()),
             SetInstanceVariable(name, v) => write!(f, "set_instance_variable :{}, {v}", name.name()),

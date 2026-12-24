@@ -106,6 +106,14 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 - [ ] `[P2][S]` 要旨: jitfuzz で見つかったインタプリタの遅さ（確認 12-24、出力は CRuby と同じ）。seed 200605（生成器 b1a94bc）は 19.4 秒（CRuby 0.4 秒）、940245（860b1bd）は 28.6 秒（0.6 秒）。原因は未調査。bignum の 2 乗の繰り返しも遅い（40688、流していない）（旧 L50・L51）。
 - [ ] `[P3][S]` 要旨: jitfuzz seed 992081（生成器 e054df9、確認 12-24）: actual `TypeError: no implicit conversion of K0 into Array`、expected `TypeError: Array can't be coerced into Integer`。`K0#a=` が Array を入れた後の演算で、原因は見ていない（旧 L519）。
 
+- [ ] `[P3][M]` 要旨: refined の send を inline cache に載せる（docs/refinements.md 5 章）。いまは `using` のある file の算術が、`--jit` でもインタプリタの send の速さ（1 回 約 750 命令）。関数 → scope が 1 つの間は普通に cache を埋める案
+- [ ] `[P3][S]` 要旨: refinement の残り（docs/refinements.md 6 章）。`refine(Kernel) { def format }` が `Kernel.format` でも呼ばれる（expected: 呼ばれない。module_function の特異メソッドの写しが無い）、`Refinement` の `dup` / `allocate`、`Module#append_features`・`Kernel#public_method`・`Module#public_instance_method` が無い、pattern の中の refined `Array#[]`
+- [ ] `[P3][S]` 要旨: 別の self に付け替えた block の `super` で、次の method の場所（`Holder`）が新しい self の祖先に無いと、最初の出現から辿る（handoff/rev-ref/t2/heldaway.rb、review 12-24）。CRuby は method の self の祖先を辿り続ける
+- [ ] `[P2][S]` 要旨: モジュールの method の別名の中の `super` が、そのモジュールの最初の出現から辿る（CRuby の test_refinement.rb の `..._with_aliases`、確認 12-24）。`alias` した entry がどの class のものかを持っていない。Binding の `eval("super()")` も、method が終わった後は最初の出現から（`second` の形、rev-ref/t2/bindocc.rb）。別名の写しの写し（`define_method(:b, N.instance_method(:b))`、N の b は M の a の写し）の中の `super` も違う（t2/dmcopy.rb、actual `[:M, [:K]]`、expected `[:M, [:L, [:K]]]`）
+- [ ] `[P2][S]` 要旨: class と superclass の両方に prepend / include してあるモジュールに、後から `M0.include N` したときの祖先の列（確認 12-24）。actual `[M0, N, C3, M0, N, C2, ..]`、expected `[M0, C3, M0, N, C2, ..]`（`Vm::mix_in` の行き渡らせ方。jitfuzz の super_mix が見つけた、refinement とは無関係）
+- [ ] `[P2][S]` 要旨: ruby/spec の core/mutex/sleep_spec.rb が 60 秒で終わらず数が取れない（int-1 の後、4a1230c で確認 12-24）。止まる形: `Mutex#sleep(nil)` が signal まで眠る（actual: 終わらない、expected: `No live threads left. Deadlock? (fatal)`）。lock していない `Mutex.new.sleep(1)` も眠る（expected: ThreadError `Attempt to unlock a mutex which is not locked`）。sync.rb の `def sleep` が `Kernel.sleep` に渡すだけ
+- [ ] `[P3][S]` 要旨: `$stdout.printf("")` の 2 回目が NoMethodError（private method 'printf'、確認 12-24）。IO に `printf` が無く、1 回目は IO の遅延の `method_missing` が Kernel のものを呼ぶ。`$stdout.write`・`tty?`・`fileno` も無い
+
 ### 例外と backtrace
 
 - [ ] `[P2][M]` 要旨: 引数の数の ArgumentError に、呼ばれる側の frame が無い（確認 12-24）。`def two(a, b)` を `two(1)` で呼ぶと expected の先頭は `in 'Object#two'`、actual は呼んだ行から。lambda は actual `Proc#call`・expected `block in <main>`。`C.new(1)` の `C#initialize` も同じ。`enter_func` が frame を積む前に検査する（旧 L45・L100・L101・L366 (1)）。
@@ -120,7 +128,7 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 
 ### コンパイラと VM の言語機能
 
-- [ ] `[P2][L]` 要旨: 無い機能（確認 12-24）: `refine`（why.rb で 52〜73 本）、`autoload`（21〜26 本。定数の inline cache に触る）、`TracePoint`、`Marshal`。`Module` のサブクラスの `new`、`Proc` のサブクラスの `new(args)`（旧 L2・L3・L279）。
+- [ ] `[P2][L]` 要旨: 無い機能（確認 12-24）: `autoload`（21〜26 本。定数の inline cache に触る）、`TracePoint`、`Marshal`。`Module` のサブクラスの `new`、`Proc` のサブクラスの `new(args)`（旧 L2・L3・L279）。
 - [ ] `[P2][M]` 要旨: `__callee__` が無い（確認 12-24）。alias で呼んだ名前が frame に無い（旧 L6・L120 (a)）。
 - [ ] `[P2][S]` 要旨: Method の proc の引数。`{a: 1}.map(&method(:reg))`（引数 2 個）が actual ArgumentError・expected `[[:a, 1]]`。`method(:m).to_proc.parameters` が `[]`、arity が -1（確認 12-24）（旧 L104・L226）。
 - [ ] `[P2][S]` 要旨: main の `private` / `public` が無い（確認 12-24）。actual NameError。起動を増やさず、最初の呼び出しで作る（旧 L25 (1)）。
@@ -198,8 +206,8 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
   3. （済み、sem-3 12-24: `Time.method(:now)` が、Time の class method を 1 度呼ぶまで NameError だった。6 / 247）
   4. `Module#autoload` / `Kernel#autoload`（`autoload?` も）: **66 / 870**。M。**[builtin]**（遅延 require の仕組み）
   5. `Errno::ENOTEMPTY`・`ECHILD` などの定数: **16 / 116**。S。**[builtin]**（定数だけ）
-  6. （済み、sem-3 12-24: main の `public` / `private` と `Module#attr`。8 / 128。main の `using` は 7 と一緒）
-  7. `refine`・`Module#refine`: **8 / 88**。L（Not there）。**[builtin]**
+  6. （済み、sem-3 12-24: main の `public` / `private` と `Module#attr`。8 / 128）
+  7. （済み、ref-1 12-24: `refine`・`using`、main の `using`）
   8. `FileTest` module、`File::Stat#chardev?` ほか: **16 / 91**。S。**[builtin]**
   9. `Process.euid` / `uid`、`Process.waitall`: **15 / 85**。S。**[builtin]**
   10. `Marshal`: **2 / 481**（dump・load の本体。ほかに Marshal を使うファイルも）。L。**[builtin]**
