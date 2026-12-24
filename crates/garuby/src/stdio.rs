@@ -22,15 +22,15 @@ pub fn define(vm: &mut Vm) {
     let io = vm.new_class(ClassId::OBJECT, intern("IO"), Some(ClassId::OBJECT), false);
     vm.def_private(io, "method_missing", -1, |vm, a| {
         let c = io_class(vm)?;
-        let (recv, Kind::Symbol(name)) = (vm.recv(&a), vm.arg(&a, 0).kind()) else {
-            return err(ClassId::ARGUMENT_ERROR, "no method name given");
-        };
+        let Kind::Symbol(name) = vm.arg(&a, 0).kind() else { return err(ClassId::ARGUMENT_ERROR, "no method name given") };
         let n = name.name();
         if NAMES.contains(&n.as_str()) {
             define_methods(vm, c);
         } else {
             load_full(vm, c, a.top())?;
         }
+        // (after the load, which collects)
+        let recv = vm.recv(&a);
         let args: Vec<Value> = (1..a.argc).map(|i| vm.arg(&a, i)).collect();
         vm.send_kw(recv, name, &args, a.blk, a.kw, a.top())
     });

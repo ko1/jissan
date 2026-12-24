@@ -49,5 +49,5 @@ puts "-- popen_block_value"
 Dir.mkdir("#{TOP}/5")
 Dir.chdir("#{TOP}/5")
 p IO.popen("echo a") { |f| 7 }, IO.popen("cat", "w") { |f| f.write "zz"; 8 }
-begin; IO.popen("cat") { |f| raise "x" }; rescue => e; p e.message, $?.class; end
+begin; IO.popen("cat </dev/null") { |f| raise "x" }; rescue => e; p e.message, $?.class; end
 
