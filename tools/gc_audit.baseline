@@ -120,6 +120,13 @@
 1 array.rs range_same: `result` key_eql
 1 array.rs range_same: `ro` key_eql
 1 array.rs range_same: `rr` key_eql
+1 array.rs set_op: `rh2` new_hash
+1 array.rs set_op: `rh` new_hash
+1 array.rs set_op: `ro` new_array
+1 array.rs set_op: `rout` new_hash
+1 array.rs set_op: `rs` new_array
+1 array.rs set_op: `rx` new_hash
+2 array.rs set_op_run: `x` hash_get
 1 array.rs sort: `copy` new_array
 1 array.rs sort: `order` merge_sort
 1 array.rs strings_array: `b` new_array
@@ -166,12 +173,13 @@
 1 builtins.rs caller: `lines` new_array
 1 builtins.rs caller: `r` new_string
 1 builtins.rs check_funcall: `call` call
-1 builtins.rs check_funcall: `recv` (param impl Fn(&Vm) -> Value) -> 3648 send -> use 3649
+1 builtins.rs check_funcall: `recv` (param impl Fn(&Vm) -> Value) -> 3739 send -> use 3740
 1 builtins.rs class_method_visibility: `meta` set_visibility
 1 builtins.rs classes: `class` new_array
 1 builtins.rs classes: `inherit` load_ext_for
 1 builtins.rs classes: `module` include_modules
 2 builtins.rs classes: `name` load_ext_for
+1 builtins.rs classes: `name` load_late_for
 1 builtins.rs classes: `name` module_function
 1 builtins.rs classes: `new` alias_method
 1 builtins.rs coerce_op: `r` send
@@ -244,7 +252,6 @@
 1 builtins.rs kernel: `argc` send
 1 builtins.rs kernel: `args` method_missing
 1 builtins.rs kernel: `basic` send
-1 builtins.rs kernel: `class` new_object
 1 builtins.rs kernel: `class` new_string
 1 builtins.rs kernel: `e` check_funcall_arg
 1 builtins.rs kernel: `fs` to_s
@@ -254,7 +261,6 @@
 1 builtins.rs kernel: `m` module_function
 1 builtins.rs kernel: `name` method_missing
 1 builtins.rs kernel: `nil` new_string
-1 builtins.rs kernel: `r` dup_class
 1 builtins.rs kernel: `recv` method_missing
 1 builtins.rs kernel: `redirect` inspect
 1 builtins.rs kernel: `rs` to_s
@@ -310,12 +316,13 @@
 1 builtins.rs string: `name` pad
 1 builtins.rs string: `nil_ok` call
 1 builtins.rs string: `other` send
-1 builtins.rs string: `string` new_string
+1 builtins.rs string: `string` dup_with
 1 builtins.rs string: `x` call
 1 builtins.rs string: `x` check_array_type
 1 builtins.rs string_aref: `excl` int_at_value
 1 builtins.rs string_aref: `i` send
-1 builtins.rs string_aref: `text` num2long
+1 builtins.rs string_aref: `len` num2long
+1 builtins.rs string_aref: `n` int_at_value
 1 builtins.rs string_more: `from` str_at
 1 builtins.rs string_more: `pieces` new_string
 1 builtins.rs string_more: `plain` implicit
@@ -460,7 +467,6 @@
 1 jit/rt.rs run_jit: `pushed` call
 1 jit/rt.rs run_jit: `r` call
 1 jit/rt.rs send_builtin: `args` reserve
-1 jit/rt.rs send_builtin: `m` reserve
 1 jit/rt.rs send_builtin: `r` reserve
 1 math.rs atan2: `dx` dbl
 1 math.rs hypot: `y` dbl
@@ -571,15 +577,17 @@
 1 structs.rs define_set: `e` set_stub
 1 structs.rs define_set: `meta` set_stub
 1 structs.rs define_yielder: `e` late_load
-1 structs.rs define_yielder: `name` load_source
-1 structs.rs enumx_load: `n` new_float
+1 structs.rs define_yielder: `name` load_enumx
+1 structs.rs load_enumx: `n` new_float
 1 structs.rs struct_build: `c` new_array
+1 structs.rs stub_run: `args` call_kw
+1 structs.rs stub_run: `recv` call_kw
 1 structs.rs xsh: `was` set
 1 structs.rs xsh_run: `buf` check_ints_at
 1 structs.rs xsh_run: `open` check_ints_at
 1 structs.rs xsh_run: `out` check_ints_at
 1 structs.rs xsh_run: `pipe` check_ints_at
-1 vm.rs alias_method: `is_module` load_ext_for
+1 vm.rs alias_method: `is_module` load_late_for
 1 vm.rs block_arg0: `r` check_array_type
 1 vm.rs block_args: `code` block_arg0
 1 vm.rs block_args: `given` block_arg0
@@ -598,8 +606,8 @@
 1 vm.rs defined: `recv` lazy_names
 1 vm.rs defined: `self_v` lazy_names
 1 vm.rs enter_block: `args` new_array
-1 vm.rs enter_block: `args` send
-1 vm.rs enter_block: `br` send
+1 vm.rs enter_block: `args` send_kw
+1 vm.rs enter_block: `br` send_kw
 1 vm.rs enter_block: `code` block_args
 1 vm.rs enter_block: `outer` new_array
 1 vm.rs enter_block: `v` check_ints_with
@@ -625,7 +633,10 @@
 1 vm.rs op_super: `args` load_ext
 1 vm.rs op_super: `m` load_ext
 1 vm.rs op_super: `skip` load_ext
+1 vm.rs op_to_s: `x` to_s_fast
 1 vm.rs open_class: `c` hook
+1 vm.rs opt_str: `s` new_string_sum
+1 vm.rs opt_str: `t` new_string_sum
 1 vm.rs other_op: `argv` yield_op
 1 vm.rs other_op: `b` check_range_ends
 1 vm.rs other_op: `c` const_missing
@@ -638,7 +649,6 @@
 1 vm.rs other_op: `re` check_range_ends
 2 vm.rs other_op: `since` call
 1 vm.rs other_op: `v` opt_float
-1 vm.rs other_op: `x` new_string
 1 vm.rs run_interp: `outer` run_body
 1 vm.rs run_main: `causes` run_trap_exit
 1 vm.rs run_main: `r` file_stub
@@ -655,6 +665,7 @@
 1 vm.rs set_global_checked: `t` exc_set_backtrace
 1 vm.rs set_global_checked: `tn` exc_set_backtrace
 1 vm.rs set_global_checked: `v` check_special_global
+1 vm.rs set_visibility: `is_module` load_late_for
 1 vm.rs splat_to_a: `r` check_conversion
 1 vm.rs to_s_fast: `b` to_s
 1 vm.rs to_s_fast: `redefined` to_s

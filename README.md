@@ -43,34 +43,33 @@ stack switch are x86-64 (arm64 is planned, docs/jit.md 6).
 
 Wall time of the whole process in seconds (startup and compilation included; Optcarrot in
 frames per second, higher is better).  Median of 5 runs on an AMD Ryzen 9 8945HS, 2026-12-24,
-garuby ea1eb91, CRuby 4.1.0dev 97ba7325bc, monoruby 3ddbd0275d5c.  Every run's output was
+garuby ce1fe7c, CRuby 4.1.0dev 97ba7325bc, monoruby 3ddbd0275d5c.  Every run's output was
 compared with CRuby's.
 
 | bench | garuby | garuby --jit | CRuby | YJIT | ZJIT | monoruby |
 |---|---:|---:|---:|---:|---:|---:|
-| Optcarrot (fps) | 75.5 | 670.2 | 60.7 | 305.5 | 348.6 | 1334.5 |
-| fib | 0.522 | 0.050 | 0.620 | 0.087 | 0.086 | 0.107 |
-| tak | 1.599 | 0.188 | 1.994 | 0.258 | 0.259 | 0.368 |
-| loop | 0.279 | 0.032 | 0.524 | 0.531 | 0.503 | 0.051 |
-| gcd | 0.446 | 0.112 | 0.727 | 0.253 | 0.278 | 0.149 |
-| nbody | 0.629 | 0.062 | 0.821 | 0.217 | 0.199 | 0.090 |
-| mandelbrot | 0.359 | 0.019 | 0.771 | 0.235 | 0.265 | 0.045 |
-| binary_trees | 0.381 | 0.045 | 0.267 | 0.087 | 0.070 | 0.069 |
-| alloc_small | 0.559 | 0.487 | 0.507 | 0.396 | 0.321 | 0.308 |
-| blocks | 0.161 | 0.037 | 0.201 | 0.099 | 0.099 | 0.052 |
-| yield | 0.240 | 0.012 | 0.298 | 0.055 | 0.046 | 0.045 |
-| inline_getter | 0.304 | 0.021 | 0.436 | 0.067 | 0.063 | 0.043 |
-| inline_arith | 0.496 | 0.026 | 0.677 | 0.182 | 0.178 | 0.068 |
+| Optcarrot (fps) | 78.2 | 809.7 | 60.7 | 304.6 | 348.8 | 1346.2 |
+| fib | 0.489 | 0.051 | 0.622 | 0.087 | 0.086 | 0.107 |
+| tak | 1.560 | 0.188 | 2.003 | 0.259 | 0.260 | 0.352 |
+| loop | 0.270 | 0.032 | 0.549 | 0.540 | 0.531 | 0.051 |
+| gcd | 0.441 | 0.112 | 0.734 | 0.252 | 0.268 | 0.150 |
+| nbody | 0.587 | 0.063 | 0.834 | 0.218 | 0.200 | 0.091 |
+| mandelbrot | 0.359 | 0.020 | 0.771 | 0.241 | 0.264 | 0.046 |
+| binary_trees | 0.361 | 0.045 | 0.263 | 0.087 | 0.071 | 0.070 |
+| alloc_small | 0.286 | 0.183 | 0.509 | 0.387 | 0.317 | 0.309 |
+| blocks | 0.159 | 0.037 | 0.202 | 0.100 | 0.100 | 0.052 |
+| yield | 0.230 | 0.013 | 0.297 | 0.055 | 0.046 | 0.045 |
+| inline_getter | 0.298 | 0.017 | 0.433 | 0.067 | 0.064 | 0.043 |
+| inline_arith | 0.488 | 0.018 | 0.676 | 0.184 | 0.179 | 0.066 |
 
 These are the thirteen programs the work was aimed at, not a sample of Ruby programs.  With
-`--jit` garuby is slower than YJIT and ZJIT on alloc_small, and slower than monoruby on
-Optcarrot and alloc_small.  The numbers are from before garuby looked for
-interrupts (signals), which CRuby and its JITs do at loop ends and returns.  It does since 2026-12-24
-([docs/interrupts.md](docs/interrupts.md)): two instructions more for each turn of a loop in machine code
-(instructions: loop +18 %, gcd +12 %, yield and mandelbrot +6 to 7 %, Optcarrot below +1 %), none in the interpreter's
-loops and calls.  There are still no threads.  Without `--jit`, garuby is slower than CRuby's interpreter on
-binary_trees and alloc_small.  Method, spread and raw output:
-`~/ruby/src/trials/2026-12-24-garuby-jit-blocks-sp4/`.
+`--jit` garuby is slower than monoruby on Optcarrot only.  garuby does less than the others: it
+has no threads and has one encoding for every String, which is not measured.  The numbers are from
+before it looked for interrupts (signals; [docs/interrupts.md](docs/interrupts.md)), which costs
+two instructions a turn of a loop in machine code: 0 to 9 % of the cycles on these programs, about 0.6 % on
+Optcarrot (`~/ruby/src/trials/2026-12-24-garuby-interrupt-check/`).  Without `--jit`, garuby is slower than CRuby's interpreter on binary_trees.  Method,
+spread and raw output:
+`~/ruby/src/trials/2026-12-24-garuby-string-builtins/sp4/`.
 
 ## The JIT, by level
 

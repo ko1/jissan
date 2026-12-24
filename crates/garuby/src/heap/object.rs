@@ -272,6 +272,53 @@ pub(super) fn copy_words(from: usize, to: usize, n: usize) {
     unsafe { std::ptr::copy_nonoverlapping(std::ptr::with_exposed_provenance::<u64>(from), std::ptr::with_exposed_provenance_mut::<u64>(to), n) }
 }
 
+/// Copies `n` bytes between places that do not overlap (one String's to another's).  Up to 16
+/// without the call of `memcpy`: two loads and stores, which overlap in the middle.
+#[inline(always)]
+fn copy_bytes(from: usize, to: usize, n: usize) {
+    macro_rules! ends {
+        ($k:literal) => {{
+            let (a, b) = (rd::<[u8; $k]>(from), rd::<[u8; $k]>(from + n - $k));
+            wr(to, a);
+            wr(to + n - $k, b);
+        }};
+    }
+    match n {
+        0 => {}
+        1 => wr(to, rd::<u8>(from)),
+        2..=3 => ends!(2),
+        4..=7 => ends!(4),
+        8..=16 => ends!(8),
+        _ => slice_mut::<u8>(to, n).copy_from_slice(slice(from, n)),
+    }
+}
+
+/// What `Heap::new_string_filled` hands out: where the next byte of the new String goes.
+pub struct Filler<'h> {
+    heap: &'h Heap,
+    to: usize,
+    end: usize,
+}
+
+impl Filler<'_> {
+    #[inline(always)]
+    fn put(&mut self, from: usize, n: usize) {
+        assert!(n <= self.end - self.to, "a new String has no room for {n} bytes");
+        copy_bytes(from, self.to, n);
+        self.to += n;
+    }
+
+    /// The bytes of the String `v`.
+    #[inline(always)]
+    pub fn string(&mut self, v: Value) {
+        let a = self.heap.expect(v, Kind::String);
+        self.put(rd(a + INDEXED_PTR), Heap::len_at(a));
+    }
+
+    #[inline(always)]
+    pub fn bytes(&mut self, b: &[u8]) { self.put(b.as_ptr().expose_provenance(), b.len()) }
+}
+
 /// The capacity in words of the block whose payload is at `p`.
 #[inline]
 pub(super) fn block_cap(p: usize) -> usize {
@@ -380,7 +427,8 @@ pub struct Config {
     /// Checking builds: a call from Rust into a method or a block collects first, so a
     /// reference kept across a call that happens not to allocate is stale too.
     pub stress_calls: bool,
-    /// Fill the space each collection leaves with `POISON`, where it stays readable
+    /// Fill the space each collection leaves with `POISON` (and the block an Array or a String
+    /// outgrew: that in a checking build always), where it stays readable
     /// (`Semispaces`, `Alloc`): a stale reference then reads no object, in a release build too.
     pub poison: bool,
 }
@@ -557,7 +605,7 @@ impl Heap {
     /// a Fixnum, and the bump is `array_bytes` of the capacity.  None: the block is large.
     pub const fn literal_words(string: bool, n: usize) -> Option<([u64; 2], u64, usize)> {
         let cap = if string { n.div_ceil(8) } else { n };
-        if cap * 8 >= LARGE_BYTES {
+        if cap >= LARGE_BYTES / 8 {
             return None;
         }
         let (class, kind, block) = if string { (ClassId::STRING, Kind::String, Kind::Bytes) } else { (ClassId::ARRAY, Kind::Array, Kind::Elems) };
@@ -568,12 +616,13 @@ impl Heap {
 
     /// A block of `cap` words in the space, or on the large list: (its payload, large?).
     fn new_block(&mut self, kind: Kind, cap: usize) -> (usize, bool) {
-        if cap * 8 < LARGE_BYTES || kind == Kind::Slots {
+        if cap < LARGE_BYTES / 8 || kind == Kind::Slots {
             let b = self.bump(BLOCK_BYTES + cap * 8);
             wr(b, BlockHeader::new(kind, 1 + cap));
             (b + BLOCK_BYTES, false)
         } else {
-            let bytes = LARGE_PREFIX + cap * 8;
+            // (compared in words: `cap * 8` of a length near usize::MAX wraps)
+            let bytes = cap.checked_mul(8).and_then(|n| n.checked_add(LARGE_PREFIX)).expect("a heap block too large");
             let ptr = mem::raw_alloc(bytes, 8);
             let a = ptr.addr();
             wr(a, cap);
@@ -588,7 +637,7 @@ impl Heap {
 
     pub const fn object_bytes(cap: usize) -> usize { HEADER_BYTES + (if cap < MIN_SLOTS { MIN_SLOTS } else { cap }) * 8 }
     /// What an Array of `cap` elements bumps, for `due` (a large block is not bumped: it charges).
-    pub const fn array_bytes(cap: usize) -> usize { INDEXED_BYTES + if cap * 8 < LARGE_BYTES { BLOCK_BYTES + cap * 8 } else { 0 } }
+    pub const fn array_bytes(cap: usize) -> usize { INDEXED_BYTES + if cap < LARGE_BYTES / 8 { BLOCK_BYTES + cap * 8 } else { 0 } }
     pub const fn string_bytes(cap: usize) -> usize { Self::array_bytes(cap.div_ceil(8)) }
     pub const fn env_bytes(vars: usize) -> usize { ENV_VARS + vars * 8 }
     pub const FLOAT_BYTES: usize = HEADER_BYTES + 8;
@@ -611,7 +660,7 @@ impl Heap {
     /// An Array or String with a block of `cap` words: right behind it in the same bump, or large.
     #[inline(always)]
     fn new_indexed(&mut self, class: ClassId, kind: Kind, block: Kind, cap: usize, len: usize) -> usize {
-        if cap * 8 >= LARGE_BYTES {
+        if cap >= LARGE_BYTES / 8 {
             return self.new_indexed_large(class, kind, block, cap, len);
         }
         let p = self.bump(INDEXED_BYTES + BLOCK_BYTES + cap * 8);
@@ -659,6 +708,7 @@ impl Heap {
         Value::from_addr(p)
     }
 
+    #[inline]
     pub fn new_string_with_capacity(&mut self, class: ClassId, cap: usize) -> Value { Value::from_addr(self.new_indexed(class, Kind::String, Kind::Bytes, cap.div_ceil(8), 0)) }
 
     /// An environment of `vars` variables, all nil.
@@ -908,13 +958,24 @@ impl Heap {
             let (p, cap) = Self::slots_at(t);
             copy_words(Self::slots_at(f).0, p, n);
             slice_mut::<Value>(p + n * 8, cap - n).fill(Value::NIL);
-        } else if let Some(s) = self.side.get(&f).cloned() {
+        } else if !self.side.is_empty() {
+            self.copy_side(f, t);
+        }
+        wr(t + OFF_SHAPE, rd::<u32>(f + OFF_SHAPE) & !(SHAPE_FROZEN | SHAPE_PLACE) | rd::<u32>(t + OFF_SHAPE) & SHAPE_PLACE);
+    }
+
+    /// Has `v`, an object that is not plain, instance variables?
+    #[inline]
+    pub fn has_side(&self, v: Value) -> bool { !self.side.is_empty() && self.side.contains_key(&self.obj(v)) }
+
+    #[inline(never)]
+    fn copy_side(&mut self, f: usize, t: usize) {
+        if let Some(s) = self.side.get(&f).cloned() {
             self.charge(s.capacity() * 8);
             self.side.insert(t, s);
         } else {
             self.side.remove(&t);
         }
-        wr(t + OFF_SHAPE, rd::<u32>(f + OFF_SHAPE) & !(SHAPE_FROZEN | SHAPE_PLACE) | rd::<u32>(t + OFF_SHAPE) & SHAPE_PLACE);
     }
 
     /// Makes room for `cap` slots: past what the object has, they move to a block and the
@@ -1067,6 +1128,10 @@ impl Heap {
         let cap = need.max(block_cap(p) * 2).max(4);
         let (b, large) = self.new_block(block, cap);
         copy_words(p, b, used);
+        // Nothing reads the old block again: a reader that still does sees it.
+        if CHECK || self.poison {
+            slice_mut::<u64>(p, used).fill(POISON);
+        }
         wr(a + INDEXED_PTR, b);
         let f = rd::<u8>(a + OFF_FLAGS) & !LARGE;
         // The old block, if large, is unmarked at the next collection and freed.
@@ -1155,6 +1220,51 @@ impl Heap {
         }
         slice_mut::<u8>(rd::<usize>(a + INDEXED_PTR) + len, bytes.len()).copy_from_slice(bytes);
         wr(a + INDEXED_LEN, Value::from_len(len + bytes.len()));
+    }
+
+    /// `to << from`, both Strings (`from` may be `to`).  Not a GC point, as `string_extend`.
+    #[inline]
+    pub fn string_append(&mut self, to: Value, from: Value) {
+        let (t, f) = (self.expect(to, Kind::String), self.expect(from, Kind::String));
+        let (n, k) = (Self::len_at(t), Self::len_at(f));
+        if n + k > block_cap(rd(t + INDEXED_PTR)) * 8 {
+            return self.string_append_growing(to, from);
+        }
+        copy_bytes(rd(f + INDEXED_PTR), rd::<usize>(t + INDEXED_PTR) + n, k);
+        wr(t + INDEXED_LEN, Value::from_len(n + k));
+    }
+
+    /// `string_append` past the capacity.  Not in it: the call costs the others their registers.
+    #[inline(never)]
+    fn string_append_growing(&mut self, to: Value, from: Value) {
+        let (t, k) = (to.addr(), self.string(from).map_or(0, <[u8]>::len));
+        let n = Self::len_at(t);
+        self.grow(t, Kind::Bytes, n.div_ceil(8), (n + k).div_ceil(8));
+        // (`from`'s block is read after the growth, which moves it if it is `to`'s)
+        self.string_append(to, from);
+    }
+
+    /// A String of `class` with `n` bytes, which `fill` gives in order (all of them, or it is
+    /// a panic): pieces of the program's and of other Strings of the heap, without a buffer.
+    #[inline(always)]
+    pub fn new_string_filled(&mut self, class: ClassId, n: usize, fill: impl FnOnce(&mut Filler)) -> Value {
+        let p = self.new_indexed(class, Kind::String, Kind::Bytes, n.div_ceil(8), n);
+        let to: usize = rd(p + INDEXED_PTR);
+        let mut f = Filler { heap: self, to, end: to + n };
+        fill(&mut f);
+        assert!(f.to == f.end, "a new String is short of {} bytes", f.end - f.to);
+        Value::from_addr(p)
+    }
+
+    /// A String of `class` with the bytes `start..end` of String `v`.
+    #[inline]
+    pub fn new_string_part(&mut self, class: ClassId, v: Value, start: usize, end: usize) -> Value {
+        let f = self.expect(v, Kind::String);
+        assert!(start <= end && end <= Self::len_at(f), "the bytes {start}..{end} of a String of {}", Self::len_at(f));
+        let n = end - start;
+        let p = self.new_indexed(class, Kind::String, Kind::Bytes, n.div_ceil(8), n);
+        copy_bytes(rd::<usize>(f + INDEXED_PTR) + start, rd(p + INDEXED_PTR), n);
+        Value::from_addr(p)
     }
 
     pub fn string_truncate(&mut self, v: Value, n: usize) {

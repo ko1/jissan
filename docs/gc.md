@@ -277,7 +277,7 @@ returns.
   `GARUBY_GC_BACKING=fresh-ranges` (any build) never reuses an address range and makes the
   ranges it left `PROT_NONE`: a stale use faults, and the handler prints "a stale reference
   0x... of collection N (now M)".  `GARUBY_GC_POISON=1` overwrites from-space instead (best
-  effort).  A `GARUBY_GC_*` variable that does not parse ends the process with a message.
+  effort); it and a checking build also overwrite the block that an Array or a String outgrew.  A `GARUBY_GC_*` variable that does not parse ends the process with a message.
 * `GARUBY_GC_STRESS=N` collects at every N-th allocation (ASTro's `ASTRO_GC_STRESS=N` /
   koruby's `BARUBY_GC_STRESS=N`), and prints a line to stderr saying so (`GARUBY_GC_QUIET=1`
   hides it).  With `N=1` every allocation collects, so a value that some Rust code keeps

@@ -1890,6 +1890,44 @@ A set that adds an instance variable in line relies on: the `words` field of the
 words and the slots, and a shape without `SHAPE_EXT` / `SHAPE_SIDE` has its variable `i` in
 slot `i`.
 
+### 6.14 Strings made in the block (str-1, 2026-12-24)
+
+A builtin that made a String built its bytes in a `Vec` (often after a `String::from_utf8_lossy`
+of an operand) and `new_string` copied them.  The copy from block to block is the heap's now
+(object.rs), without new `unsafe` (`copy_bytes` is `rd` / `wr`, #12 and #13, and a slice copy past
+16 bytes):
+
+* `Heap::new_string_filled(class, n, |f| ..)`: a String of `n` bytes, which the closure gives in
+  order as pieces (`Filler::string(v)`, `Filler::bytes(b)`); more or fewer than `n` is a panic, so no
+  String with bytes nobody wrote is handed out.  `a + b` (`Vm::new_string_sum`), an interpolation
+  (`Vm::concat_strings`).
+* `Heap::new_string_part(class, v, start, end)`: `dup`, `[]`, `byteslice`, `+@` / `-@`.
+* `Heap::string_append(to, from)`: `<<`.  `from` may be `to`: its block is read after the growth.  The
+  growth doubles the capacity (`grow`), and is no GC point.
+* `Buf::repeat_front(n)`: `*`, by doubling.
+
+**Rooting**: the constructors of `Vm` take the operands as `pending` of the collection they may run
+and go on with the values it rewrote; `concat_strings` reads the registers after it.  An operand's
+bytes are never held across an allocation.
+
+**The ops' own String cases**: `opt_plus`, `opt_eq`, `opt_neq` (`Vm::opt_str`) and `opt_ltlt`
+(`Vm::append_string`, also in the helper `jit_ltlt`) do two Strings without the send, if the receiver's
+class is `String` itself (no subclass, no singleton class), its method is not redefined
+(`Vm::redefined`) and, for `<<`, it is not frozen.  Everything else (`to_str`, an Integer, the errors) is
+the builtin's, by the send.
+
+**`dup` of a plain String** (`String#dup`: class `String` itself, no instance variables) calls no hook, as
+CRuby's `rb_str_dup_m`.  `Kernel#dup` skips `initialize_dup` / `initialize_copy` while both are the builtins
+(`Vm::copies_plainly`).
+
+**Lengths** are compared in words (`cap >= LARGE_BYTES / 8`): `cap * 8` of a length near `usize::MAX`
+wraps to a small block (the review of str-1; no caller reached it).
+
+Instructions an operation, 864ffd9 -> 8f9bfcf with `--jit` (all of them, with the programs and the other
+implementations: `~/ruby/src/trials/2026-12-24-garuby-string-builtins/`): `a + b` 1,285 -> 379, `a.dup` 975 -> 322,
+`s << b` 1,214 -> 342, `"k#{i}"` 981 -> 679, `i.to_s` 565 -> 407, `a == b` 545 -> 273, `a[1]` 1009 -> 667;
+worse: `s << 65` 978 -> 1,028, `s.size` 82 -> 95.  alloc_small: 9,146,533,663 -> 4,066,153,489.
+
 ## 7. What it costs the interpreter, and the risks
 
 Expected instruction counts (estimates; each is a gate above):

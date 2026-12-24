@@ -36,25 +36,25 @@ KASSAN (HIR) and TOSSAN (LIR) (the type `Kassan`, the module `jissan::tossan`).
 
 ## 1. Where we are
 
-**Now** (sp4, 2026-12-24, garuby ea1eb91, wall seconds, median of 5; all configurations and the
-spread in `~/ruby/src/trials/2026-12-24-garuby-jit-blocks-sp4/`, a table with CRuby's interpreter
+**Now** (sp4, 2026-12-24, garuby ce1fe7c, wall seconds, median of 5; all configurations and the
+spread in `~/ruby/src/trials/2026-12-24-garuby-string-builtins/sp4/`, a table with CRuby's interpreter
 and monoruby in README.md):
 
 | bench | `--jit` | YJIT | ZJIT |
 |---|---:|---:|---:|
-| Optcarrot (fps) | 670.2 | 305.5 | 348.6 |
-| fib | 0.050 | 0.087 | 0.086 |
-| tak | 0.188 | 0.258 | 0.259 |
-| loop | 0.032 | 0.531 | 0.503 |
-| gcd | 0.112 | 0.253 | 0.278 |
-| nbody | 0.062 | 0.217 | 0.199 |
-| mandelbrot | 0.019 | 0.235 | 0.265 |
-| binary_trees | 0.045 | 0.087 | 0.070 |
-| alloc_small | 0.487 | 0.396 | 0.321 |
-| blocks | 0.037 | 0.099 | 0.099 |
-| yield | 0.012 | 0.055 | 0.046 |
-| inline_getter | 0.021 | 0.067 | 0.063 |
-| inline_arith | 0.026 | 0.182 | 0.178 |
+| Optcarrot (fps) | 809.7 | 304.6 | 348.8 |
+| fib | 0.051 | 0.087 | 0.086 |
+| tak | 0.188 | 0.259 | 0.260 |
+| loop | 0.032 | 0.540 | 0.531 |
+| gcd | 0.112 | 0.252 | 0.268 |
+| nbody | 0.063 | 0.218 | 0.200 |
+| mandelbrot | 0.020 | 0.241 | 0.264 |
+| binary_trees | 0.045 | 0.087 | 0.071 |
+| alloc_small | 0.183 | 0.387 | 0.317 |
+| blocks | 0.037 | 0.100 | 0.100 |
+| yield | 0.013 | 0.055 | 0.046 |
+| inline_getter | 0.017 | 0.067 | 0.064 |
+| inline_arith | 0.018 | 0.184 | 0.179 |
 
 The rest of this section is where it started from, on 2026-12-22.
 

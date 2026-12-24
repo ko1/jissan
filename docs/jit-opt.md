@@ -1050,6 +1050,11 @@ check every access whose test was left out first calls `Vm::jit_check_shape`, wh
 or class than was taken for granted.  So every program run with the check (jitfuzz, `make test` with it) tests the
 classification, also where the wrong slot would hold the right value.  Without it the machine code is the same as before.
 
+`opt_ltlt` has a usual case in the helper too (`jit_ltlt`): the push past the capacity, and since str-1 the append to
+a String (`Vm::append_string`).  It writes the String's length, its block's address and the `LARGE` flag, neither the shape
+word nor the class, and calls nothing; a `<<` of the program's, of a subclass or of a singleton class, and a frozen String
+give `MISS` and go the slow path, which tests again (tests/rb/jit_shape_string_push.rb).
+
 The five ops of `plain` besides reads and constants (`NewString`, `NewArray`, `NewEnv`, `NewLambda`, `BlockProc`) were read in vm.rs:
 each allocates, may collect, and calls nothing of the program; `freeze` of a literal is of the new String.
 
