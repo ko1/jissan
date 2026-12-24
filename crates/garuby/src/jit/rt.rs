@@ -118,11 +118,11 @@ impl<'p> Vm<'p> {
         // The callee of a native call from frame `c` (a frame of at most `SMALL_FRAME`
         // registers, as every frame between) ends below `sp + SMALL_FRAME * (c + 2 - n)`.
         let most = (n - 1 + (self.ec.regs.len() - sp) / SMALL_FRAME).min(MAX_FRAMES - 1);
-        let outer = std::mem::replace(&mut self.ec.jit_limit, self.ec.frames_base as usize + most * size_of::<Frame>());
+        let outer = self.set_jit_limit(self.ec.frames_base as usize + most * size_of::<Frame>());
         let regs = self.ec.regs[base..].as_ptr() as usize;
         let frame = self.ec.frames[n - 1..].as_ptr() as usize;
         let r = enter::call(self, self.jit.entries[at].body, regs, frame);
-        self.ec.jit_limit = outer;
+        self.set_jit_limit(outer);
         Some(r)
     }
 
@@ -186,7 +186,8 @@ impl<'p> Vm<'p> {
     /// needs to call the block's body at once.  The class of the block's `self` is compared
     /// here, not at each call: **between two calls the builtin must run no Ruby code** (no
     /// `<=>`, `hash`, `to_ary`), which could give that object a singleton class while the
-    /// block has no frame for `jit_class_changed` to see.
+    /// block has no frame for `jit_class_changed` to see.  (A signal's handler does: `block_yield` makes
+    /// the `BlockCall` again after one.)
     #[inline]
     pub(crate) fn block_call(&mut self, a: &Args) -> Option<BlockCall<'p>> {
         if !self.jit.has_bodies() {
@@ -271,15 +272,28 @@ impl<'p> Vm<'p> {
             let frame = self.ec.frames[c.depth..].as_ptr() as usize;
             let outer = std::mem::replace(&mut self.ec.sp, c.sp);
             gc_point!(self);
-            let r = if c.limit != 0 {
-                let limit = std::mem::replace(&mut self.ec.jit_limit, c.limit);
+            let (r, limit) = if c.limit != 0 {
+                let limit = self.set_jit_limit(c.limit);
                 let r = enter::call(self, c.body, regs, frame);
-                self.ec.jit_limit = limit;
-                r
+                crate::interrupt::put_jit_limit(&self.ints, limit);
+                (r, limit)
             } else {
-                enter::call(self, c.body, regs, frame)
+                (enter::call(self, c.body, regs, frame), 0)
             };
             self.ec.sp = outer;
+            // Once a turn of the builtin's loop (docs/interrupts.md), and what `put_jit_limit` asks for.
+            if crate::interrupt::pending() {
+                if limit != 0 {
+                    self.set_jit_limit(limit);
+                }
+                if r != EXC {
+                    self.ec.frames.truncate(c.depth);
+                    let x = self.check_ints_with(Value::from_raw(r))?;
+                    // Ruby code ran between two calls of the block: what `c` holds is found again.
+                    *c = self.block_call_at(h, a.top());
+                    return Ok(x);
+                }
+            }
             return match r {
                 EXC => Err(self.jit_err.take().expect("EXC without an exception")),
                 CONT => unreachable!("a body entered as a native callee returned CONT"),
@@ -292,6 +306,7 @@ impl<'p> Vm<'p> {
                 }
             };
         }
+        // (it looks for interrupts too)
         let r = self.invoke_block(h, &[x], false, NO_BLOCK, a.top());
         if r.is_ok() && (c.code.is_some() || c.seen != self.jit.entries.len()) {
             *c = self.block_call_at(h, a.top());
@@ -1065,9 +1080,19 @@ impl<'p> Vm<'p> {
         if e.doubles != 0 {
             self.jit_exit_box(&e, saved, base, top);
         }
-        // The end of a loop's body: nothing was assumed wrongly.
-        if e.leave {
-            return self.jit_leave(depth - 1);
+        // The end of a loop's body, or an interrupt: nothing was assumed wrongly.  (Nor by the exits
+        // for want of room while one is pending: the limit is 0 then.)  The interpreter comes to a check before it enters machine code again for this frame's loop.
+        if e.leave || crate::interrupt::came() {
+            self.int_exits += crate::interrupt::came() as u64;
+            // (a guard of the entry of a loop's body: not entered again before a turn is done)
+            let head = self.jit.entries[e.entry as usize].head;
+            if !e.leave && e.chain == NO_CHAIN && head != 0 && e.pc == head {
+                self.ec.frames[depth - 1].pc = head + 1;
+            }
+            if !e.leave {
+                self.jit.exits[id].count = e.count;
+            }
+            return self.jit_leave_chain(e.chain, depth - 1);
         }
         let func = code.0;
         let code = self.code(code);
@@ -1095,7 +1120,7 @@ impl<'p> Vm<'p> {
         // too often, it is a call again.
         if let Op::Send(_, _, site) = code.ops[e.pc as usize].get() && self.jit.inlined_sites.contains(&site) {
             self.jit.send_exits += 1;
-            let near = self.ec.frames[top..].as_ptr() as usize + crate::jit::inline::MAX_DEPTH * size_of::<Frame>() >= self.ec.jit_limit;
+            let near = self.ec.frames[top..].as_ptr() as usize + crate::jit::inline::MAX_DEPTH * size_of::<Frame>() >= crate::interrupt::jit_limit(&self.ints);
             if near {
                 // no room: nothing is wrong with the clone
                 self.jit.exits[id].count = e.count;
@@ -1715,7 +1740,8 @@ impl<'p> Vm<'p> {
             native_flags: ENTRY | IS_HOME | NATIVE,
             no_block: NO_BLOCK,
             vm_frame_serial: at(offset_of!(Vm, frame_serial)),
-            vm_limit: at(offset_of!(Vm, ec) + offset_of!(Ctx, jit_limit)),
+            vm_limit: at(offset_of!(Vm, ints) + offset_of!(crate::interrupt::Words, jit_limit)),
+            vm_int_flag: at(offset_of!(Vm, ints) + offset_of!(crate::interrupt::Words, flag)),
             vm_cells: at(offset_of!(Vm, jit) + crate::jit::Jit::cells_offset()),
             vm_clone_runs: at(offset_of!(Vm, jit) + crate::jit::Jit::clone_runs_offset()),
             b_size: at(size_of::<BlockRef>()),
@@ -1826,6 +1852,7 @@ impl<'p> Vm<'p> {
             let r = &mut self.redefined[op as usize];
             *r = if on { *r | FLOAT_PROFILE_FLAG } else { *r & !FLOAT_PROFILE_FLAG };
         }
+        crate::interrupt::set_ops(&self.redefined);
         self.jit.learn = if on { crate::jit::LEARN_OPS } else { 0 };
     }
 

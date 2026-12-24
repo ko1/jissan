@@ -233,14 +233,11 @@ module Kernel
   end
   private :__long
 
-  # run_main calls __run_at_exit at the end (last registered first, as CRuby).
+  # run_main calls them at the end (last registered first, as CRuby).
   def at_exit(&b)
     raise ArgumentError, "called without a block" unless b
     ($__at_exit ||= []) << b
     b
-  end
-  def __run_at_exit
-    $__at_exit.pop.call until $__at_exit.empty?
   end
 end
 
@@ -321,7 +318,7 @@ module Kernel
   private def `(cmd)
     r = __xsh(cmd)
     raise Errno.__class_of(r).new(cmd) if r.is_a?(Integer)
-    __set_status(Process::Status.new(r[1], r[2]))
+    __set_status(r[2] && Process::Status.new(r[1], r[2]))
     r[0]
   end
 end

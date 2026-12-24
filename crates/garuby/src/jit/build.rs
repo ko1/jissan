@@ -602,6 +602,10 @@ impl Build<'_> {
         let pc = self.map.inst_pc[n];
         let inst = &self.unfold(inst, n, out);
         match *inst {
+            Insn::CheckInts(_) => {
+                let state = self.snapshot(pc, out);
+                out.push(Kassan::Poll { state });
+            }
             Insn::Lit(d, v) if !v.is_object() => out.push(Kassan::Const(d, v.raw())),
             // Nothing reads it (a heap literal has no immediate form).
             Insn::Lit(..) if pc == NO_PC => {}
@@ -897,6 +901,7 @@ impl Build<'_> {
                 pure &= !matches!(bd.term, Term::Try { .. });
                 for (i, inst) in bd.insts.iter().enumerate() {
                     match *inst {
+                        Insn::CheckInts(_) => {}
                         Insn::Lit(_, v) if !v.is_object() || map.inst_pc[map.inst(bi, i)] == NO_PC => {}
                         Insn::Binary { op, recv, arg, .. } if let Some((_, num, false)) = self.kinds[map.inst(bi, i)] => {
                             let (ca, cb) = self.classes(map.inst(bi, i), num);
@@ -1090,6 +1095,10 @@ pub fn build(func: &Func<Insn>, map: &LowerMap, code: &Code, profile: &[u8], sit
             Term::Unreachable => Term::Unreachable,
             Term::Try { inst, to } => {
                 let n = map.inst(bi, bd.insts.len());
+                // (its op does nothing here; the edge says what the handler reads)
+                if matches!(inst, Insn::CheckInts(_)) {
+                    b.inst(inst, n, blk, &cfg, &mut insts)?;
+                }
                 let inst = b.unfold(inst, n, &mut insts);
                 Term::Try { inst: b.interp(&inst, n)?, to: [b.edge(&to[0], 0), b.edge(&to[1], 1)] }
             }

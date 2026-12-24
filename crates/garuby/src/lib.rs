@@ -35,6 +35,7 @@ pub mod pack;
 #[allow(unsafe_code)] // the heap over raw memory (docs/heap2.md, docs/unsafe.md 4)
 pub mod heap;
 pub mod insn;
+pub mod interrupt;
 pub mod jit;
 pub mod method;
 #[allow(unsafe_code)] // the FFI to prism (C)
@@ -43,6 +44,8 @@ pub mod proc;
 pub mod random;
 pub mod regexp_stub;
 pub mod shape;
+#[allow(unsafe_code)] // signals (docs/unsafe.md 5)
+pub mod signal_os;
 pub mod cvar;
 pub mod env;
 pub mod stdio;

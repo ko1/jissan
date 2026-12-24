@@ -228,6 +228,7 @@ garuby 81e8bdc（`--jit` 無し）、テストは CRuby 8c579c076a のもの。�
 
 - 由来: garuby のために書いた生成器（2026-12-23 JST）。詳細は [tools/jitfuzz/README.md](../tools/jitfuzz/README.md)。
 - 1 つの seed から 1 つのプログラムを作り、CRuby と、garuby の `interp`・`noopt`・`jit`（閾値 30）・`jit3`・`jit1`・`jit-exit`・`jit1-exit`・`jit1-noopt`・`jit1-gc` で流す。JIT の mode では `GARUBY_JIT_CHECK=1` も付く。
+- 割り込みの mode（`int`・`jit-int`・`jit3-int`・`jit1-int`、2026-12-24）: `GARUBY_INT_STRESS` と `tools/jitfuzz/int_handler.rb`（GC する・メソッドの表を変える・演算子を一瞬だけ再定義する handler）。
 - プログラムの 7 割は文法から、3 割は狙いを絞った部品（constructor、名前での `send`、ループの後で読む変数など 14 種）から作る。
 - 途中でメソッドや演算子を再定義する・特異クラスを作る・凍らせるなど、「機械語にした後で前提が変わる」形を多く含む。
 - 作らないもの: object id、時刻、乱数、Regexp、refinement、thread、`ObjectSpace`、文字列の `eval`。
@@ -388,7 +389,7 @@ tools/gate.sh --list full                                # 段の一覧
 | 12 | 長い時間動かす試験 | 記録なし。長くても 1 分ほど。機械語の領域（64 MiB）を使い切る道、shape・symbol が増え続ける道は、流した記録を見つけていない | 再定義しながら数十分回すプログラムを 1 本、小さい `--jit-code-size` でも | M |
 | 13 | Miri が Ruby のプログラムを通していない | 記録（gc.md）。heap の単体テストだけ | 小さい tests/rb を数本。FFI（prism）を越えられるかは未確認 | M |
 | 14 | debug build の cargo test 全体 | 記録（jit-fix4）。40 分の上限で終わらず、そこまでの失敗は 0 | GC stress の組だけ分けて、夜に | S |
-| 15 | Thread・signal・Ractor・refinement・encoding | 機能が無い（README の Not there）。`--jit` の機械語は割り込みを見ない | 機能を入れるときに、割り込みと機械語の組を試す試験を先に決める | L |
+| 15 | Thread・Ractor・refinement・encoding | 機能が無い（README の Not there）。signal は入った（2026-12-24、docs/interrupts.md） | Thread を入れるときは、割り込みの stress を切り替えにも使う | L |
 | 16 | arm64 | 機械語を作る所が x86-64 だけ | 移植のときに `encode.rs` の形（`as` との byte 比較）を使う | L |
 
 ## 環境変数と、組み合わせの落とし穴
@@ -403,6 +404,7 @@ tools/gate.sh --list full                                # 段の一覧
 | `GARUBY_JIT_OPT=0`・`_INLINE=0`・`_HEAP=0` | pass・inline 化・heap の展開を切る（誤りの切り分け用） |
 | `GARUBY_JIT_STATS=1`（`=2`） | 何を機械語にし、何回抜けたか。**JIT が本当に動いたかはこれで見る** |
 | `GARUBY_NO_OPT=1` | `opt_*` 命令を使わず、全部メソッド呼び出しにする |
+| `GARUBY_INT_STRESS=N` | N 回に 1 回、signal（63 番）が来たことにする。`trap(63)` があればそれを呼び、無ければ 1 回おきに GC。効いたかは `GARUBY_JIT_STATS=1` の `interrupts` の行で見る（docs/interrupts.md 7） |
 | `GARUBY_GC_STRESS=N` | N 回の割り当てごとに GC |
 | `GARUBY_GC_STRESS_CALLS=1` | 呼び出しの入口などでも GC（検査 build だけ。ほかの build は断る） |
 | `GARUBY_GC_BACKING=fresh-ranges` | 古い場所を読めなくする |

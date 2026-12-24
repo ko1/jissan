@@ -131,9 +131,12 @@ chmod +x "$D/one_rb.sh"
 # tests/rb with the check of exits, at the thresholds 1, 3, 30
 st_rbcheck() {
   local f t
-  for t in 1 3 30; do for f in "$T"/crates/garuby/tests/rb/*.rb; do
-    echo "$G $f GARUBY_JIT=1 GARUBY_JIT_CHECK=1 GARUBY_JIT_THRESHOLD=$t"
-  done; done | run_rb "$D/out/rbcheck.txt"
+  for f in "$T"/crates/garuby/tests/rb/*.rb; do
+    for t in 1 3 30; do echo "$G $f GARUBY_JIT=1 GARUBY_JIT_CHECK=1 GARUBY_JIT_THRESHOLD=$t"; done
+    # no signal comes, but every place where one could be taken goes its slow way (docs/interrupts.md 7)
+    echo "$G $f GARUBY_INT_STRESS=1000000007"
+    echo "$G $f GARUBY_INT_STRESS=1000000007 GARUBY_JIT=1 GARUBY_JIT_THRESHOLD=3"
+  done | run_rb "$D/out/rbcheck.txt"
 }
 st_gcbuild() {
   (cd "$T" && CARGO_TARGET_DIR=$D/target-chk heavy cargo build --release --features garuby/gc_check) > "$D/out/gcbuild.txt" 2>&1 || { echo "build failed: out/gcbuild.txt"; return 1; }

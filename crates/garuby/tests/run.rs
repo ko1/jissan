@@ -767,3 +767,291 @@ fn argv() {
         assert_eq!(out, expected, "{args:?}");
     }
 }
+
+/// An interrupt at every N-th check, in the interpreter and in machine code (`GARUBY_INT_STRESS`,
+/// docs/interrupts.md): the loops leave their bodies, the native calls go the slow way, a
+/// collection may come at any check, and no output changes.
+#[test]
+fn ruby_programs_under_interrupt_stress() {
+    // (no signal ever comes: every place asks all the same, and goes its slow way)
+    run_programs(&[("GARUBY_INT_STRESS", "1000000007")]);
+    run_programs(&[JIT[0], JIT[1], ("GARUBY_INT_STRESS", "1000000007")]);
+    run_programs(&[("GARUBY_INT_STRESS", "1")]);
+    run_programs(&[JIT[0], JIT[1], ("GARUBY_INT_STRESS", "1"), ("GARUBY_JIT_CHECK", "1")]);
+    run_programs(&[JIT[0], ("GARUBY_JIT_THRESHOLD", "3"), ("GARUBY_INT_STRESS", "3"), ("GARUBY_JIT_CHECK", "1")]);
+    run_programs(&[JIT[0], ("GARUBY_INT_STRESS", "13"), ("GARUBY_JIT_CHECK", "1")]);
+    // (23: at the default threshold the only one of these that shows the fault int_block_self.rb is for)
+    for n in ["2", "3", "5", "7", "11", "23"] {
+        for jit in [&[][..], &[JIT[0]], JIT] {
+            run_programs_named(&[jit, &[("GARUBY_INT_STRESS", n)]].concat(), "int_");
+        }
+    }
+}
+
+/// Signals from outside, while the program is in a loop, an iterator, a recursion without a loop,
+/// and `sleep`: each must see one in time (`output` kills what hangs), and end as CRuby does.
+#[test]
+fn signals_from_outside() {
+    use std::io::BufRead;
+    use std::os::unix::process::ExitStatusExt;
+    let cases = [
+        ("i = 0; x = 0.5; (x = x * 0.5 + 1.0; i += 1) while true", ""),
+        ("10_000_000_000_000.times { |k| k + 1 }", ""),
+        ("a = [1, 2]; loop { a.map { |x| x + 1 } }", ""),
+        ("def fib(n) = n < 2 ? n : fib(n - 1) + fib(n - 2)\nfib(90)", ""),
+        ("sleep", ""),
+        ("begin; while true; end; rescue Interrupt; puts 'rescued'; end; raise Interrupt", "rescued\n"),
+        ("begin; begin; until false; end; ensure; puts 'ensure'; end; ensure; puts 'outer'; end", "ensure\nouter\n"),
+    ];
+    for env in [&[][..], &[("GARUBY_NO_OPT", "1")], &[("GARUBY_JIT", "1")], JIT] {
+        for (src, want) in cases {
+            let src = format!("trap(:USR1) {{ }}; $stdout.puts 'ready'; $stdout.flush\n{src}");
+            let mut child = Command::new("env").args(["--default-signal=INT", env!("CARGO_BIN_EXE_garuby"), "-e", &src]).envs(env.iter().copied()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+            let mut out = std::io::BufReader::new(child.stdout.take().unwrap());
+            let mut line = String::new();
+            out.read_line(&mut line).unwrap();
+            assert_eq!(line, "ready\n");
+            let pid = child.id().to_string();
+            for s in ["-USR1", "-USR1", "-INT"] {
+                std::thread::sleep(Duration::from_millis(60));
+                Command::new("kill").args([s, &pid]).status().unwrap();
+            }
+            let start = Instant::now();
+            let status = loop {
+                if let Some(s) = child.try_wait().unwrap() {
+                    break s;
+                }
+                if start.elapsed() > Duration::from_secs(20) {
+                    child.kill().unwrap();
+                    child.wait().unwrap();
+                    panic!("{env:?} {src}: SIGINT was not seen in 20 s");
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            };
+            let (mut rest, mut err) = (String::new(), String::new());
+            out.read_to_string(&mut rest).unwrap();
+            child.stderr.take().unwrap().read_to_string(&mut err).unwrap();
+            assert_eq!((rest.as_str(), status.signal()), (want, Some(2)), "{env:?} {src}: {err}");
+            assert!(err.contains("Interrupt"), "{env:?} {src}: {err}");
+        }
+    }
+}
+
+/// How the process ends: (program, stdout, exit code or none, signal or none), as CRuby.
+#[test]
+fn ends_by_signals() {
+    use std::os::unix::process::ExitStatusExt;
+    for (src, out, code, signal) in [
+        ("Process.kill(:INT, $$); puts :no", "", None, Some(2)),
+        ("at_exit { puts :a }; trap(:EXIT) { puts :t }; Process.kill(:TERM, $$)", "t\na\n", None, Some(15)),
+        ("raise SignalException, 'HUP'", "", None, Some(1)),
+        ("trap(:INT) { exit 7 }; at_exit { puts :a }; Process.kill(:INT, $$)", "a\n", Some(7), None),
+        ("trap(:EXIT) { puts :t; exit 5 }; exit 2", "t\n", Some(5), None),
+        ("trap(:EXIT) { |n| p n }", "0\n", Some(0), None),
+        ("trap(:USR1, 'EXIT'); Process.kill(:USR1, $$); puts :no", "", Some(0), None),
+        ("trap(:TERM, 'SYSTEM_DEFAULT'); at_exit { puts :no }; Process.kill(:TERM, $$); sleep", "", None, Some(15)),
+        ("trap(:INT, 'IGNORE'); Process.kill(:INT, $$); puts :on", "on\n", Some(0), None),
+        ("at_exit { exit 3 }; raise SignalException, 'TERM'", "", None, Some(15)),
+        ("trap(:EXIT) { raise 'x' }; Process.kill(:TERM, $$)", "", None, Some(15)),
+        ("at_exit { raise SignalException, 'TERM' }; exit 2", "", None, Some(15)),
+        ("at_exit { puts 1 }; at_exit { raise 'y' }; at_exit { raise 'z' }; exit 4", "1\n", Some(1), None),
+        ("at_exit { exit 3 }; raise 'x'", "", Some(3), None),
+        ("at_exit { exit 3 }; at_exit { raise 'y' }", "", Some(3), None),
+        ("at_exit { raise 'y' }; at_exit { exit 3 }", "", Some(1), None),
+        ("at_exit { p $! }; at_exit { raise 'y' }; raise 'x'", "#<RuntimeError: y>\n", Some(1), None),
+        ("trap('PIPE', 'DEFAULT'); Process.kill(:PIPE, $$); puts :on", "on\n", Some(0), None),
+        ("trap('PIPE', 'SYSTEM_DEFAULT'); Process.kill(:PIPE, $$); puts :no", "", None, Some(13)),
+        ("Process.kill(:SEGV, $$); puts :no", "", None, Some(11)),
+        ("raise SignalException, 'WINCH'", "", Some(1), None),
+        ("Process.kill(:FPE, $$); puts :no", "", None, Some(8)),
+        ("Process.kill(:SYS, $$); puts :on", "on\n", Some(0), None),
+        ("trap('EXIT') { puts :t; Process.kill(:TERM, $$); puts :after }; puts :m", "m\nt\nafter\n", Some(0), None),
+        ("class Array; def each(*) = raise('x'); end; class Hash; def key(*) = raise('y'); end; Process.kill(:TERM, $$)", "", None, Some(15)),
+    ] {
+        for env in [&[][..], JIT] {
+            let o = output(Command::new("env").args(["--default-signal", env!("CARGO_BIN_EXE_garuby"), "-e", src]).envs(env.iter().copied()));
+            assert_eq!((String::from_utf8(o.stdout).unwrap().as_str(), o.status.code(), o.status.signal()), (out, code, signal), "{src}");
+        }
+    }
+}
+
+/// Programs that would run for years and have no loop: each calls itself another way, many of them through
+/// a builtin or an op (the review of int-1 found 14 that no signal reached).  SIGINT ends each in time.
+#[test]
+fn signals_end_recursions() {
+    use std::os::unix::process::ExitStatusExt;
+    let ways = [
+        (r#"raise_only"#, r##"def q(n); if n>0; begin; q(n-1); rescue; end; begin; q(n-1); rescue; end; end; raise "x"; end; q(60)"##),
+        (r#"throw_only"#, r##"def q(n); if n>0; catch(:a){q(n-1)}; catch(:a){q(n-1)}; end; throw :a; end; q(60)"##),
+        (r#"raise_nocmp"#, r##"def q(l); if l; begin; q(l[0]); rescue; end; begin; q(l[0]); rescue; end; end; raise "x"; end; l=nil; 60.times{l=[l]}; q(l)"##),
+        (r#"raise_nocmp_ensure"#, r##"def q(l); if l; begin; q(l[0]); rescue; end; begin; q(l[0]); rescue; end; end; raise "x"; ensure; l; end; l=nil; 60.times{l=[l]}; q(l)"##),
+        (r#"throw_zero"#, r##"def zf(n) = n.zero? ? throw(:q) : (catch(:q) { zf(n - 1) }; zf(n - 1))
+zf(200)"##),
+        (r#"stop_iter"#, r##"def zf(n)
+  raise StopIteration if n.zero?
+  loop { zf(n - 1) }
+  zf(n - 1)
+end
+zf(200)"##),
+        (r#"retry_exc"#, r##"def zf(n)
+  raise 'x' if n.zero?
+  begin
+    zf(n - 1)
+  rescue
+  end
+  zf(n - 1)
+end
+zf(200)"##),
+        (r#"send_zero"#, r##"def zf(n) = n.zero? ? 0 : (send(:zf, n - 1); send(:zf, n - 1))
+zf(200)"##),
+        (r#"send_self"#, r##"class M; def self.zf(n)
+  return if n.zero?
+  M.send(:zf, n - 1)
+  M.send(:zf, n - 1)
+end; end
+M.zf(200)"##),
+        (r#"__send___if"#, r##"def zf(n)
+  return if n.zero?
+  __send__(:zf, n - 1)
+  __send__(:zf, n - 1)
+end
+zf(200)"##),
+        (r#"send_sym_var"#, r##"def zf(n, m)
+  return if n.zero?
+  send(m, n - 1, m)
+  send(m, n - 1, m)
+end
+zf(200, :zf)"##),
+        (r#"send_splat"#, r##"def zf(*a)
+  return if a[0].zero?
+  send(*[:zf, a[0] - 1])
+  send(*[:zf, a[0] - 1])
+end
+zf(200)"##),
+        (r#"send_send"#, r##"def zf(n)
+  return if n.zero?
+  send(:send, :zf, n - 1)
+  send(:send, :zf, n - 1)
+end
+zf(200)"##),
+        (r#"send_str"#, r##"def zf(n)
+  return if n.zero?
+  send('zf', n - 1)
+  send('zf', n - 1)
+end
+zf(200)"##),
+        (r#"send_block"#, r##"def zf(n, &b)
+  return if n.zero?
+  send(:zf, n - 1, &b)
+  send(:zf, n - 1) { }
+end
+zf(200) { }"##),
+        (r#"send_kw"#, r##"def zf(n:)
+  return if n.zero?
+  send(:zf, n: n - 1)
+  send(:zf, n: n - 1)
+end
+zf(n: 200)"##),
+        (r#"mm_if"#, r##"class M; def method_missing(m, n)
+  return if n.zero?
+  foo(n - 1)
+  foo(n - 1)
+end; end
+M.new.foo(200)"##),
+        (r#"dm_if"#, r##"class M; define_method(:g) { |n|
+  next if n.zero?
+  g(n - 1)
+  g(n - 1)
+}; end
+M.new.g(200)"##),
+        (r#"visit_tree"#, r##"T = Struct.new(:l, :r)
+def mk(d) = (t = nil; d.times { t = T.new(t, t) }; t)
+def vis(t)
+  return unless t
+  send(:vis, t.l)
+  send(:vis, t.r)
+end
+TREE = mk(200)
+vis(TREE)"##),
+        (r#"send"#, r##"def r(n); n<2 ? n : send(:r,n-1)+send(:r,n-2); end; r(60)"##),
+        (r#"send1"#, r##"def r(n); if n then send(:r,n.nil? ? nil : n); end; end; def q(n)= n==0 ? 0 : (send(:q,n-1);send(:q,n-1)); q(60)"##),
+        (r#"__send__"#, r##"def q(n)= n==0 ? 0 : (__send__(:q,n-1);__send__(:q,n-1)); q(60)"##),
+        (r#"public_send"#, r##"def self.q(n)= n==0 ? 0 : (public_send(:q,n-1);public_send(:q,n-1)); q(60)"##),
+        (r#"Method#call"#, r##"def q(n)= n==0 ? 0 : (M.call(n-1);M.call(n-1)); M=method(:q); q(60)"##),
+        (r#"Class#new"#, r##"class K; def initialize(n); if n>0; K.new(n-1); K.new(n-1); end; end; end; K.new(60)"##),
+        (r#"size"#, r##"class L; def initialize(l)=@l=l; def size; if @l; @l.size; @l.size; end; 1; end; end; l=nil; 60.times{l=L.new(l)}; l.size"##),
+        (r#"aset"#, r##"class L; def initialize(l)=@l=l; def []=(a,b); if @l; @l[1]=2; @l[1]=2; end; 1; end; end; l=nil; 60.times{l=L.new(l)}; l[1]=2"##),
+        (r#"not"#, r##"class L; def initialize(l)=@l=l; def !; if @l; !@l; !@l; end; true; end; end; l=nil; 60.times{l=L.new(l)}; !l"##),
+        (r#"to_s"#, r##"class L; def initialize(l)=@l=l; def to_s; if @l; "#{@l}"; "#{@l}"; end; "a"; end; end; l=nil; 60.times{l=L.new(l)}; "#{l}""##),
+        (r#"eqq"#, r##"class L; def initialize(l)=@l=l; def ===(x); if @l; case 1; when @l; end; case 1; when @l; end; end; true; end; end; l=nil; 60.times{l=L.new(l)}; case 1; when l; end"##),
+        (r#"aref"#, r##"class L; def initialize(l)=@l=l; def [](x); if @l; @l[1]; @l[1]; end; true; end; end; l=nil; 60.times{l=L.new(l)}; l[1]"##),
+        (r#"ltlt"#, r##"class L; def initialize(l)=@l=l; def <<(x); if @l; @l<<1; @l<<1; end; true; end; end; l=nil; 60.times{l=L.new(l)}; l<<1"##),
+        (r#"minus@"#, r##"class L; def initialize(l)=@l=l; def -@; if @l; -@l; -@l; end; true; end; end; l=nil; 60.times{l=L.new(l)}; -l"##),
+        (r#"hash"#, r##"class L; def initialize(l)=@l=l; def hash; if @l; {@l=>1}; {@l=>1}; end; 1; end; end; l=nil; 60.times{l=L.new(l)}; {l=>1}"##),
+        (r#"to_proc"#, r##"class L; def initialize(l)=@l=l; def to_ary; if @l; a,b=@l; a,b=@l; end; [1]; end; end; l=nil; 60.times{l=L.new(l)}; a,b=l"##),
+        (r#"yield"#, r##"def w; yield; end; def q(n)= n==0 ? 0 : (w{q(n-1)};w{q(n-1)}); q(60)"##),
+        (r#"splat"#, r##"def q(*a)= a[0]==0 ? 0 : (q(*[a[0]-1]);q(*[a[0]-1])); q(60)"##),
+        (r#"kw"#, r##"def q(n:)= n==0 ? 0 : (q(n: n-1);q(n: n-1)); q(n: 60)"##),
+        (r#"instance_exec"#, r##"def q(n)= n==0 ? 0 : (instance_exec(n-1,&P);instance_exec(n-1,&P)); P=proc{|n| q(n)}; q(60)"##),
+        (r#"sym_proc"#, r##"class Integer; def q() = self==0 ? 0 : ([self-1].each(&:q);[self-1].each(&:q)); end; 60.q"##),
+        (r#"compare"#, r##"class L; include Comparable; def initialize(l)=@l=l; attr_reader :l; def <=>(x); if @l; [@l,@l].min; [@l,@l].min; end; 0; end; end; l=nil; 60.times{l=L.new(l)}; [l,l].min"##),
+    ];
+    for env in [&[][..], &[("GARUBY_NO_OPT", "1")], &[("GARUBY_JIT", "1")], JIT] {
+        for (name, src) in ways {
+            let mut child = Command::new("env").args(["--default-signal=INT", env!("CARGO_BIN_EXE_garuby"), "-e", src]).envs(env.iter().copied()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+            std::thread::sleep(Duration::from_millis(400));
+            assert!(child.try_wait().unwrap().is_none(), "{env:?} {name}: it ended by itself");
+            Command::new("kill").args(["-INT", &child.id().to_string()]).status().unwrap();
+            let start = Instant::now();
+            let status = loop {
+                if let Some(s) = child.try_wait().unwrap() {
+                    break s;
+                }
+                if start.elapsed() > Duration::from_secs(20) {
+                    child.kill().unwrap();
+                    child.wait().unwrap();
+                    panic!("{env:?} {name}: SIGINT was not seen in 20 s");
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            };
+            assert_eq!(status.signal(), Some(2), "{env:?} {name}");
+        }
+    }
+}
+
+/// A signal while a backquote waits for its command: the handler runs at once, not at the command's end.
+#[test]
+fn signals_in_backquotes() {
+    let src = "t = Process.clock_gettime(Process::CLOCK_MONOTONIC); $d = nil\ntrap(:USR1) { $d ||= Process.clock_gettime(Process::CLOCK_MONOTONIC) - t }\nx = `(sleep 0.3; kill -USR1 #{$$}; sleep 3; echo out)`\np x, $d < 2.5, $?.success?\ntrap(:USR1) { raise 'x' }\nbegin; `(sleep 0.3; kill -USR1 #{$$}; sleep 3)`; rescue => e; p e.message; end\ntrap(:CHLD, 'IGNORE'); p `echo a`, $?.nil?";
+    for env in [&[][..], JIT] {
+        let (out, err, ok) = garuby_env(&["-e", src], env);
+        assert_eq!((out.as_str(), ok), ("\"out\\n\"\ntrue\ntrue\n\"x\"\n\"a\\n\"\ntrue\n", true), "{err}");
+    }
+}
+
+/// Signals in the first milliseconds, while the core library is loaded: the process ends by them (the first
+/// version failed in half a prelude, with a NoMethodError and the status 1).
+#[test]
+fn signals_at_the_start() {
+    use std::os::unix::process::ExitStatusExt;
+    for (name, n) in [("-TERM", 15), ("-HUP", 1), ("-USR1", 10), ("-INT", 2)] {
+        for i in 0..60u64 {
+            let mut child = Command::new("env").args(["--default-signal", env!("CARGO_BIN_EXE_garuby"), "-e", "while true; end"]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+            std::thread::sleep(Duration::from_micros(1000 + 250 * i));
+            Command::new("kill").args([name, &child.id().to_string()]).status().unwrap();
+            let start = Instant::now();
+            let status = loop {
+                if let Some(s) = child.try_wait().unwrap() {
+                    break s;
+                }
+                if start.elapsed() > Duration::from_secs(20) {
+                    child.kill().unwrap();
+                    child.wait().unwrap();
+                    panic!("{name} after {} us was lost", 1000 + 250 * i);
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            };
+            assert_eq!(status.signal(), Some(n), "{name} after {} us: {status:?}", 1000 + 250 * i);
+        }
+    }
+}

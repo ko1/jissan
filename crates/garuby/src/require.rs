@@ -350,7 +350,12 @@ pub(crate) fn load_source(vm: &mut Vm, path: &str, src: &[u8], top: usize) -> Re
     // An `<internal:...>` source (a core extension loaded lazily) does not replace the program's methods (`set_method`).
     let internal = path.starts_with("<internal:");
     vm.internal_load += internal as u32;
+    // A signal waits until it is loaded: its handler would see half of it, and define methods as if it
+    // were a part of it.
+    let held = crate::interrupt::held();
+    crate::interrupt::hold(held || internal);
     let r = vm.run_toplevel(unit.main, top);
+    crate::interrupt::hold(held);
     vm.internal_load -= internal as u32;
     r
 }
