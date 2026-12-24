@@ -4,6 +4,7 @@
 
 use super::{Buffer, CData, RAISED, Word, class_arg, constant, core_method, define, ffi, value, word};
 use crate::bigint::BigInt;
+use crate::enc::{self, Enc, Tag};
 use crate::heap::Kind as HeapKind;
 use crate::insn::{Sym, intern};
 use crate::value::{ClassId, Kind, Value};
@@ -82,6 +83,15 @@ fn call_values(vm: &Vm, p: Words, n: i64) -> Values {
 }
 
 fn text(p: Bytes, n: i64) -> String { String::from_utf8_lossy(ffi::bytes(p, n)).into_owned() }
+
+/// The encoding of CRuby's number `i` (gcext.c gives those it got from here).
+fn encoding(i: i32) -> Enc { Enc::at(i as usize).unwrap_or(Enc::BINARY) }
+
+/// What C wrote in String `v` is not looked at yet.
+fn unknown_bytes(vm: &mut Vm, v: Value) {
+    let t = vm.heap.tag(v);
+    vm.heap.set_tag(v, Tag::new(t.enc(), enc::CR_UNKNOWN));
+}
 
 fn string(vm: &Vm, w: Word) -> Value {
     let v = value(vm, w);
@@ -222,7 +232,8 @@ api! {
             if let Some(&v) = vm.cext.symbols.get(&s) {
                 return Ok(v);
             }
-            let v = vm.new_string(s.name().into_bytes());
+            let own = crate::builtins::sym_own(s);
+            let v = vm.new_string_tagged(ClassId::STRING, &own.b, own.tag);
             vm.freeze(v);
             let v = intern_string(vm, v);
             vm.cext.symbols.insert(s, v);
@@ -276,12 +287,20 @@ api! {
     fn constant_or_nil(p: Bytes, n: i64) -> Word { may_raise(|vm, a| Ok(constant(vm, &text(p, n), a.top()))) }
 
     // --- Strings
-    // `p` NULL: `n` zero bytes.
-    fn str_new(p: Bytes, n: i64) -> Word { may_raise(|vm, _| Ok(if p.is_null() { vm.new_string(vec![0; n as usize]) } else { vm.new_string_from(ClassId::STRING, ffi::bytes(p, n)) })) }
+    // `p` NULL: `n` zero bytes.  `e`: the number of the encoding.
+    fn str_new(p: Bytes, n: i64, e: i32) -> Word {
+        may_raise(|vm, _| {
+            let tag = Tag::new(encoding(e), enc::CR_UNKNOWN);
+            Ok(if p.is_null() { vm.new_string_tagged(ClassId::STRING, &vec![0; n as usize], tag) } else { vm.new_string_tagged(ClassId::STRING, ffi::bytes(p, n), tag) })
+        })
+    }
     // The bytes, with room for `need` and a NUL after the String's; they do not move.
     fn str_ptr(w: Word, need: i64) -> usize {
         let vm = ffi::vm();
         let v = string(vm, w);
+        if need > 0 {
+            unknown_bytes(vm, v);
+        }
         vm.heap.string_pinned(v, need as usize)
     }
     // -1: no String.
@@ -294,6 +313,13 @@ api! {
         let v = string(vm, w);
         vm.heap.string_pinned(v, 0);
         vm.heap.string_set_len(v, n as usize);
+        unknown_bytes(vm, v);
+    }
+    // C is about to write in it, or has.
+    fn str_modified(w: Word) {
+        let vm = ffi::vm();
+        let v = string(vm, w);
+        unknown_bytes(vm, v)
     }
     fn str_terminate(w: Word) {
         let vm = ffi::vm();
@@ -305,7 +331,7 @@ api! {
         may_raise(|vm, _| {
             let v = string(vm, w);
             let (c, n) = (vm.real_class(vm.heap.class(v)), vm.string_bytes(v).unwrap().len());
-            Ok(vm.new_string_part(c, v, 0, n))
+            Ok(vm.new_string_part(c, v, 0, n, true))
         })
     }
     fn str_capacity(w: Word) -> i64 {
@@ -322,6 +348,66 @@ api! {
             if own.contains(&p) { vm.heap.string_extend(v, &b.to_vec()) } else { vm.heap.string_extend(v, b) }
             Ok(v)
         })
+    }
+
+    // --- encodings (by CRuby's numbers)
+    fn str_enc(w: Word) -> i32 {
+        let vm = ffi::vm();
+        vm.heap.tag(string(vm, w)).enc().index() as i32
+    }
+    fn str_set_enc(w: Word, e: i32) {
+        let vm = ffi::vm();
+        let (v, e) = (string(vm, w), encoding(e));
+        let t = vm.heap.tag(v);
+        if t.enc() != e {
+            vm.heap.set_tag(v, Tag::new(e, if t.ascii() && e.ascii_compat() { enc::CR_ASCII } else { enc::CR_UNKNOWN }));
+        }
+    }
+    // 0: not known, 1: ASCII only, 2: valid, 3: broken; `look`: looks if it is not known.
+    fn str_coderange(w: Word, look: i32) -> i32 {
+        let vm = ffi::vm();
+        let v = string(vm, w);
+        match if look != 0 { vm.heap.coderange(v) } else { vm.heap.tag(v).cr() } {
+            enc::CR_ASCII => 1,
+            enc::CR_VALID => 2,
+            enc::CR_BROKEN => 3,
+            _ => 0,
+        }
+    }
+    // -1: none of that name.
+    fn enc_find(p: Bytes, n: i64) -> i32 { Enc::find(ffi::bytes(p, n)).map_or(-1, |e| e.index() as i32) }
+    // The name's Symbol (0: there is no such number).
+    fn enc_name(i: i32) -> Word { if i < 0 { 0 } else { Enc::at(i as usize).map_or(0, |e| Value::symbol(intern(e.name())).raw()) } }
+    // 0: the fewest bytes of a character, 1: the most, 2: are the first 128 ASCII's.
+    fn enc_is(i: i32, what: i32) -> i32 {
+        use enc::Kind::*;
+        let e = encoding(i);
+        match what {
+            0 => e.min_len() as i32,
+            1 => match e.kind() {
+                Single | Ascii | Dummy => 1,
+                Sjis | Big5 | Gbk | Cp949 | Euc2 => 2,
+                EucJp => 3,
+                Utf8 | Utf16(_) | Utf32(_) | EucTw | Gb18030 | Mule => 4,
+                Cesu8 => 6,
+            },
+            _ => e.ascii_compat() as i32,
+        }
+    }
+    // `rb_enc_precise_mbclen` of the bytes (at least 1): -1 none, below that more are needed.
+    fn enc_len(i: i32, p: Bytes, n: i64) -> i32 {
+        let (e, s) = (encoding(i), ffi::bytes(p, n));
+        match e.precise_len(s) {
+            Some(n) => n as i32,
+            None => if e.bad_len(s).1 { -2 } else { -1 },
+        }
+    }
+    // The codepoint of the character at the start of the bytes.
+    fn enc_code(i: i32, p: Bytes, n: i64) -> u32 { encoding(i).char_at(ffi::bytes(p, n)).map_or(0, |c| c.0 as u32) }
+    // The bytes of a codepoint; Onigmo's error numbers: no character, too large.
+    fn enc_code_len(i: i32, c: u32) -> i32 {
+        let mut out = Vec::new();
+        if encoding(i).encode(c, &mut out).is_ok() { out.len() as i32 } else if c > 0x10ffff { -401 } else { -400 }
     }
 
     // --- Arrays
@@ -653,6 +739,8 @@ api! {
             JumpKind::Throw => 7,
         })
     }
+    // Runs the handlers of the signals that came (`Vm::taken`: where an exception was stopped, too).
+    fn check_ints() -> Word { may_raise(|vm, a| vm.check_ints_at(a.top()).map(|()| Value::NIL)) }
     // "file:line: " of the Ruby code running, or nil.
     fn place() -> Word { may_raise(|vm, _| Ok(match vm.user_place(0) { Some(p) => vm.new_string(p.into_bytes()), None => Value::NIL })) }
     // What C handles; `$!` for the Ruby code called from here is that only if no `rescue`
@@ -696,18 +784,18 @@ api! {
 
 /// The String of the bytes of `v`, which is frozen, that lives; else `v`, from now on.
 fn intern_string(vm: &mut Vm, v: Value) -> Value {
-    let bytes = vm.string_bytes(v).expect("a String");
-    if let Some(s) = vm.cext.interned.strings.get(bytes).and_then(|&w| vm.heap.handles.get(w)) {
+    let mut key = vm.string_bytes(v).expect("a String").to_vec();
+    key.push(vm.heap.tag(v).enc().index() as u8);
+    if let Some(s) = vm.cext.interned.strings.get(&key[..]).and_then(|&w| vm.heap.handles.get(w)) {
         return s;
     }
-    let bytes: Box<[u8]> = bytes.into();
     let w = word(vm, v);
     let (handles, i) = (&vm.heap.handles, &mut vm.cext.interned);
     if i.strings.len() >= i.limit {
         i.strings.retain(|_, w| handles.get(*w).is_some());
         i.limit = (2 * i.strings.len()).max(1024);
     }
-    i.strings.insert(bytes, w);
+    i.strings.insert(key.into(), w);
     v
 }
 

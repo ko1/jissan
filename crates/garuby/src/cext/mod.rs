@@ -50,7 +50,7 @@ pub(crate) struct CextVm {
     interned: Interned,
 }
 
-/// `rb_interned_str`: a String by its bytes, as long as it lives.  The handles do not keep it:
+/// `rb_interned_str`: a String by its bytes and (the last byte of the key) encoding, as long as it lives.  The handles do not keep it:
 /// one whose object was collected is no VALUE any more.
 #[derive(Default)]
 struct Interned {

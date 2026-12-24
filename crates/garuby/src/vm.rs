@@ -1708,7 +1708,7 @@ impl<'p> Vm<'p> {
 
     /// `c` as an error message names it: its name, or `#<Class:0x...>` while it has none.
     pub(crate) fn class_display(&self, c: ClassId) -> String {
-        match self.find_anon_name(c).unwrap_or_else(|| self.class_name(c).to_string()).as_str() {
+        match self.find_anon_name(c, 0).unwrap_or_else(|| self.class_name(c).to_string()).as_str() {
             "" if self.refined_class(c).is_some() => self.refinement_inspect(c).unwrap_or_default(),
             "" => format!("#<{}:0x{:016x}>", if self.classes[c.0 as usize].is_module { "Module" } else { "Class" }, 0x1000 + 8 * c.0 as u64),
             n => n.to_string(),

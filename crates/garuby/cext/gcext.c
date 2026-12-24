@@ -47,14 +47,24 @@ struct gcx_data { const rb_data_type_t *type; void *data; RUBY_DATA_FUNC dmark, 
     X(VALUE, class_of, (VALUE v, int real)) \
     X(VALUE, is_a, (VALUE v, VALUE klass)) \
     X(VALUE, constant_or_nil, (const char *p, long n)) \
-    X(VALUE, str_new, (const char *p, long n)) \
+    X(VALUE, str_new, (const char *p, long n, int enc)) \
     X(char *, str_ptr, (VALUE s, long need)) \
     X(long, str_len, (VALUE s)) \
     X(void, str_set_len, (VALUE s, long n)) \
+    X(void, str_modified, (VALUE s)) \
     X(void, str_terminate, (VALUE s)) \
     X(VALUE, str_dup, (VALUE s)) \
     X(long, str_capacity, (VALUE s)) \
     X(VALUE, str_cat, (VALUE s, const char *p, long n)) \
+    X(int, str_enc, (VALUE s)) \
+    X(void, str_set_enc, (VALUE s, int enc)) \
+    X(int, str_coderange, (VALUE s, int look)) \
+    X(int, enc_find, (const char *p, long n)) \
+    X(ID, enc_name, (int i)) \
+    X(int, enc_is, (int i, int what)) \
+    X(int, enc_len, (int i, const char *p, long n)) \
+    X(unsigned, enc_code, (int i, const char *p, long n)) \
+    X(int, enc_code_len, (int i, unsigned c)) \
     X(VALUE, ary_new, (long n, const VALUE *p)) \
     X(long, ary_len, (VALUE a)) \
     X(VALUE, ary_entry, (VALUE a, long i)) \
@@ -98,6 +108,7 @@ struct gcx_data { const rb_data_type_t *type; void *data; RUBY_DATA_FUNC dmark, 
     X(VALUE, take_error, (void)) \
     X(VALUE, again, (VALUE exc)) \
     X(int, error_tag, (VALUE exc)) \
+    X(VALUE, check_ints, (void)) \
     X(VALUE, place, (void)) \
     X(VALUE, errinfo, (void)) \
     X(void, set_errinfo, (VALUE v)) \
@@ -301,7 +312,12 @@ id_out(VALUE sym)
 }
 API ID rb_intern2(const char *p, long n) { return n == 1 && *p && strchr(op_chars, *p) ? (ID)*p : api->intern_name(p, n); }
 API ID rb_intern(const char *name) { return rb_intern2(name, (long)strlen(name)); }
-API ID rb_intern3(const char *p, long n, void *enc) { (void)enc; return rb_intern2(p, n); }
+API ID
+rb_intern3(const char *p, long n, void *enc)
+{
+    for (long i = 0; i < n; i++) if (p[i] & 0x80) return rb_sym2id(rb_str_intern(rb_enc_str_new(p, n, enc)));
+    return rb_intern2(p, n);
+}
 API const char *rb_id2name(ID id) { return api->id_name(id_in(id)); }
 API VALUE rb_id2sym(ID id) { return (VALUE)id_in(id); }
 API ID
@@ -408,7 +424,8 @@ rb_protect(VALUE (*func)(VALUE), VALUE arg, int *state)
         return r;
     }
     END(j);
-    const VALUE e = api->take_error();
+    VALUE e = api->take_error();
+    if (api->check_ints() == RAISED) e = api->take_error();     /* (a signal's handler raised) */
     api->set_errinfo(e);
     if (state) *state = api->error_tag(e);
     return Qnil;
@@ -459,6 +476,7 @@ rescue(VALUE (*b_proc)(VALUE), VALUE data1, VALUE (*r_proc)(VALUE, VALUE), VALUE
     api->set_errinfo(e);                  /* `$!` for the handler, the cause of what it raises */
     const VALUE r = r_proc ? r_proc(data2, e) : Qnil;
     api->set_errinfo(outer);
+    ck(api->check_ints());
     return r;
 }
 API VALUE
@@ -482,8 +500,18 @@ API VALUE rb_exc_new_str(VALUE klass, VALUE str) { return SEND1(klass, "new", st
 API VALUE rb_exc_new(VALUE klass, const char *p, long n) { return rb_exc_new_str(klass, rb_utf8_str_new(p, n)); }
 API VALUE rb_exc_new_cstr(VALUE klass, const char *p) { return rb_exc_new(klass, p, (long)strlen(p)); }
 #define RAISE_VA(klass, fmt) do { va_list ap; va_start(ap, fmt); const VALUE m_ = rb_vsprintf(fmt, ap); va_end(ap); \
-    rb_enc_associate_index(m_, rb_utf8_encindex()); rb_exc_raise(rb_exc_new_str((klass), m_)); } while (0)
+    rb_exc_raise(rb_exc_new_str((klass), m_)); } while (0)
 API void rb_raise(VALUE klass, const char *fmt, ...) { RAISE_VA(klass, fmt); }
+#undef rb_enc_raise
+API void
+rb_enc_raise(rb_encoding *enc, VALUE klass, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    const VALUE m = rb_vsprintf(fmt, ap);
+    va_end(ap);
+    rb_exc_raise(rb_exc_new_str(klass, rb_enc_associate(m, enc)));
+}
 API void rb_fatal(const char *fmt, ...) { RAISE_VA(rb_eFatal, fmt); }
 
 API void
@@ -884,24 +912,33 @@ API const signed char ruby_digit36_to_number_table[256] = {
 /* ---- Strings ---- */
 API long rb_string_len(VALUE s) { return api->str_len(s); }
 API char *rb_string_ptr(VALUE s) { return api->str_ptr(s, 0); }
-API VALUE
-rb_str_new(const char *p, long n)
+static VALUE
+str_new(const char *p, long n, int enc)
 {
     if (n < 0) rb_raise(rb_eArgError, "negative string size (or size too big)");
     can_have(n);
-    return rb_enc_associate_index(ck(api->str_new(p, n)), rb_ascii8bit_encindex());
+    return ck(api->str_new(p, n, enc));
 }
+API VALUE rb_str_new(const char *p, long n) { return str_new(p, n, rb_ascii8bit_encindex()); }
 API VALUE rb_str_new_cstr(const char *p) { return rb_str_new(p, (long)strlen(p)); }
 API VALUE rb_str_new_static(const char *p, long n) { return rb_str_new(p, n); }
-API VALUE rb_enc_str_new(const char *p, long n, rb_encoding *enc) { return rb_enc_associate(rb_str_new(p, n), enc); }
+API VALUE rb_enc_str_new(const char *p, long n, rb_encoding *enc) { return str_new(p, n, rb_enc_to_index(enc)); }
 API VALUE rb_enc_str_new_cstr(const char *p, rb_encoding *enc) { return rb_enc_str_new(p, (long)strlen(p), enc); }
 API VALUE rb_usascii_str_new(const char *p, long n) { return rb_enc_str_new(p, n, rb_usascii_encoding()); }
 API VALUE rb_usascii_str_new_cstr(const char *p) { return rb_usascii_str_new(p, (long)strlen(p)); }
 API VALUE rb_utf8_str_new(const char *p, long n) { return rb_enc_str_new(p, n, rb_utf8_encoding()); }
 API VALUE rb_utf8_str_new_cstr(const char *p) { return rb_utf8_str_new(p, (long)strlen(p)); }
 API VALUE rb_utf8_str_new_static(const char *p, long n) { return rb_utf8_str_new(p, n); }
-API VALUE rb_external_str_new(const char *p, long n) { return rb_enc_str_new(p, n, rb_default_external_encoding()); }
-API VALUE rb_external_str_new_with_enc(const char *p, long n, rb_encoding *enc) { return rb_enc_str_new(p, n, enc); }
+API VALUE rb_external_str_new(const char *p, long n) { return rb_external_str_new_with_enc(p, n, rb_default_external_encoding()); }
+API VALUE
+rb_external_str_new_with_enc(const char *p, long n, rb_encoding *enc)
+{
+    const VALUE s = rb_enc_str_new(p, n, enc);
+    if (enc == rb_ascii8bit_encoding()) return s;
+    if (enc == rb_usascii_encoding() && !rb_enc_str_asciionly_p(s)) return rb_enc_associate_index(s, rb_ascii8bit_encindex());
+    return rb_str_conv_enc(s, enc, rb_default_internal_encoding());
+}
+API VALUE rb_external_str_new_cstr(const char *p) { return rb_external_str_new(p, (long)strlen(p)); }
 API VALUE rb_str_buf_new(long capa) { if (capa < 0) rb_raise(rb_eArgError, "negative string size (or size too big)"); can_have(capa); const VALUE s = rb_str_new("", 0); api->str_ptr(s, capa); return s; }
 API VALUE rb_str_cat(VALUE s, const char *p, long n) { if (n < 0) rb_raise(rb_eArgError, "negative string size (or size too big)"); return ck(api->str_cat(s, p, n)); }
 API VALUE rb_str_cat_cstr(VALUE s, const char *p) { return rb_str_cat(s, p, (long)strlen(p)); }
@@ -938,7 +975,8 @@ API VALUE rb_str_substr(VALUE s, long beg, long len) { return CORE2(rb_cString, 
 API VALUE rb_str_subseq(VALUE s, long beg, long len) { return CORE2(rb_cString, s, "byteslice", LONG2NUM(beg), LONG2NUM(len)); }
 API VALUE rb_str_drop_bytes(VALUE s, long len) { CORE1(rb_cString, s, "replace", rb_str_subseq(s, len < RSTRING_LEN(s) ? len : RSTRING_LEN(s), RSTRING_LEN(s))); return s; }
 API VALUE rb_str_split(VALUE s, const char *sep) { return CORE1(rb_cString, s, "split", rb_str_new_cstr(sep)); }
-API void rb_str_modify(VALUE s) { rb_check_frozen(s); }
+API void rb_str_modify(VALUE s) { rb_check_frozen(s); api->str_modified(s); }
+API void rb_garuby_coderange_clear(VALUE s) { api->str_modified(s); }
 API void
 rb_str_modify_expand(VALUE s, long expand)
 {
@@ -948,6 +986,7 @@ rb_str_modify_expand(VALUE s, long expand)
     if (expand >= LONG_MAX - len) rb_raise(rb_eArgError, "string size too big");
     can_have(len + expand);
     api->str_ptr(s, len + expand);
+    api->str_modified(s);
 }
 API void rb_str_set_len(VALUE s, long n) { rb_check_frozen(s); api->str_set_len(s, n); }
 API VALUE
@@ -1004,6 +1043,8 @@ format_to(VALUE out, const char *fmt, va_list ap)
             const VALUE v = va_arg(ap, VALUE);
             VALUE s = plus ? rb_inspect(v) : rb_obj_as_string(v);
             long n = RSTRING_LEN(s);
+            rb_encoding *const both = rb_enc_compatible(out, s);
+            if (both) rb_enc_associate(out, both);
             if (prec >= 0 && prec < n) n = prec;
             if (width < 0) { minus = 1; width = -width; }
             for (long k = n; !minus && k < width; k++) rb_str_cat(out, " ", 1);
@@ -1063,10 +1104,7 @@ rb_str_format(int argc, const VALUE *argv, VALUE fmt)
     return rb_f_sprintf(argc + 1, a);
 }
 
-/* ---- encodings: an rb_encoding * is an index + 1; 0 to 2 are CRuby's ---- */
-#define ENC_MAX 128
-static struct { char name[ENCODING_MAXNAMELEN + 1]; } encs[ENC_MAX] = { { "ASCII-8BIT" }, { "UTF-8" }, { "US-ASCII" } };
-static int enc_n = 3;
+/* ---- encodings: an rb_encoding * is CRuby's index + 1 ---- */
 #define ENC(i) ((rb_encoding *)(uintptr_t)((i) + 1))
 #define ENC_INDEX(e) ((int)(uintptr_t)(e) - 1)
 API int rb_ascii8bit_encindex(void) { return 0; }
@@ -1075,42 +1113,41 @@ API int rb_usascii_encindex(void) { return 2; }
 API rb_encoding *rb_ascii8bit_encoding(void) { return ENC(0); }
 API rb_encoding *rb_utf8_encoding(void) { return ENC(1); }
 API rb_encoding *rb_usascii_encoding(void) { return ENC(2); }
-API rb_encoding *rb_enc_from_index(int i) { return i >= 0 && i < enc_n ? ENC(i) : NULL; }
+API rb_encoding *rb_enc_from_index(int i) { return api->enc_name(i) ? ENC(i) : NULL; }
 API int rb_enc_to_index(rb_encoding *e) { return e ? ENC_INDEX(e) : 0; }
-API const char *rb_enc_name(rb_encoding *e) { return encs[ENC_INDEX(e)].name; }
-static int
-enc_by_name(const char *name, size_t n)
-{
-    for (int i = 0; i < enc_n; i++) if (strlen(encs[i].name) == n && memcmp(encs[i].name, name, n) == 0) return i;
-    if (enc_n == ENC_MAX || n > ENCODING_MAXNAMELEN) rb_raise(rb_eEncodingError, "too many encodings");
-    memcpy(encs[enc_n].name, name, n);
-    return enc_n++;
-}
+API const char *rb_enc_name(rb_encoding *e) { return api->id_name(api->enc_name(ENC_INDEX(e))); }
 /* the index of an Encoding object, or of what a name names (-1) */
 API int
 rb_to_encoding_index(VALUE v)
 {
     if (NIL_P(v)) return -1;
     if (RB_TYPE_P(v, T_STRING)) return rb_enc_find_index(StringValueCStr(v));
-    const VALUE name = SEND0(v, "to_s");
-    return enc_by_name(RSTRING_PTR(name), (size_t)RSTRING_LEN(name));
+    if (!RTEST(rb_obj_is_kind_of(v, rb_cEncoding))) return rb_to_encoding_index(rb_str_to_str(v));
+    const VALUE name = CORE0(rb_cEncoding, v, "name");
+    return api->enc_find(RSTRING_PTR(name), RSTRING_LEN(name));
 }
 static VALUE find_encoding(VALUE name) { return SEND1(rb_cEncoding, "find", name); }
 API int
 rb_enc_find_index(const char *name)
 {
-    for (int i = 0; i < enc_n; i++) if (strcasecmp(encs[i].name, name) == 0) return i;
-    int state = 0;
-    const VALUE outer = rb_errinfo(), e = rb_protect(find_encoding, rb_str_new_cstr(name), &state);
-    if (state) { rb_set_errinfo(outer); return -1; }
-    return rb_to_encoding_index(e);
+    const int i = api->enc_find(name, (long)strlen(name));
+    if (i >= 0) return i;
+    if (strcasecmp(name, "external") == 0 || strcasecmp(name, "locale") == 0 || strcasecmp(name, "filesystem") == 0) return rb_enc_to_index(rb_default_external_encoding());
+    return strcasecmp(name, "internal") == 0 && rb_default_internal_encoding() ? rb_enc_to_index(rb_default_internal_encoding()) : -1;
 }
 API rb_encoding *rb_enc_find(const char *name) { return rb_enc_from_index(rb_enc_find_index(name)); }
 API VALUE rb_enc_from_encoding(rb_encoding *e) { return e ? find_encoding(rb_utf8_str_new_cstr(rb_enc_name(e))) : Qnil; }
 API rb_encoding *rb_to_encoding(VALUE v) { return rb_enc_from_index(rb_to_encoding_index(RB_TYPE_P(v, T_STRING) ? find_encoding(v) : v)); }
 API rb_encoding *rb_find_encoding(VALUE v) { return rb_enc_from_index(rb_to_encoding_index(v)); }
-/* (garuby's Strings have no encoding of their own yet: docs/cext.md 7) */
-API VALUE rb_enc_associate_index(VALUE v, int i) { (void)i; return v; }
+API VALUE
+rb_enc_associate_index(VALUE v, int i)
+{
+    rb_check_frozen(v);
+    if (!api->enc_name(i)) rb_raise(rb_eEncodingError, "encoding index out of bound: %d", i);
+    if (RB_TYPE_P(v, T_STRING)) api->str_set_enc(v, i);
+    else if (rb_enc_get_index(v) < 0) rb_raise(rb_eArgError, "cannot set encoding on non-encoding capable object");
+    return v;
+}
 API VALUE rb_enc_associate(VALUE v, rb_encoding *e) { return rb_enc_associate_index(v, rb_enc_to_index(e)); }
 API void rb_enc_set_index(VALUE v, int i) { rb_enc_associate_index(v, i); }
 API VALUE rb_obj_encoding(VALUE v) { return SEND0(v, "encoding"); }
@@ -1118,16 +1155,16 @@ API int
 rb_enc_get_index(VALUE v)
 {
     switch (rb_type(v)) {
-      case T_STRING: return rb_utf8_encindex();
+      case T_STRING: return api->str_enc(v);
       case T_SYMBOL: case T_REGEXP: case T_FILE: return rb_to_encoding_index(rb_obj_encoding(v));
       default: return rb_cEncoding != Qnil && RTEST(rb_obj_is_kind_of(v, rb_cEncoding)) ? rb_to_encoding_index(v) : -1;
     }
 }
 API rb_encoding *rb_enc_get(VALUE v) { return rb_enc_from_index(rb_enc_get_index(v)); }
 API void rb_enc_copy(VALUE to, VALUE from) { rb_enc_associate_index(to, rb_enc_get_index(from)); }
-API int rb_enc_mbminlen(rb_encoding *e) { const char *const n = rb_enc_name(e); return strncmp(n, "UTF-16", 6) == 0 ? 2 : strncmp(n, "UTF-32", 6) == 0 ? 4 : 1; }
-API int rb_enc_mbmaxlen(rb_encoding *e) { const char *const n = rb_enc_name(e); return strncmp(n, "UTF-", 4) == 0 ? 4 : strncmp(n, "EUC", 3) == 0 ? 3 : strcmp(n, "Shift_JIS") == 0 || strcmp(n, "Windows-31J") == 0 ? 2 : 1; }
-API int rb_enc_asciicompat(rb_encoding *e) { return rb_enc_mbminlen(e) == 1; }
+API int rb_enc_mbminlen(rb_encoding *e) { return api->enc_is(ENC_INDEX(e), 0); }
+API int rb_enc_mbmaxlen(rb_encoding *e) { return api->enc_is(ENC_INDEX(e), 1); }
+API int rb_enc_asciicompat(rb_encoding *e) { return api->enc_is(ENC_INDEX(e), 2); }
 API int rb_enc_str_asciicompat_p(VALUE s) { return rb_enc_asciicompat(rb_enc_get(s)); }
 API VALUE rb_enc_default_external(void) { return SEND0(rb_cEncoding, "default_external"); }
 API VALUE rb_enc_default_internal(void) { return SEND0(rb_cEncoding, "default_internal"); }
@@ -1143,7 +1180,7 @@ rb_enc_precise_mbclen(const char *s, const char *end, rb_encoding *e)
     const long n = end - s;
     if (n <= 0) return -2;
     if (ENC_INDEX(e) == 2) return *p < 0x80 ? 1 : -1;
-    if (ENC_INDEX(e) != 1) return rb_enc_mbminlen(e) <= n ? rb_enc_mbminlen(e) : -1 - (int)(rb_enc_mbminlen(e) - n);
+    if (ENC_INDEX(e) != 1) return api->enc_len(ENC_INDEX(e), s, n);
     const int len = *p < 0x80 ? 1 : *p < 0xc2 ? 0 : *p < 0xe0 ? 2 : *p < 0xf0 ? 3 : *p < 0xf5 ? 4 : 0;
     if (len == 0) return -1;
     for (int i = 1; i < len; i++) {
@@ -1168,18 +1205,9 @@ rb_enc_codepoint_len(const char *p, const char *end, int *len, rb_encoding *e)
     const int n = rb_enc_precise_mbclen(p, end, e);
     if (n <= 0) rb_raise(rb_eArgError, "invalid byte sequence in %s", rb_enc_name(e));
     if (len) *len = n;
-    const unsigned char *const u = (const unsigned char *)p;
-    unsigned int c = n == 1 ? u[0] : u[0] & (0x7f >> n);
-    for (int i = 1; i < n; i++) c = c << 6 | (u[i] & 0x3f);
-    return c;
+    return api->enc_code(ENC_INDEX(e), p, end - p);
 }
-API int
-rb_enc_codelen(int c, rb_encoding *e)
-{
-    if (ENC_INDEX(e) != 1) return rb_enc_mbminlen(e);
-    if (c < 0 || c > 0x10ffff) rb_raise(rb_eArgError, "invalid codepoint 0x%x in %s", (unsigned)c, rb_enc_name(e));
-    return c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
-}
+API int rb_enc_codelen(int c, rb_encoding *e) { return api->enc_code_len(ENC_INDEX(e), (unsigned)c); }
 API VALUE rb_enc_uint_chr(unsigned int c, rb_encoding *e) { return SEND1(UINT2NUM(c), "chr", rb_enc_from_encoding(e)); }
 API int rb_enc_mbcput(unsigned int c, void *buf, rb_encoding *e) { const VALUE s = rb_enc_uint_chr(c, e); memcpy(buf, RSTRING_PTR(s), (size_t)RSTRING_LEN(s)); return (int)RSTRING_LEN(s); }
 API char *
@@ -1195,21 +1223,10 @@ rb_enc_right_char_head(const char *s, const char *p, const char *end, rb_encodin
     return h < p ? h + rb_enc_mbclen(h, end, e) : h;
 }
 API char *rb_enc_prev_char(const char *s, const char *p, const char *end, rb_encoding *e) { return p <= s ? NULL : rb_enc_left_char_head(s, p - 1, end, e); }
-API int
-rb_enc_str_coderange(VALUE s)
-{
-    rb_encoding *const e = rb_enc_get(s);
-    const char *p = RSTRING_PTR(s), *const end = p + RSTRING_LEN(s);
-    int ascii = rb_enc_asciicompat(e);
-    while (p < end) {
-        if (ascii && ISASCII((unsigned char)*p)) { p++; continue; }
-        const int n = rb_enc_precise_mbclen(p, end, e);
-        if (n <= 0) return ENC_CODERANGE_BROKEN;
-        ascii = 0;
-        p += n;
-    }
-    return ascii ? ENC_CODERANGE_7BIT : ENC_CODERANGE_VALID;
-}
+static const int coderanges[] = { ENC_CODERANGE_UNKNOWN, ENC_CODERANGE_7BIT, ENC_CODERANGE_VALID, ENC_CODERANGE_BROKEN };
+API int rb_enc_str_coderange(VALUE s) { return coderanges[api->str_coderange(s, 1)]; }
+/* ENC_CODERANGE: only what is known (its bytes may be C's to write yet) */
+API int rb_garuby_coderange(VALUE s) { return coderanges[api->str_coderange(s, 0)]; }
 API int rb_enc_str_asciionly_p(VALUE s) { return rb_enc_str_coderange(s) == ENC_CODERANGE_7BIT; }
 API rb_encoding *rb_enc_compatible(VALUE a, VALUE b) { return rb_enc_from_index(rb_to_encoding_index(SEND2(rb_cEncoding, "compatible?", a, b))); }
 static const char *enc_inspect(rb_encoding *e) { return !e ? "?" : ENC_INDEX(e) == 0 ? "BINARY (ASCII-8BIT)" : rb_enc_name(e); }
@@ -1228,6 +1245,9 @@ API VALUE
 rb_str_conv_enc(VALUE s, rb_encoding *from, rb_encoding *to)
 {
     if (!to || from == to) return s;
+    if ((rb_enc_asciicompat(to) && from && rb_enc_asciicompat(from) && rb_enc_str_asciionly_p(s)) || to == rb_ascii8bit_encoding()) {
+        return rb_enc_get(s) == to ? s : rb_enc_associate(rb_str_dup(s), to);
+    }
     const VALUE a[3] = { s, rb_enc_from_encoding(to), rb_enc_from_encoding(from ? from : rb_enc_get(s)) };
     int state = 0;
     const VALUE outer = rb_errinfo(), r = rb_protect(conv_enc, (VALUE)a, &state);
@@ -1822,12 +1842,12 @@ API void rb_update_max_fd(int fd) { (void)fd; }
 API int rb_thread_wait_fd(int fd) { struct pollfd p = { fd, POLLIN, 0 }; return poll(&p, 1, -1) > 0; }
 API int rb_thread_fd_writable(int fd) { struct pollfd p = { fd, POLLOUT, 0 }; return poll(&p, 1, -1) > 0; }
 /* (one thread runs Ruby: the function is just called; docs/cext.md 7) */
-API void *rb_thread_call_without_gvl(void *(*f)(void *), void *p, rb_unblock_function_t *ubf, void *q) { (void)ubf; (void)q; return f(p); }
+API void *rb_thread_call_without_gvl(void *(*f)(void *), void *p, rb_unblock_function_t *ubf, void *q) { (void)ubf; (void)q; void *const r = f(p); rb_thread_check_ints(); return r; }
 API void *rb_thread_call_without_gvl2(void *(*f)(void *), void *p, rb_unblock_function_t *ubf, void *q) { (void)ubf; (void)q; return f(p); }
 API void *rb_nogvl(void *(*f)(void *), void *p, rb_unblock_function_t *ubf, void *q, int flags) { (void)ubf; (void)q; (void)flags; return f(p); }
 API void *rb_thread_call_with_gvl(void *(*f)(void *), void *p) { return f(p); }
 API int ruby_thread_has_gvl_p(void) { return 1; }
-API void rb_thread_check_ints(void) {}
+API void rb_thread_check_ints(void) { ck(api->check_ints()); }
 API VALUE rb_thread_current(void) { return SEND0(rb_cThread, "current"); }
 API void rb_thread_schedule(void) { SEND0(rb_cThread, "pass"); }
 API VALUE rb_thread_local_aref(VALUE th, ID id) { return SEND1(th, "[]", rb_id2sym(id)); }

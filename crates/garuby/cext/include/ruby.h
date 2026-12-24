@@ -619,6 +619,7 @@ VALUE rb_interned_str_cstr(const char *ptr);
 #define rb_utf8_str_new_literal(s)     rb_utf8_str_new((s), (long)(sizeof(s) - 1))
 #define rb_utf8_str_new_lit(s)         rb_utf8_str_new_literal(s)
 VALUE rb_enc_str_buf_cat(VALUE str, const char *ptr, long len, rb_encoding *enc);
+VALUE rb_external_str_new_cstr(const char *ptr);
 VALUE rb_external_str_new_with_enc(const char *ptr, long len, rb_encoding *enc);
 int   rb_enc_str_asciionly_p(VALUE str);
 VALUE rb_obj_encoding(VALUE obj);
@@ -634,7 +635,7 @@ int rb_cloexec_open(const char *pathname, int flags, mode_t mode);
 void rb_update_max_fd(int fd);
 VALUE rb_str_conv_enc(VALUE str, rb_encoding *from, rb_encoding *to);
 VALUE rb_str_export_to_enc(VALUE str, rb_encoding *enc);
-#define rb_enc_raise(enc, klass, ...) rb_raise((klass), __VA_ARGS__)
+NORETURN(void rb_enc_raise(rb_encoding *enc, VALUE exc, const char *fmt, ...));
 /* coderange: computed on each call (garuby keeps no cache), so SET / CLEAR do nothing */
 #define RUBY_ENC_CODERANGE_UNKNOWN 0
 #define RUBY_ENC_CODERANGE_7BIT    0x100000
@@ -645,14 +646,16 @@ VALUE rb_str_export_to_enc(VALUE str, rb_encoding *enc);
 #define ENC_CODERANGE_VALID   RUBY_ENC_CODERANGE_VALID
 #define ENC_CODERANGE_BROKEN  RUBY_ENC_CODERANGE_BROKEN
 int   rb_enc_str_coderange(VALUE str);
-#define RB_ENC_CODERANGE(obj) rb_enc_str_coderange(obj)
-#define ENC_CODERANGE(obj) rb_enc_str_coderange(obj)
-#define ENC_CODERANGE_ASCIIONLY(obj) (rb_enc_str_coderange(obj) == ENC_CODERANGE_7BIT)
+int   rb_garuby_coderange(VALUE str);
+void  rb_garuby_coderange_clear(VALUE str);
+#define RB_ENC_CODERANGE(obj) rb_garuby_coderange(obj)
+#define ENC_CODERANGE(obj) rb_garuby_coderange(obj)
+#define ENC_CODERANGE_ASCIIONLY(obj) (rb_garuby_coderange(obj) == ENC_CODERANGE_7BIT)
 #define RB_ENC_CODERANGE_CLEAN_P(cr) ((cr) == ENC_CODERANGE_7BIT || (cr) == ENC_CODERANGE_VALID)
 #define ENC_CODERANGE_CLEAN_P(cr) RB_ENC_CODERANGE_CLEAN_P(cr)
-#define ENC_CODERANGE_SET(obj, cr) ((void)(obj), (void)(cr))
+#define ENC_CODERANGE_SET(obj, cr) ((void)(cr), rb_garuby_coderange_clear(obj))   /* garuby looks itself */
 #define RB_ENC_CODERANGE_SET(obj, cr) ENC_CODERANGE_SET(obj, cr)
-#define ENC_CODERANGE_CLEAR(obj) ((void)(obj))
+#define ENC_CODERANGE_CLEAR(obj) rb_garuby_coderange_clear(obj)
 #define ENCODING_GET(obj) rb_enc_get_index(obj)
 #define ENCODING_GET_INLINED(obj) rb_enc_get_index(obj)
 #define RB_ENCODING_GET(obj) rb_enc_get_index(obj)

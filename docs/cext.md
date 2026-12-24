@@ -123,6 +123,7 @@ Rust: cext::call  →  C: gcx_enter（setjmp）→ 拡張の関数 → C: rb_fun
 - 拡張の method へ入るたびに `setjmp` するので、C → Ruby → C → raise でも、飛ぶのは内側の C の範囲だけ。間の Rust は普通に戻る。
 - `break`・`throw`・`return`（ブロックから）も garuby では `Err` なので同じ道を通る。
 - `rb_protect`: 捕まえたものを `$!`（`rb_errinfo`）に object として置く。jump も garuby の `ensure` と同じ object の形にする。`rb_jump_tag` はそれを投げ直す。`rb_ensure`・`rb_rescue2` も同じ部品。
+- signal の handler は、C が Ruby を呼んでいる間（その Ruby が検査する所）、`rb_thread_check_ints`、`rb_thread_call_without_gvl` から戻った所、`rb_protect` と `rb_rescue2` が例外を止めた所で動く。handler が投げた例外は、C のその関数から投げられたものと同じ（`rb_ensure` は動く。`rb_protect` の中なら state になる）。C だけの loop は、CRuby と同じで `rb_thread_check_ints` を呼ばない限り止まらない。`ubf` は呼ばない: `rb_thread_call_without_gvl` の中で待つ関数は、自分で戻るまで待つ。
 - `rb_errinfo` は C が今扱っている例外だけ（`CFrame::errinfo`）。CRuby と同じで、呼び出しを囲む Ruby の `rescue` の例外は見せない（見せると sqlite3 の `step` がそれを投げ直す）。C の `rb_rescue2` の handler から Ruby を通って呼ばれた C の関数には、間に `rescue` が無ければ同じものが見える。
   `$!` と `cause` は逆に、囲む `rescue` の例外が先（`CFrame::outer`）、無ければ C のもの。`break`・`throw` の途中の後始末では nil（中の jump の object は見せない）。
 - `rb_iter_break` は `rb_block_call` が置いた `catch` への `throw`（koruby と同じ）。
@@ -173,7 +174,7 @@ CRuby の `rb_str_append` や `rb_hash_aset` は、利用者が `String#<<` や 
 - 拡張が `rb_protect` の後に例外を消さずに戻ると、CRuby は（`rescue` の外で）`$!` にそれを見せる。garuby は消す: 残すと、後で `rb_errinfo` を見る拡張（sqlite3 の `step`）が古い例外を投げ直す。
 - `rb_str_locktmp` は二重の lock を断るだけで、garuby の method は lock を見ない。
 - 整数以外の Range の反復（`rb_define_method` の `succ` を使うもの、Date の範囲）は garuby 本体にまだ無い。
-- encoding の API は、String ごとの encoding（enc-1）が入るまで UTF-8 として答える。
+- encoding の API（`rb_enc_*`）は garuby の encoding（docs/encoding.md）をそのまま使う。`rb_encoding *` は CRuby の番号 + 1 で、中の field は読めない。coderange は「C が書いたかもしれない」所（`rb_str_modify`・`rb_str_set_len`・`rb_str_modify_expand`・`ENC_CODERANGE_CLEAR` / `SET`）で不明に戻し、`ENC_CODERANGE` は分かっているときだけ答える。CRuby と同じで、これらを呼ばずに番地から書く拡張では古いままになる。文字コードの変換は `String#encode` にあるものだけ（EUC-JP・Shift_JIS などへの変換は無い）。
 
 ## 8. 実測
 
@@ -209,4 +210,4 @@ CRuby の `rb_str_append` や `rb_hash_aset` は、利用者が `String#<<` や 
 ### 8.3 API の数
 
 `rb_*` / `ruby_*` を 622 個公開している。railsbench の 24 個の拡張が要る 487 のうち、375 がある。足りない 112 は段 2・3 で足す（`cext/test/coverage.sh` が拡張ごとの残りを出す）。
-encoding・Thread・IO の関数には、名前はあるが中身が仮のものがある（7 章）。「ある」は「CRuby と同じに動く」ではない。試験で CRuby と比べたのは `cext/test/` の範囲。
+Thread・IO の関数には、名前はあるが中身が仮のものがある（7 章）。「ある」は「CRuby と同じに動く」ではない。試験で CRuby と比べたのは `cext/test/` の範囲。
