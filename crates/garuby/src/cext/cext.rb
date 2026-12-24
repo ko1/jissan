@@ -1,7 +1,8 @@
 # The Ruby side of a C function that is a block (gcext.c `cblock_new`), loaded with the first C extension.
 module GarubyCext
-  # `cb`: the function and its data; `own`: the block of the C method that made it.
-  def self.make(cb, own) = proc { |*a, **kw, &b| GarubyCext.call(cb, a, kw, b, &own) }
+  # `cb`: the function and its data; `own`: the block of the C method that made it.  (`self`: whose
+  # it is under `define_method` and `instance_exec`.)
+  def self.make(cb, own) = proc { |*a, **kw, &b| ::GarubyCext.call(self, cb, a, kw, b, &own) }
 end
 
 # What gcext.c has a `rb_e...` for and garuby does not have yet.

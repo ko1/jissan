@@ -99,7 +99,7 @@ impl RHash {
 #[inline(never)]
 fn adding_while_iterating(set: bool) -> Result<()> { err(ClassId::RUNTIME_ERROR, if set { "can't add a new item into set during iteration" } else { "can't add a new key into hash during iteration" }) }
 
-fn mix(mut x: u64) -> u64 {
+pub(crate) fn mix(mut x: u64) -> u64 {
     // splitmix64
     x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
     x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -234,7 +234,7 @@ impl Vm<'_> {
         let hash = intern("hash");
         match self.lookup(self.class_of(k), hash) {
             None => Ok(mix(self.heap.identity(k) as u64)),
-            Some(Method::Builtin(_, _, _, m)) if m == hash => Ok(mix(self.heap.identity(k) as u64)),
+            Some(Method::Builtin(_, _, _, m)) if m == hash && self.heap.method(k).is_none() => Ok(mix(self.heap.identity(k) as u64)),
             Some(_) => {
                 let h = self.send(k, intern("hash"), &[], top)?;
                 if let Some(b) = self.bignum_of(h) {
@@ -313,7 +313,7 @@ impl Vm<'_> {
         let eql = intern("eql?");
         match self.lookup(self.class_of(a), eql) {
             None => Ok(false),
-            Some(Method::Builtin(_, _, _, m)) if m == eql => Ok(false),
+            Some(Method::Builtin(_, _, _, m)) if m == eql && self.heap.method(a).is_none() => Ok(false),
             Some(_) => Ok(self.send(a, intern("eql?"), &[b], top)?.truthy()),
         }
     }
@@ -491,14 +491,14 @@ pub(crate) fn dig(vm: &mut Vm, a: &Args, getter: fn(&mut Vm, Args) -> Result) ->
     vm.send(v, dig, &rest, a.top())
 }
 
-fn hash_aref<const DIG: bool>(vm: &mut Vm, a: Args) -> Result {
+fn hash_aref(vm: &mut Vm, a: Args) -> Result {
     let (h, k) = (vm.recv(&a), vm.arg(&a, 0));
     if let Some(v) = vm.hash_get(h, k, a.top())? {
         return Ok(v);
     }
     let (h, k) = (vm.recv(&a), vm.arg(&a, 0));
-    if DIG {
-        let name = intern("default");
+    if vm.default_defined {
+        let name = vm.default_sym;
         if !matches!(vm.lookup(vm.class_of(h), name), Some(Method::Builtin(_, _, ClassId::HASH, mid)) if mid == name) {
             return vm.send(h, name, &[k], a.top());
         }
@@ -610,7 +610,7 @@ pub fn define(vm: &mut Vm) {
         vm.hash_mut(vm.recv(&a)).default = d;
         Ok(Value::NIL)
     });
-    vm.def(class, "[]", 1, hash_aref::<false>);
+    vm.def(class, "[]", 1, hash_aref);
     let store: Builtin = |vm, a| {
         vm.recv_mut(&a)?;
         let (h, k, v) = (vm.recv(&a), vm.arg(&a, 0), vm.arg(&a, 1));
@@ -711,7 +711,7 @@ pub fn define(vm: &mut Vm) {
         vm.ec.roots.truncate(rh);
         r.map(|()| h)
     });
-    vm.def(class, "dig", -1, |vm, a| dig(vm, &a, hash_aref::<true>));
+    vm.def(class, "dig", -1, |vm, a| dig(vm, &a, hash_aref));
     // Enumerable#to_h's per-element step (hidden): `self[e[0]] = e[1]`, `e` as CRuby's rb_check_array_type gives it.
     vm.def(class, "__add_pair", 2, |vm, a| {
         let (e, at) = (vm.arg(&a, 0), vm.arg(&a, 1).as_fixnum() as usize);

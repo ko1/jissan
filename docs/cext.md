@@ -104,6 +104,11 @@ garuby の heap には、4 KiB 以上の中身を置く動かない block（`LAR
 
 **小さい String を移す費用**: 作ったばかりの String の番地を 1 回取ると約 560 命令（malloc と解放を含む、8 章の `ptr_new` と `ptr` の差から組み込みの literal の分を引いた見積もり）。railsbench の記録（`tables/needs.tsv`）では、拡張の呼び出しは 1 リクエストに約 44 回（openssl 22・sqlite3 15・digest 5・json 2）。1 回に 2 つ移すとしても 5 万命令ほどなので、「GC が起きない間だけ番地を貸す」速い形は作らない。`erb/escape`・`cgi/escape` は記録に回数が出ていないので、段 2 で build したときに数え直す。
 
+同じ String を返す API:
+
+- `rb_sym2str` は Symbol ごとに 1 つの String で、Symbol と同じく死なない（`CextVm::symbols`）。`RSTRING_PTR(rb_sym2str(sym))` は GC の後も使える。
+- `rb_interned_str` と仲間は、同じ byte の String が生きているあいだ同じものを返す（`CextVm::interned`）。表は handle の語だけを持ち、root ではない: object が死ぬと語が無効になり、次の登録で入れ直す。json の key のような使い捨ての文字列で表が増え続けない。
+
 ## 4. 例外と、C のフレームを飛び越える動き
 
 **決まり: longjmp は Rust のフレームを 1 つもまたがない。**
@@ -118,6 +123,8 @@ Rust: cext::call  →  C: gcx_enter（setjmp）→ 拡張の関数 → C: rb_fun
 - 拡張の method へ入るたびに `setjmp` するので、C → Ruby → C → raise でも、飛ぶのは内側の C の範囲だけ。間の Rust は普通に戻る。
 - `break`・`throw`・`return`（ブロックから）も garuby では `Err` なので同じ道を通る。
 - `rb_protect`: 捕まえたものを `$!`（`rb_errinfo`）に object として置く。jump も garuby の `ensure` と同じ object の形にする。`rb_jump_tag` はそれを投げ直す。`rb_ensure`・`rb_rescue2` も同じ部品。
+- `rb_errinfo` は C が今扱っている例外だけ（`CFrame::errinfo`）。CRuby と同じで、呼び出しを囲む Ruby の `rescue` の例外は見せない（見せると sqlite3 の `step` がそれを投げ直す）。C の `rb_rescue2` の handler から Ruby を通って呼ばれた C の関数には、間に `rescue` が無ければ同じものが見える。
+  `$!` と `cause` は逆に、囲む `rescue` の例外が先（`CFrame::outer`）、無ければ C のもの。`break`・`throw` の途中の後始末では nil（中の jump の object は見せない）。
 - `rb_iter_break` は `rb_block_call` が置いた `catch` への `throw`（koruby と同じ）。
 - **Fiber**: 拡張の frame の記録は `Ctx` にあるので一緒に入れ替わる。`setjmp` の列の先頭（C の thread-local）は、切り替えの前後で退避して戻す。
 
@@ -160,6 +167,9 @@ CRuby の `rb_str_append` や `rb_hash_aset` は、利用者が `String#<<` や 
 - `RARRAY_PTR` への書き込みは届かない（3 章）。
 - `rb_thread_call_without_gvl` は、いまは普通に呼ぶだけ（int-1 と束 6 の後に作る）。
 - `Method` でない所の違いは `cext/test/known-diff.txt`。
+- 8 個を超える引数の `rb_funcall` の途中で止めた Fiber を捨てると、その引数の列（1 つ 8 byte）は返らない（Rust の stack の上の `Vec`）。8 個までは漏れない。
+- `rb_integer_pack` / `rb_integer_unpack` の `nails` は NotImplementedError（黙って違う値を返さない）。
+- `rb_block_proc` は呼ぶたびに別の Proc（`==` は真）。`rb_iter_break` は `rb_block_call` の block の中でだけ使える（C の method が、自分を囲む Ruby の block の loop を抜けることはできない）。
 - 拡張が `rb_protect` の後に例外を消さずに戻ると、CRuby は（`rescue` の外で）`$!` にそれを見せる。garuby は消す: 残すと、後で `rb_errinfo` を見る拡張（sqlite3 の `step`）が古い例外を投げ直す。
 - `rb_str_locktmp` は二重の lock を断るだけで、garuby の method は lock を見ない。
 - 整数以外の Range の反復（`rb_define_method` の `succ` を使うもの、Date の範囲）は garuby 本体にまだ無い。

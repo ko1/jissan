@@ -54,6 +54,8 @@ review() {
   local n=$1 t d; shift
   for t in "$here"/review/*.rb; do
     t=$(basename "$t" .rb)
+    # (minutes under stress: the first review's programs are for that)
+    case $n/$t in *stress*/adv*) continue ;; esac
     cap "${LIMIT:-300}" env GARUBY_GC_QUIET=1 "$@" "$g" "$here/review/$t.rb" "$out/garuby" > "$out/$t.$n" 2>&1 || fail "review $t $n: exit $?: $(tail -1 "$out/$t.$n" | cut -c1-200)"
     d=$(diff <(norm "$out/$t.cruby") <(norm "$out/$t.$n") | grep '^[<>]' | cut -c3- | names | sed "s/^/$t /" | LC_ALL=C comm -13 <(grep -v '^#' "$here/known-diff.txt" | names) -)
     [ -z "$d" ] || fail "review $n differs in: $(echo $d)"
@@ -75,6 +77,7 @@ single plain
 single stress-ranges GARUBY_GC_STRESS=1 GARUBY_GC_BACKING=fresh-ranges
 review plain
 review jit GARUBY_JIT=1 GARUBY_JIT_THRESHOLD=1
+review small-poison GARUBY_GC_THRESHOLD_MIN=65536 GARUBY_GC_POISON=1
 review stress-ranges GARUBY_GC_STRESS=1 GARUBY_GC_BACKING=fresh-ranges
 
 # json (parser, generator) and racc (cparse), as their sources are
@@ -103,6 +106,12 @@ for d in cruby misnamed; do
   m=$(cap 20 "$g" -I "$out/$d" -e 'begin; require "cext_api_test"; puts "LOADED"; rescue LoadError => e; puts "refused"; end' 2>&1)
   [ "$m" = refused ] || fail "the .so of $d was not refused: $m"
 done
+# an extension in C++
+if command -v "${CXX:-c++}" > /dev/null; then
+  "$build" "$out/garuby" cext_cxx_test "$here/cxx_test.cc" > /dev/null || fail "cxx_test.cc does not build"
+  m=$(cap 20 "$g" -I "$out/garuby" -e 'require "cext_cxx_test"; puts hi("there")' 2>&1)
+  [ "$m" = "hi there" ] || fail "cxx_test: $m"
+fi
 # a dmark that makes an object must stop the program with a message
 "$build" "$out/garuby" cext_bad_dmark "$here/bad_dmark.c" > /dev/null || fail "bad_dmark.c does not build"
 m=$(ulimit -c 0; cap 60 "$g" -I "$out/garuby" -e 'require "cext_bad_dmark"; o = CextBadDmark.new; CextBadDmark.churn(3_000_000); p o' 2>&1 | grep -c 'called by a mark or free function')

@@ -42,8 +42,10 @@ extern "C" {
 #endif
 
 #define GARUBY 1
-/* Marks a shared object as built with this header: garuby's require refuses one without it. */
-__attribute__((weak, used, visibility("default"))) const int garuby_cext_abi_1 = 1;
+/* Marks a shared object as built with this header: garuby's require refuses one without it.
+   (declared first: a const of C++ is not visible outside of the file unless it was) */
+extern __attribute__((weak, visibility("default"))) const int garuby_cext_abi_1;
+__attribute__((used)) const int garuby_cext_abi_1 = 1;
 #define RUBY                  /* ruby/defines.h: extensions test it to rename clashing symbols */
 #define HAVE_PROTOTYPES 1
 #define HAVE_STDARG_PROTOTYPES 1
@@ -430,7 +432,8 @@ VALUE  rb_Float(VALUE v);
 #define NUM2SIZET(v) ((size_t)rb_num2ulong(v))
 #define NUM2SSIZET(v) ((ssize_t)rb_num2long(v))
 #define NUM2DBL(v)   rb_num2dbl(v)
-#define NUM2CHR(v)   ((char)rb_num2int(v))
+char rb_garuby_num2chr(VALUE v);
+#define NUM2CHR(v)   rb_garuby_num2chr(v)
 #define LONG2NUM(n)  rb_int2inum((intptr_t)(n))
 #define ULONG2NUM(n) rb_uint2inum((uintptr_t)(n))
 #define INT2NUM(n)   rb_int2inum((intptr_t)(n))
@@ -869,6 +872,7 @@ VALUE rb_class_of(VALUE obj);
 #define RBASIC_CLASS(v) rb_class_of((VALUE)(v))
 VALUE rb_singleton_class(VALUE obj);
 VALUE rb_class_superclass(VALUE klass);
+VALUE rb_class_real(VALUE klass);
 VALUE rb_class_name(VALUE klass);
 VALUE rb_class_path(VALUE klass);
 const char *rb_class2name(VALUE klass);
@@ -975,9 +979,13 @@ VALUE rb_eql(VALUE a, VALUE b);
 int   rb_respond_to(VALUE obj, ID mid);
 void  rb_attr(VALUE klass, ID id, int read, int write, int ex);
 VALUE rb_enumeratorize(VALUE obj, VALUE meth, int argc, const VALUE *argv);
+typedef VALUE rb_enumerator_size_func(VALUE obj, VALUE args, VALUE eobj);
+VALUE rb_enumeratorize_with_size(VALUE obj, VALUE meth, int argc, const VALUE *argv, rb_enumerator_size_func *size);
+VALUE rb_enumeratorize_with_size_kw(VALUE obj, VALUE meth, int argc, const VALUE *argv, rb_enumerator_size_func *size, int kw_splat);
 #define RETURN_ENUMERATOR(obj, argc, argv) do { if (!rb_block_given_p()) \
     return rb_enumeratorize((obj), ID2SYM(rb_frame_this_func()), (argc), (argv)); } while (0)
-#define RETURN_SIZED_ENUMERATOR(obj, argc, argv, size_fn) RETURN_ENUMERATOR((obj), (argc), (argv))
+#define SIZED_ENUMERATOR(obj, argc, argv, size_fn) rb_enumeratorize_with_size((obj), ID2SYM(rb_frame_this_func()), (argc), (argv), (size_fn))
+#define RETURN_SIZED_ENUMERATOR(obj, argc, argv, size_fn) do { if (!rb_block_given_p()) return SIZED_ENUMERATOR(obj, argc, argv, size_fn); } while (0)
 ID    rb_frame_this_func(void);
 int   rb_during_gc(void);
 VALUE rb_ruby_verbose_get(void);

@@ -776,6 +776,9 @@ pub struct Vm<'p> {
     added_hook: bool,
     /// Has a method `to_ary` been defined?  Until then Array#flatten looks for none.
     pub(crate) to_ary_defined: bool,
+    /// Has the program defined a method `default` (of a Hash, maybe)?
+    pub(crate) default_defined: bool,
+    pub(crate) default_sym: Sym,
     to_ary_sym: Sym,
     errinfo_sym: Sym,
     backtrace_gvar: Sym,
@@ -868,6 +871,8 @@ impl<'p> Vm<'p> {
             added_syms: [intern("method_added"), intern("singleton_method_added")],
             added_hook: false,
             to_ary_defined: false,
+            default_defined: false,
+            default_sym: intern("default"),
             to_ary_sym: intern("to_ary"),
             errinfo_sym: crate::compile::errinfo_sym(),
             backtrace_gvar: intern("$@"),
@@ -2568,7 +2573,7 @@ impl<'p> Vm<'p> {
         }
         let Some((_, old, _)) = self.lookup_entry(c, mid).or_else(|| if is_module { self.lookup_entry(ClassId::OBJECT, mid) } else { None }) else {
             let what = if is_module { "module" } else { "class" };
-            return err(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", mid.name(), self.class_name(c)));
+            return err(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", mid.name(), self.class_display(c)));
         };
         let added = !self.methods.contains_key(&(c, mid));
         if added {
@@ -2753,7 +2758,7 @@ impl<'p> Vm<'p> {
         }
         let Some((m, vis, _)) = self.lookup_entry(c, old).or_else(|| if is_module { self.lookup_entry(ClassId::OBJECT, old) } else { None }) else {
             let what = if is_module { "module" } else { "class" };
-            return err_named(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", old.name(), self.class_name(c)), old, Value::class(c));
+            return err_named(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", old.name(), self.class_display(c)), old, Value::class(c));
         };
         self.set_method(c, new, m, vis);
         self.method_added(c, new, top)
@@ -2770,7 +2775,7 @@ impl<'p> Vm<'p> {
         }
         if self.lookup(c, mid).is_none() {
             let what = if self.classes[c.0 as usize].is_module { "module" } else { "class" };
-            return err_named(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", mid.name(), self.class_name(c)), mid, Value::class(c));
+            return err_named(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", mid.name(), self.class_display(c)), mid, Value::class(c));
         }
         self.set_method(c, mid, Method::Undef, Visibility::Public);
         Ok(())
@@ -2796,6 +2801,7 @@ impl<'p> Vm<'p> {
             self.added_hook = true;
         }
         self.to_ary_defined |= mid == self.to_ary_sym;
+        self.default_defined |= mid == self.default_sym && self.track_defs;
         self.methods.insert((c, mid), m);
         self.put_visibility(c, mid, vis);
         self.methods_changed(Some(mid));
@@ -3879,6 +3885,19 @@ impl<'p> Vm<'p> {
 
     /// `yield_block` with the last argument as keywords.
     pub(crate) fn yield_block_kw(&mut self, a: &Args, args: &[Value], kw: bool) -> Result { self.invoke_block(a.blk, args, kw, NO_BLOCK, a.top()) }
+
+    /// `yield_block_kw` passing the block `p` (a Proc or nil) on.
+    pub(crate) fn yield_block_with(&mut self, a: &Args, args: &[Value], kw: bool, p: Value) -> Result {
+        if p == Value::NIL {
+            return self.yield_block_kw(a, args, kw);
+        }
+        let h = self.push_passed_block(p)?;
+        if h == TO_PROC {
+            return err(ClassId::TYPE_ERROR, "wrong argument type (expected Proc)");
+        }
+        let r = self.invoke_block(a.blk, args, kw, h, a.top());
+        self.after_block_call(r, h)
+    }
 
     /// `super` from a builtin that is `method` (its owner and name).
     pub(crate) fn super_of(&mut self, recv: Value, method: Option<(ClassId, Sym)>, args: &[Value], blk: Blk, kw: bool, top: usize) -> Result {

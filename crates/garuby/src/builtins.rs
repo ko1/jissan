@@ -817,7 +817,7 @@ fn classes(vm: &mut Vm) {
             }
             let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
             match vm.methods.get(&(c, name)) {
-                Some(Method::Undef | Method::ZSuper) | None => return err(ClassId::NAME_ERROR, format!("method '{}' not defined in {}", name.name(), vm.class_name(c))),
+                Some(Method::Undef | Method::ZSuper) | None => return err(ClassId::NAME_ERROR, format!("method '{}' not defined in {}", name.name(), vm.class_display(c))),
                 Some(_) => {
                     vm.methods.remove(&(c, name));
                     vm.visibility.remove(&(c, name));
@@ -894,7 +894,7 @@ fn classes(vm: &mut Vm) {
         }
         for name in visibility_names(vm, &a)? {
             let Some(m) = vm.lookup(c, name) else {
-                return err(ClassId::NAME_ERROR, format!("undefined method '{}' for module '{}'", name.name(), vm.class_name(c)));
+                return err(ClassId::NAME_ERROR, format!("undefined method '{}' for module '{}'", name.name(), vm.class_display(c)));
             };
             vm.module_function(c, name, m, a.top())?;
             vm.set_visibility(c, name, Visibility::Private, a.top())?;
@@ -1630,8 +1630,14 @@ fn string(vm: &mut Vm) {
             (16, Some("0x")) | (2, Some("0b")) | (8, Some("0o")) => &t[2..],
             _ => t,
         };
-        let end = t.char_indices().take_while(|&(_, c)| c.to_digit(36).is_some_and(|d| (d as i64) < base)).map(|(i, c)| i + c.len_utf8()).last().unwrap_or(0);
-        match crate::bigint::BigInt::parse(&t[..end], base as u32) {
+        let digit = |i: usize| t.as_bytes().get(i).is_some_and(|&c| (c as char).to_digit(36).is_some_and(|d| (d as i64) < base));
+        let mut end = 0;
+        // (one `_` between digits)
+        while digit(end) || end > 0 && digit(end - 1) && t.as_bytes().get(end) == Some(&b'_') && digit(end + 1) {
+            end += 1;
+        }
+        let t = if t[..end].contains('_') { std::borrow::Cow::Owned(t[..end].replace('_', "")) } else { std::borrow::Cow::Borrowed(&t[..end]) };
+        match crate::bigint::BigInt::parse(&t, base as u32) {
             Some(n) => Ok(vm.new_integer(if neg { n.neg() } else { n })),
             None => Ok(Value::fixnum(0).unwrap()),
         }

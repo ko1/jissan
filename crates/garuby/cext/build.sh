@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# build.sh OUT NAME SOURCE.c... [-- CFLAGS...]: builds a C extension for garuby (docs/cext.md 6): OUT/NAME.garuby.so.
+# build.sh OUT NAME SOURCE.c... [-- CFLAGS...]: builds a C (or C++: SOURCE.cc) extension for garuby (docs/cext.md 6): OUT/NAME.garuby.so.
 # NAME as it is required (`json/ext/parser`).  The sources are only read; nothing is written beside them.
 #   RUBY=<ruby> builds it for that CRuby instead (OUT/NAME.so), for a comparison.
 set -eu
@@ -14,6 +14,8 @@ if [ -n "${RUBY:-}" ]; then
 else
   inc=(-I"$here/include"); so=$out/$name.garuby.so
 fi
-${CC:-cc} -std=gnu17 -O2 -g -fPIC -shared -fno-strict-aliasing -Wall -Wno-unused-parameter "${inc[@]}" "${src[@]}" "${flags[@]}" -o "$so.tmp$$"
+cc=${CC:-cc}; std=gnu17
+case ${src[0]} in *.cc|*.cpp|*.cxx) cc=${CXX:-c++}; std=gnu++17 ;; esac
+"$cc" -std=$std -O2 -g -fPIC -shared -fno-strict-aliasing -Wall -Wno-unused-parameter "${inc[@]}" "${src[@]}" "${flags[@]}" -o "$so.tmp$$"
 mv "$so.tmp$$" "$so"
 echo "$so"

@@ -32,14 +32,17 @@ struct gcx_data { const rb_data_type_t *type; void *data; RUBY_DATA_FUNC dmark, 
     X(VALUE, core, (VALUE klass, VALUE recv, ID id, long argc, const VALUE *argv)) \
     X(VALUE, check_funcall, (VALUE recv, ID id, long argc, const VALUE *argv)) \
     X(VALUE, responds, (VALUE recv, ID id, int private_too)) \
-    X(VALUE, yield_values, (long argc, const VALUE *argv, int kw)) \
+    X(VALUE, yield_values, (long argc, const VALUE *argv, VALUE blk, int kw)) \
     X(VALUE, call_super, (long argc, const VALUE *argv, int kw)) \
     X(VALUE, block_proc, (void)) \
     X(VALUE, frame, (int what)) \
     X(void, set_keywords, (int kw)) \
+    X(void, block_frame, (VALUE self, int method)) \
     X(ID, intern_name, (const char *p, long n)) \
     X(ID, find_name, (const char *p, long n)) \
     X(const char *, id_name, (ID id)) \
+    X(VALUE, symbol_string, (ID id)) \
+    X(VALUE, interned, (VALUE s)) \
     X(int, type_of, (VALUE v)) \
     X(VALUE, class_of, (VALUE v, int real)) \
     X(VALUE, is_a, (VALUE v, VALUE klass)) \
@@ -307,11 +310,20 @@ rb_sym2id(VALUE v)
     if (!RB_STATIC_SYM_P(v)) rb_raise(rb_eTypeError, "not a symbol");
     return id_out(v);
 }
-API VALUE rb_sym2str(VALUE v) { return CORE0(rb_cSymbol, v, "name"); }
+API VALUE rb_sym2str(VALUE v) { return ck(api->symbol_string(v)); }
 API VALUE rb_id2str(ID id) { return rb_sym2str(rb_id2sym(id)); }
 API VALUE rb_to_symbol(VALUE v) { return RB_STATIC_SYM_P(v) ? v : CORE0(rb_cString, rb_string_value(&v), "to_sym"); }
 API ID rb_to_id(VALUE v) { return id_out(rb_to_symbol(v)); }
-API ID rb_check_id(volatile VALUE *namep) { return rb_to_id(*namep); }
+API ID
+rb_check_id(volatile VALUE *namep)
+{
+    if (RB_STATIC_SYM_P(*namep)) return id_out(*namep);
+    VALUE s = *namep;
+    rb_string_value(&s);
+    *namep = s;
+    const VALUE v = api->find_name(RSTRING_PTR(s), RSTRING_LEN(s));
+    return v ? id_out(v) : 0;
+}
 API VALUE rb_check_symbol_cstr(const char *p, long n, rb_encoding *enc) { (void)enc; const ID id = api->find_name(p, n); return id ? (VALUE)id : Qnil; }
 
 /* ---- calls ---- */
@@ -353,11 +365,17 @@ API ID rb_frame_this_func(void) { return id_out(api->frame(3)); }
 API int rb_block_given_p(void) { return (int)api->frame(0); }
 API int rb_keyword_given_p(void) { return (int)api->frame(1); }
 API void rb_need_block(void) { if (!rb_block_given_p()) rb_raise(rb_eLocalJumpError, "no block given"); }
-API VALUE rb_yield_values_kw(int argc, const VALUE *argv, int kw) { kw = kw_args(&argc, argv, kw); return ck(api->yield_values(argc, argv, kw)); }
-API VALUE rb_yield_values2(int argc, const VALUE *argv) { return ck(api->yield_values(argc, argv, 0)); }
+API VALUE rb_yield_values_kw(int argc, const VALUE *argv, int kw) { kw = kw_args(&argc, argv, kw); return ck(api->yield_values(argc, argv, Qnil, kw)); }
+API VALUE rb_yield_values2(int argc, const VALUE *argv) { return ck(api->yield_values(argc, argv, Qnil, 0)); }
 API VALUE rb_yield(VALUE v) { return UNDEF_P(v) ? rb_yield_values2(0, NULL) : rb_yield_values2(1, &v); }
 API VALUE rb_yield_values(int n, ...) { VARARGS(a, n, n) return rb_yield_values2(n, a); }
-API VALUE rb_yield_splat(VALUE ary) { return rb_yield_values2((int)api->ary_len(ary), api->ary_ptr(ary)); }
+API VALUE
+rb_yield_splat(VALUE v)
+{
+    const VALUE ary = rb_check_array_type(v);
+    if (NIL_P(ary)) rb_raise(rb_eArgError, "not an array");
+    return rb_yield_values2((int)api->ary_len(ary), api->ary_ptr(ary));
+}
 API VALUE
 rb_block_proc(void)
 {
@@ -369,11 +387,16 @@ API VALUE rb_proc_call(VALUE proc, VALUE args) { return rb_apply(proc, rb_intern
 API VALUE rb_obj_is_proc(VALUE o) { return rb_obj_is_kind_of(o, rb_cProc); }
 API VALUE rb_proc_lambda_p(VALUE proc) { return SEND0(proc, "lambda?"); }
 API int rb_proc_arity(VALUE proc) { return NUM2INT(SEND0(proc, "arity")); }
-API VALUE rb_each(VALUE o) { return rb_funcall_passing_block(o, rb_intern("each"), 0, NULL); }
+API VALUE rb_each(VALUE o) { return rb_funcallv(o, rb_intern("each"), 0, NULL); }   /* (the block is not passed on: CRuby) */
 
 /* ---- errors ---- */
 API VALUE rb_errinfo(void) { return api->errinfo(); }
-API void rb_set_errinfo(VALUE v) { api->set_errinfo(v); }
+API void
+rb_set_errinfo(VALUE v)
+{
+    if (!NIL_P(v) && !RTEST(rb_obj_is_kind_of(v, rb_eException))) rb_raise(rb_eTypeError, "assigning non-exception to $!");
+    api->set_errinfo(v);
+}
 API VALUE
 rb_protect(VALUE (*func)(VALUE), VALUE arg, int *state)
 {
@@ -462,7 +485,7 @@ API VALUE rb_exc_new_cstr(VALUE klass, const char *p) { return rb_exc_new(klass,
     rb_enc_associate_index(m_, rb_utf8_encindex()); rb_exc_raise(rb_exc_new_str((klass), m_)); } while (0)
 API void rb_raise(VALUE klass, const char *fmt, ...) { RAISE_VA(klass, fmt); }
 API void rb_fatal(const char *fmt, ...) { RAISE_VA(rb_eFatal, fmt); }
-API void rb_frozen_error_raise(VALUE obj, const char *fmt, ...) { (void)obj; RAISE_VA(rb_eFrozenError, fmt); }
+
 API void
 rb_bug(const char *fmt, ...)
 {
@@ -471,7 +494,23 @@ rb_bug(const char *fmt, ...)
     fputs("[BUG] ", stderr); vfprintf(stderr, fmt, ap); fputc('\n', stderr);
     abort();
 }
-API void rb_error_frozen_object(VALUE obj) { rb_raise(rb_eFrozenError, "can't modify frozen %"PRIsVALUE": %+"PRIsVALUE, CLASS_OF(obj), obj); }
+static VALUE
+frozen_error(VALUE obj, VALUE message)
+{
+    const VALUE h = rb_hash_new(), a[2] = { message, h };
+    rb_hash_aset(h, SYMBOL("receiver"), obj);
+    return ck(api->send(rb_eFrozenError, NAME("new"), 2, a, 0, 1));
+}
+API void rb_error_frozen_object(VALUE obj) { rb_exc_raise(frozen_error(obj, rb_sprintf("can't modify frozen %"PRIsVALUE": %+"PRIsVALUE, CLASS_OF(obj), obj))); }
+API void
+rb_frozen_error_raise(VALUE obj, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    const VALUE m = rb_vsprintf(fmt, ap);
+    va_end(ap);
+    rb_exc_raise(frozen_error(obj, m));
+}
 API void rb_check_frozen(VALUE obj) { if (api->frozen(obj)) rb_error_frozen_object(obj); }
 API VALUE rb_syserr_new_str(int err, VALUE msg) { return SEND2(rb_eSystemCallError, "new", msg, INT2FIX(err)); }
 API VALUE rb_syserr_new(int err, const char *msg) { return rb_syserr_new_str(err, msg ? rb_str_new_cstr(msg) : Qnil); }
@@ -583,7 +622,7 @@ product(size_t n, size_t size)
     return r;
 }
 /* (a block the size of which is no size_t of a real one: malloc says so, and nothing is touched) */
-static void can_have(long n) { if (n >= 1L << 28) free(mem(malloc((size_t)n))); }
+static void can_have(long n) { if (n >= 1L << 28) { void *volatile p = malloc((size_t)n); mem(p); free(p); } }   /* (volatile: a malloc that is only freed is taken out) */
 API void *ruby_xmalloc(size_t n) { if ((ssize_t)n < 0) rb_raise(rb_eNoMemError, "too large allocation size"); return mem(malloc(n ? n : 1)); }
 API void *ruby_xmalloc2(size_t n, size_t size) { return ruby_xmalloc(product(n, size)); }
 API void *ruby_xcalloc(size_t n, size_t size) { return mem(calloc(n ? n : 1, size ? size : 1)); }
@@ -740,6 +779,12 @@ rb_num_coerce_relop(VALUE x, VALUE y, ID op)
     if (NIL_P(r)) cmperr(x0, y0, ": comparator returned nil");
     return r;
 }
+API char
+rb_garuby_num2chr(VALUE v)
+{
+    if (RB_TYPE_P(v, T_STRING) && RSTRING_LEN(v) >= 1) return RSTRING_PTR(v)[0];
+    return (char)NUM2INT(v);
+}
 API int
 rb_cmpint(VALUE v, VALUE a, VALUE b)
 {
@@ -778,7 +823,7 @@ rb_absint_size(VALUE v, int *nlz_bits)
 API int
 rb_integer_pack(VALUE v, void *words, size_t numwords, size_t wordsize, size_t nails, int flags)
 {
-    (void)nails;
+    if (nails) rb_raise(rb_eNotImpError, "rb_integer_pack with nails");
     size_t n; int sign;
     const size_t total = numwords * wordsize;
     unsigned char *const le = abs_bytes(v, &n, &sign), *const out = words;
@@ -799,7 +844,7 @@ rb_integer_pack(VALUE v, void *words, size_t numwords, size_t wordsize, size_t n
 API VALUE
 rb_integer_unpack(const void *words, size_t numwords, size_t wordsize, size_t nails, int flags)
 {
-    (void)nails;
+    if (nails) rb_raise(rb_eNotImpError, "rb_integer_unpack with nails");
     const unsigned char *const in = words;
     const size_t total = numwords * wordsize;
     const VALUE hex = rb_str_new(NULL, (long)total * 2);
@@ -872,7 +917,7 @@ API VALUE rb_str_resurrect(VALUE s) { return rb_str_dup(s); }
 API VALUE rb_str_new_shared(VALUE s) { return rb_str_dup(s); }
 API VALUE rb_str_freeze(VALUE s) { return rb_obj_freeze(s); }
 API VALUE rb_str_new_frozen(VALUE s) { return api->frozen(s) ? s : rb_str_freeze(rb_str_dup(s)); }
-API VALUE rb_str_to_interned_str(VALUE s) { return CORE0(rb_cString, s, "-@"); }
+API VALUE rb_str_to_interned_str(VALUE s) { return api->interned(CORE0(rb_cString, s, "-@")); }
 API VALUE rb_enc_interned_str(const char *p, long n, rb_encoding *enc) { return rb_str_to_interned_str(rb_enc_str_new(p, n, enc ? enc : rb_usascii_encoding())); }
 API VALUE rb_enc_interned_str_cstr(const char *p, rb_encoding *enc) { return rb_enc_interned_str(p, (long)strlen(p), enc); }
 API VALUE rb_interned_str(const char *p, long n) { return rb_enc_interned_str(p, n, NULL); }
@@ -891,7 +936,7 @@ rb_str_cmp(VALUE a, VALUE b)
 }
 API VALUE rb_str_substr(VALUE s, long beg, long len) { return CORE2(rb_cString, s, "[]", LONG2NUM(beg), LONG2NUM(len)); }
 API VALUE rb_str_subseq(VALUE s, long beg, long len) { return CORE2(rb_cString, s, "byteslice", LONG2NUM(beg), LONG2NUM(len)); }
-API VALUE rb_str_drop_bytes(VALUE s, long len) { CORE1(rb_cString, s, "replace", rb_str_subseq(s, len, RSTRING_LEN(s))); return s; }
+API VALUE rb_str_drop_bytes(VALUE s, long len) { CORE1(rb_cString, s, "replace", rb_str_subseq(s, len < RSTRING_LEN(s) ? len : RSTRING_LEN(s), RSTRING_LEN(s))); return s; }
 API VALUE rb_str_split(VALUE s, const char *sep) { return CORE1(rb_cString, s, "split", rb_str_new_cstr(sep)); }
 API void rb_str_modify(VALUE s) { rb_check_frozen(s); }
 API void
@@ -1326,20 +1371,34 @@ API void rb_obj_call_init_kw(VALUE o, int argc, const VALUE *argv, int kw) { kw 
 API void rb_obj_call_init(VALUE o, int argc, const VALUE *argv) { rb_obj_call_init_kw(o, argc, argv, RB_NO_KEYWORDS); }
 API VALUE rb_class_new_instance_kw(int argc, const VALUE *argv, VALUE klass, int kw) { const VALUE o = rb_obj_alloc(klass); kw = kw_args(&argc, argv, kw); ck(api->send(o, NAME("initialize"), argc, argv, 0, kw)); return o; }
 API VALUE rb_class_new_instance(int argc, const VALUE *argv, VALUE klass) { return rb_class_new_instance_kw(argc, argv, klass, 0); }
+/* the block of a sized `enum_for`: `of` is [receiver, arguments, the function] */
+static VALUE
+enum_size(RB_BLOCK_CALL_FUNC_ARGLIST(y, of))
+{
+    (void)y; (void)argc; (void)argv; (void)blockarg;
+    return ((rb_enumerator_size_func *)NUM2ULONG(rb_ary_entry(of, 2)))(rb_ary_entry(of, 0), rb_ary_entry(of, 1), Qnil);
+}
 API VALUE
-rb_enumeratorize(VALUE o, VALUE meth, int argc, const VALUE *argv)
+rb_enumeratorize_with_size_kw(VALUE o, VALUE meth, int argc, const VALUE *argv, rb_enumerator_size_func *size, int kw)
 {
     VALUE a[argc + 1];
     a[0] = meth;
     for (int i = 0; i < argc; i++) a[i + 1] = argv[i];
-    return COREV(rb_mKernel, o, "enum_for", argc + 1, a);
+    int n = argc + 1;
+    kw = kw_args(&n, a, kw);
+    if (!size) return ck(api->send(o, NAME("enum_for"), n, a, 0, kw));
+    const VALUE of = rb_ary_new_from_args(3, o, rb_ary_new_from_values(argc, argv), ULONG2NUM((VALUE)size));
+    return ck(api->send(o, NAME("enum_for"), n, a, rb_proc_new(enum_size, of), kw));
 }
+API VALUE rb_enumeratorize_with_size(VALUE o, VALUE meth, int argc, const VALUE *argv, rb_enumerator_size_func *size) { return rb_enumeratorize_with_size_kw(o, meth, argc, argv, size, 0); }
+API VALUE rb_enumeratorize(VALUE o, VALUE meth, int argc, const VALUE *argv) { return rb_enumeratorize_with_size_kw(o, meth, argc, argv, NULL, 0); }
 API int rb_obj_method_arity(VALUE o, ID mid) { return NUM2INT(SEND0(rb_obj_method(o, rb_id2sym(mid)), "arity")); }
 API int rb_method_boundp(VALUE k, ID mid, int ex) { return RTEST(CORE1(rb_cModule, k, "method_defined?", rb_id2sym(mid))) || (!ex && RTEST(CORE1(rb_cModule, k, "private_method_defined?", rb_id2sym(mid)))); }
 
 /* ---- classes and constants ---- */
-API VALUE rb_class_name(VALUE k) { return CORE0(rb_cModule, k, "name"); }
-API VALUE rb_class_path(VALUE k) { const VALUE n = rb_class_name(k); return NIL_P(n) ? rb_inspect(k) : n; }
+API VALUE rb_class_path(VALUE k) { const VALUE n = CORE0(rb_cModule, k, "name"); return NIL_P(n) ? CORE0(rb_cModule, k, "inspect") : n; }
+API VALUE rb_class_real(VALUE k) { while (k && !NIL_P(k) && RTEST(CORE0(rb_cModule, k, "singleton_class?"))) k = CORE0(rb_cClass, k, "superclass"); return k; }
+API VALUE rb_class_name(VALUE k) { return rb_class_path(rb_class_real(k)); }
 API const char *rb_class2name(VALUE k) { const VALUE n = rb_class_path(k); return api->id_name(api->intern_name(RSTRING_PTR(n), RSTRING_LEN(n))); }
 API const char *rb_obj_classname(VALUE o) { return rb_class2name(rb_obj_class(o)); }
 API VALUE rb_class_superclass(VALUE k) { return CORE0(rb_cClass, k, "superclass"); }
@@ -1371,7 +1430,7 @@ API VALUE rb_define_class_id_under(VALUE outer, ID id, VALUE super) { return ck(
 API VALUE rb_define_module_id_under(VALUE outer, ID id) { return ck(api->define_module(outer, id_in(id), 0)); }
 API VALUE rb_class_new(VALUE super) { return SEND1(rb_cClass, "new", super); }
 API VALUE rb_module_new(void) { return SEND0(rb_cModule, "new"); }
-API void rb_include_module(VALUE k, VALUE m) { ck(api->mix(k, m, 0)); }
+API void rb_include_module(VALUE k, VALUE m) { Check_Type(m, T_MODULE); ck(api->mix(k, m, 0)); }
 API void rb_prepend_module(VALUE k, VALUE m) { ck(api->mix(k, m, 1)); }
 API void rb_extend_object(VALUE o, VALUE m) { ck(api->mix(rb_singleton_class(o), m, 0)); }
 API void rb_define_method_id(VALUE k, ID id, void *f, int arity) { ck(api->def_method(k, id_in(id), f, arity, 0)); }
@@ -1382,7 +1441,7 @@ API void rb_define_singleton_method(VALUE o, const char *name, void *f, int arit
 API void rb_define_module_function(VALUE m, const char *name, void *f, int arity) { rb_define_private_method(m, name, f, arity); rb_define_singleton_method(m, name, f, arity); }
 API void rb_define_global_function(const char *name, void *f, int arity) { rb_define_module_function(rb_mKernel, name, f, arity); }
 API void rb_undef_method(VALUE k, const char *name) { ck(api->undef_method(k, id_in(rb_intern(name)))); }
-API void rb_undef(VALUE k, ID id) { ck(api->undef_method(k, id_in(id))); }
+API void rb_undef(VALUE k, ID id) { CORE1(rb_cModule, k, "undef_method", rb_id2sym(id)); }
 API void rb_alias(VALUE k, ID to, ID from) { CORE2(rb_cModule, k, "alias_method", rb_id2sym(to), rb_id2sym(from)); }
 API void rb_define_alias(VALUE k, const char *to, const char *from) { rb_alias(k, rb_intern(to), rb_intern(from)); }
 API void rb_attr(VALUE k, ID id, int read, int write, int ex) 
@@ -1448,17 +1507,17 @@ API void rb_garuby_fl_unset(VALUE o, VALUE flags) { if (flags & FL_USER_MASK) fl
 
 /* ---- C functions as blocks ---- */
 /* A T_DATA with the function, and a Ruby block that calls it (src/cext/cext.rb: GarubyCext). */
-struct cblock { rb_block_call_func_t func; VALUE data2, tag; };   /* tag: what rb_iter_break in it throws to, or 0 */
-static void cblock_mark(void *p) { rb_gc_mark(((struct cblock *)p)->data2); rb_gc_mark(((struct cblock *)p)->tag); }
+struct cblock { rb_block_call_func_t func; VALUE data2, tag, self; };   /* tag: what rb_iter_break in it throws to, or 0; self: of its maker */
+static void cblock_mark(void *p) { rb_gc_mark(((struct cblock *)p)->data2); rb_gc_mark(((struct cblock *)p)->tag); rb_gc_mark(((struct cblock *)p)->self); }
 static const rb_data_type_t cblock_type = { "garuby/cblock", { cblock_mark, RUBY_DEFAULT_FREE, NULL, NULL, { NULL } }, NULL, NULL, 0 };
 static VALUE
-cblock_call(VALUE self, VALUE cb, VALUE args, VALUE kw, VALUE blk)
+cblock_call(VALUE mod, VALUE self, VALUE cb, VALUE args, VALUE kw, VALUE blk)
 {
-    (void)self;
     const struct cblock *const b = rb_check_typeddata(cb, &cblock_type);
     const int kws = api->hash_len(kw) > 0;
     if (kws) rb_ary_push(args, kw);
     api->set_keywords(kws);                 /* as the function's own call */
+    if (self == mod) api->block_frame(b->self, 0); else api->block_frame(self, 1);
     if (b->tag) api->break_tag(b->tag);
     const int argc = (int)RARRAY_LEN(args);
     const VALUE *const argv = RARRAY_CONST_PTR(args);
@@ -1468,12 +1527,13 @@ static VALUE
 cblock_new(rb_block_call_func_t func, VALUE data2, VALUE tag)
 {
     const VALUE m = rb_path2class("GarubyCext");
-    if (!rb_respond_to(m, rb_intern("call"))) rb_define_singleton_method(m, "call", (void *)cblock_call, 4);
+    if (!rb_respond_to(m, rb_intern("call"))) rb_define_singleton_method(m, "call", (void *)cblock_call, 5);
     struct cblock *b;
     const VALUE cb = TypedData_Make_Struct(rb_cObject, struct cblock, &cblock_type, b);
     b->func = func;
     b->data2 = data2;
     b->tag = tag;
+    b->self = rb_current_receiver();
     /* its own rb_yield reaches the block of the method that makes it */
     const VALUE own = rb_block_given_p() ? rb_block_proc() : Qnil;
     return SEND2(m, "make", cb, own);
@@ -1501,7 +1561,7 @@ rb_block_call_kw(VALUE obj, ID mid, int argc, const VALUE *argv, rb_block_call_f
     return with_catch(0, NULL, cblock_new(iterate, (VALUE)&it, 0));
 }
 API VALUE rb_block_call(VALUE obj, ID mid, int argc, const VALUE *argv, rb_block_call_func_t func, VALUE data2) { return rb_block_call_kw(obj, mid, argc, argv, func, data2, 0); }
-API VALUE rb_yield_block(RB_BLOCK_CALL_FUNC_ARGLIST(y, data)) { (void)y; (void)data; (void)blockarg; return rb_yield_values_kw(argc, argv, rb_keyword_given_p()); }
+API VALUE rb_yield_block(RB_BLOCK_CALL_FUNC_ARGLIST(y, data)) { (void)y; (void)data; const int kw = kw_args(&argc, argv, rb_keyword_given_p()); return ck(api->yield_values(argc, argv, blockarg, kw)); }
 
 /* func(obj, arg, recur): recur when it is already running for obj (and paired) in this fiber */
 static VALUE rec_body(VALUE p) { const struct recursion *const r = (const struct recursion *)p; return r->func(r->obj, r->arg, 0); }
@@ -1623,7 +1683,13 @@ API VALUE rb_range_new(VALUE b, VALUE e, int excl) { return SEND3(rb_cRange, "ne
 API int
 rb_range_values(VALUE r, VALUE *b, VALUE *e, int *excl)
 {
-    if (!RTEST(rb_obj_is_kind_of(r, rb_cRange)) && !(RESPONDS(r, "begin") && RESPONDS(r, "end") && RESPONDS(r, "exclude_end?"))) return 0;
+    if (RTEST(rb_obj_is_kind_of(r, rb_cRange))) {      /* (whatever a subclass has for them) */
+        *b = CORE0(rb_cRange, r, "begin");
+        *e = CORE0(rb_cRange, r, "end");
+        *excl = RTEST(CORE0(rb_cRange, r, "exclude_end?"));
+        return (int)Qtrue;
+    }
+    if (!(RESPONDS(r, "begin") && RESPONDS(r, "end") && RESPONDS(r, "exclude_end?"))) return 0;
     *b = SEND0(r, "begin");
     *e = SEND0(r, "end");
     *excl = RTEST(SEND0(r, "exclude_end?"));
@@ -1669,12 +1735,12 @@ API VALUE rb_struct_new(VALUE k, ...) { const long n = RARRAY_LEN(rb_struct_s_me
 API VALUE
 rb_struct_aref(VALUE s, VALUE i)
 {
-    if (FIXNUM_P(i) && RTEST(rb_obj_is_kind_of(s, rb_cRange))) return FIX2LONG(i) == 0 ? SEND0(s, "begin") : FIX2LONG(i) == 1 ? SEND0(s, "end") : SEND0(s, "exclude_end?");
-    return SEND1(s, "[]", i);
+    if (FIXNUM_P(i) && RTEST(rb_obj_is_kind_of(s, rb_cRange))) return FIX2LONG(i) == 0 ? CORE0(rb_cRange, s, "begin") : FIX2LONG(i) == 1 ? CORE0(rb_cRange, s, "end") : CORE0(rb_cRange, s, "exclude_end?");
+    return CORE1(rb_cStruct, s, "[]", i);
 }
-API VALUE rb_struct_aset(VALUE s, VALUE i, VALUE v) { return SEND2(s, "[]=", i, v); }
+API VALUE rb_struct_aset(VALUE s, VALUE i, VALUE v) { return CORE2(rb_cStruct, s, "[]=", i, v); }
 API VALUE rb_struct_getmember(VALUE s, ID id) { return rb_struct_aref(s, rb_id2sym(id)); }
-API VALUE rb_struct_size(VALUE s) { return RTEST(rb_obj_is_kind_of(s, rb_cRange)) ? INT2FIX(3) : SEND0(s, "size"); }
+API VALUE rb_struct_size(VALUE s) { return RTEST(rb_obj_is_kind_of(s, rb_cRange)) ? INT2FIX(3) : CORE0(rb_cStruct, s, "size"); }
 API VALUE rb_time_nano_new(time_t sec, long nsec) { return SEND3(rb_cTime, "at", LONG2NUM(sec), LONG2NUM(nsec), SYMBOL("nsec")); }
 API VALUE rb_time_new(time_t sec, long usec) { return SEND3(rb_cTime, "at", LONG2NUM(sec), LONG2NUM(usec), SYMBOL("usec")); }
 API VALUE

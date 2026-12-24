@@ -45,6 +45,18 @@ pub(crate) struct CextVm {
     pending: Option<Box<RubyError>>,
     /// The NUL-terminated names that `rb_id2name` gave: they live for ever.
     names: FxMap<Sym, CString>,
+    /// The String of each Symbol that C asked for: like a Symbol, it lives for ever.
+    symbols: FxMap<Sym, Value>,
+    interned: Interned,
+}
+
+/// `rb_interned_str`: a String by its bytes, as long as it lives.  The handles do not keep it:
+/// one whose object was collected is no VALUE any more.
+#[derive(Default)]
+struct Interned {
+    strings: FxMap<Box<[u8]>, Word>,
+    /// How many there may be until the dead are looked for.
+    limit: usize,
 }
 
 /// A call of an extension's function that runs.
@@ -61,6 +73,10 @@ struct CFrame {
     buffers: Option<Box<Vec<Buffer>>>,
     /// Where the arguments are (C may write to them), and how many.
     argv: (usize, usize),
+    /// `$!` at the call: what Ruby code called from here sees too, and is back when C returns.
+    outer: Value,
+    /// `rb_errinfo`: only what C itself handles, not what a `rescue` around the call does.
+    errinfo: Value,
 }
 
 struct Buffer {
@@ -81,7 +97,7 @@ pub(crate) struct CtxExt {
 
 impl CtxExt {
     /// Marks what C holds in this context; its native stack is suspended at `sp`, or running.
-    pub(crate) fn trace(&self, c: &mut Collector, sp: Option<usize>) {
+    pub(crate) fn trace(&mut self, c: &mut Collector, sp: Option<usize>) {
         if self.frames.is_empty() {
             return;
         }
@@ -92,8 +108,10 @@ impl CtxExt {
         for w in self.frames.iter().flat_map(|f| f.buffers.iter()).flat_map(|b| b.iter()).flat_map(|b| b.words.iter()) {
             c.mark_word(*w);
         }
-        for f in &self.frames {
+        for f in &mut self.frames {
             ffi::mark_stack(c, f.argv.0, f.argv.0 + 8 * f.argv.1);
+            c.forward(&mut f.outer);
+            c.forward(&mut f.errinfo);
         }
     }
 }
@@ -102,6 +120,7 @@ impl CextVm {
     /// The roots that belong to no context.
     pub(crate) fn trace(&mut self, c: &mut Collector) {
         c.mark_permanent();
+        self.symbols.values_mut().for_each(|v| c.forward(v));
         for at in ffi::taken_back() {
             self.unregister(at);
         }
@@ -259,16 +278,13 @@ fn run(vm: &mut Vm, a: Args, method: u32, m: CMethod, argv: &mut [Word], this: W
     if vm.ec.cext.frames.is_empty() {
         vm.ec.cext.base = native_sp();
     }
-    // `$!` is back as it was when C returns (a `rb_protect` may leave another).
-    let errinfo = vm.errinfo();
-    if errinfo != Value::NIL {
-        vm.push_root(errinfo);
-    }
-    vm.ec.cext.frames.push(CFrame { a, method, kw: a.kw, break_tag: 0, buffers: None, argv: (argv.as_ptr().expose_provenance(), argv.len()) });
+    let outer = vm.errinfo();
+    // (what a C function below handles is `rb_errinfo` here too, if no `rescue` came between)
+    let errinfo = if vm.ec.cext.frames.last().is_some_and(|f| f.errinfo == outer) { outer } else { Value::NIL };
+    vm.ec.cext.frames.push(CFrame { a, method, kw: a.kw, break_tag: 0, buffers: None, argv: (argv.as_ptr().expose_provenance(), argv.len()), outer, errinfo });
     let r = ffi::enter(vm, m.f, m.arity, argv, this);
-    vm.ec.cext.frames.pop();
-    let errinfo = if errinfo != Value::NIL { vm.pop_root() } else { Value::NIL };
-    vm.set_errinfo(errinfo);
+    let outer = vm.ec.cext.frames.pop().expect("the frame pushed").outer;
+    vm.set_errinfo(outer);
     match r {
         Some(w) => Ok(value(vm, w)),
         None => Err(vm.cext.pending.take().expect("C raised nothing")),

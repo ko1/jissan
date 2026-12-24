@@ -91,20 +91,24 @@ pub fn define(vm: &mut Vm) {
         let d = MethodData { recv: Value::UNDEF, from: vm.class_of(d0.recv), ..d0 };
         Ok(vm.new_method(ClassId::UNBOUND_METHOD, d))
     });
-    vm.def(class, "==", 1, |vm, a| {
+    let eq: Builtin = |vm, a| {
         let (x, y) = (data(vm, &a), vm.arg(&a, 0));
         Ok(Value::bool(match vm.heap.method(y) {
             Some(o) if vm.class_of(y) == ClassId::METHOD => x.recv == o.recv && x.owner == o.owner && same_entry(x.entry, o.entry),
             _ => false,
         }))
-    });
-    vm.def(ClassId::UNBOUND_METHOD, "==", 1, |vm, a| {
+    };
+    let unbound_eq: Builtin = |vm, a| {
         let (x, y) = (data(vm, &a), vm.arg(&a, 0));
         Ok(Value::bool(match vm.heap.method(y) {
             Some(o) if vm.class_of(y) == ClassId::UNBOUND_METHOD => x.owner == o.owner && same_entry(x.entry, o.entry),
             _ => false,
         }))
-    });
+    };
+    for name in ["==", "eql?"] {
+        vm.def(class, name, 1, eq);
+        vm.def(ClassId::UNBOUND_METHOD, name, 1, unbound_eq);
+    }
     vm.def(ClassId::UNBOUND_METHOD, "bind", 1, |vm, a| {
         let d = data(vm, &a);
         check_bind(vm, d, vm.arg(&a, 0))?;
@@ -122,6 +126,19 @@ pub fn define(vm: &mut Vm) {
     });
     for class in [ClassId::METHOD, ClassId::UNBOUND_METHOD] {
         vm.def(class, "name", 0, |vm, a| Ok(Value::symbol(data(vm, &a).mid)));
+        vm.def(class, "hash", 0, |vm, a| {
+            let d = data(vm, &a);
+            let entry = match d.entry {
+                Method::Func(f, ..) => f.0 as u64,
+                Method::Builtin(f, ..) => f as usize as u64,
+                Method::Proc(p, ..) => p as u64,
+                Method::AttrReader(s) | Method::AttrWriter(s) | Method::Missing(s, _) => s.0 as u64,
+                Method::Undef | Method::ZSuper => 0,
+            };
+            let recv = if d.recv.is_object() { vm.heap.identity(d.recv) as u64 } else { d.recv.raw() };
+            let h = crate::hash::mix(crate::hash::mix(recv ^ (d.owner.0 as u64) << 40) ^ entry);
+            Ok(Value::fixnum(h as i64 >> 2).unwrap())
+        });
         // The name the entry was defined under (an alias keeps it).
         vm.def(class, "original_name", 0, |vm, a| {
             let d = data(vm, &a);
@@ -329,7 +346,12 @@ fn method_body(vm: &mut Vm, a: &Args, c: ClassId) -> Result<(Sym, Method)> {
                 let what = if vm.classes[d.owner.0 as usize].is_singleton { "can't bind singleton method to a different class".to_string() } else { format!("bind argument must be a subclass of {}", vm.class_name(d.owner)) };
                 return err(ClassId::TYPE_ERROR, what);
             }
-            Ok((mid, d.entry))
+            // Of `c` from now on: where its `super` goes on from.
+            Ok((mid, match d.entry {
+                Method::Func(f, _, n, cref) => Method::Func(f, c, n, cref),
+                Method::Builtin(f, arity, _, n) => Method::Builtin(f, arity, c, n),
+                m => m,
+            }))
         }
         _ => err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected Proc/Method/UnboundMethod)", crate::builtins::operand_name(vm, body))),
     }
@@ -344,7 +366,7 @@ fn undefined<T>(vm: &Vm, recv: Value, mid: crate::insn::Sym, of_class: bool) -> 
         _ => vm.real_class(vm.class_of(recv)),
     };
     let what = if vm.classes[c.0 as usize].is_module { "module" } else { "class" };
-    err(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", mid.name(), vm.class_name(c)))
+    err(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", mid.name(), vm.class_display(c)))
 }
 
 /// `#<Method: Klass(Owner)#name(params) file:line>`, `#<Method: recv.name(...)>` for a singleton

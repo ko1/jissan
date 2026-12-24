@@ -53,6 +53,34 @@ fn sym(id: Word) -> Sym {
 
 fn values(vm: &Vm, p: Words, n: i64) -> Vec<Value> { ffi::words(p, n).iter().map(|&w| value(vm, w)).collect() }
 
+/// The arguments of a call.  Few of them are in the Rust frame: a fiber that is dropped in the
+/// call does not free what is on its stack.
+struct Values {
+    few: [Value; 8],
+    n: usize,
+    many: Vec<Value>,
+}
+
+impl std::ops::Deref for Values {
+    type Target = [Value];
+    #[inline(always)]
+    fn deref(&self) -> &[Value] { if self.n <= self.few.len() { &self.few[..self.n] } else { &self.many } }
+}
+
+#[inline(always)]
+fn call_values(vm: &Vm, p: Words, n: i64) -> Values {
+    let words = ffi::words(p, n);
+    let mut v = Values { few: [Value::NIL; 8], n: words.len(), many: Vec::new() };
+    if words.len() > v.few.len() {
+        v.many = values(vm, p, n);
+    } else {
+        for (to, &w) in v.few.iter_mut().zip(words) {
+            *to = value(vm, w);
+        }
+    }
+    v
+}
+
 fn text(p: Bytes, n: i64) -> String { String::from_utf8_lossy(ffi::bytes(p, n)).into_owned() }
 
 fn string(vm: &Vm, w: Word) -> Value {
@@ -84,7 +112,7 @@ api! {
     // is keywords, 2 public methods only.
     fn send(recv: Word, id: Word, argc: i64, argv: Words, blk: Word, how: i32) -> Word {
         may_raise(|vm, a| {
-            let (recv, args) = (value(vm, recv), values(vm, argv, argc));
+            let (recv, args) = (value(vm, recv), call_values(vm, argv, argc));
             let (kw, public) = (how & 1 != 0, how & 2 != 0);
             match blk {
                 0 => vm.send_as(recv, sym(id), &args, NO_BLOCK, kw, public, a.top()),
@@ -108,7 +136,7 @@ api! {
             if let Some(k) = kind && !(v.is_object() && vm.heap.kind(v) == k) {
                 not_an(vm.class_name(c), recv);
             }
-            let args = values(vm, argv, argc);
+            let args = call_values(vm, argv, argc);
             match core_method(vm, c, sym(id)) {
                 Some(m) => vm.call(m, v, &args, NO_BLOCK, a.top()),
                 None => vm.send(v, sym(id), &args, a.top()),
@@ -132,19 +160,20 @@ api! {
             Ok(Value::bool(vm.lookup_entry(c, mid).is_some_and(|e| private != 0 || e.1 == Visibility::Public)))
         })
     }
-    fn yield_values(argc: i64, argv: Words, kw: i32) -> Word {
+    // `blk`: the block passed on to the block (nil: none).
+    fn yield_values(argc: i64, argv: Words, blk: Word, kw: i32) -> Word {
         may_raise(|vm, a| {
             if a.blk == NO_BLOCK {
                 return err(ClassId::LOCAL_JUMP_ERROR, "no block given");
             }
-            let args = values(vm, argv, argc);
-            vm.yield_block_kw(a, &args, kw != 0)
+            let args = call_values(vm, argv, argc);
+            vm.yield_block_with(a, &args, kw != 0, value(vm, blk))
         })
     }
     fn call_super(argc: i64, argv: Words, kw: i32) -> Word {
         may_raise(|vm, a| {
             let method = vm.method_at(vm.ec.cext.frames.last().unwrap().method);
-            let args = values(vm, argv, argc);
+            let args = call_values(vm, argv, argc);
             vm.super_of(vm.recv(a), method, &args, a.blk, kw != 0, a.top())
         })
     }
@@ -164,6 +193,17 @@ api! {
         }
     }
     fn set_keywords(kw: i32) { ffi::vm().ec.cext.frames.last_mut().unwrap().kw = kw != 0 }
+    // The function running is a block whose self is `this`; `method`: in the frame of a method
+    // (`define_method`), which `rb_call_super` goes on from.
+    fn block_frame(this: Word, method: i32) {
+        let vm = ffi::vm();
+        let v = value(vm, this);
+        let f = vm.ec.cext.frames.last_mut().unwrap();
+        vm.ec.regs[f.a.at] = v;
+        if method != 0 {
+            f.method -= 1;
+        }
+    }
 
     // --- names
     fn intern_name(p: Bytes, n: i64) -> Word { Value::symbol(intern(&text(p, n))).raw() }
@@ -173,6 +213,28 @@ api! {
         let s = sym(id);
         let c = ffi::vm().cext.names.entry(s).or_insert_with(|| CString::new(s.name().replace('\0', "")).unwrap());
         c.as_ptr().cast()
+    }
+
+    // `rb_sym2str`: always the same String.
+    fn symbol_string(id: Word) -> Word {
+        may_raise(|vm, _| {
+            let s = sym(id);
+            if let Some(&v) = vm.cext.symbols.get(&s) {
+                return Ok(v);
+            }
+            let v = vm.new_string(s.name().into_bytes());
+            vm.freeze(v);
+            let v = intern_string(vm, v);
+            vm.cext.symbols.insert(s, v);
+            Ok(v)
+        })
+    }
+    // The String of the bytes of `w` (frozen) that `rb_interned_str` gives as long as it lives: `w`, if none does.
+    fn interned(w: Word) -> Word {
+        let vm = ffi::vm();
+        let v = string(vm, w);
+        let v = intern_string(vm, v);
+        word(vm, v)
     }
 
     // --- types and classes (the numbers of `enum ruby_value_type`)
@@ -507,7 +569,8 @@ api! {
     fn data_class(c: Word) -> i32 {
         let vm = ffi::vm();
         match value(vm, c).as_class() {
-            Some(k) if k != ClassId::OBJECT && super::alloc_func(vm, k).is_none() => {
+            // (no warning for a class whose instances are not made by `allocate` anyway)
+            Some(k) if k != ClassId::OBJECT && super::alloc_func(vm, k).is_none() && crate::builtins::class_alloc_kind(vm, k).is_some() => {
                 vm.cext.allocs.insert(k, 0);
                 vm.reset_alloc();
                 vm.methods_changed(None);
@@ -592,15 +655,20 @@ api! {
     }
     // "file:line: " of the Ruby code running, or nil.
     fn place() -> Word { may_raise(|vm, _| Ok(match vm.user_place(0) { Some(p) => vm.new_string(p.into_bytes()), None => Value::NIL })) }
+    // What C handles; `$!` for the Ruby code called from here is that only if no `rescue`
+    // around the call has one (as CRuby finds it), and no `break` or `throw`.
     fn errinfo() -> Word {
         let vm = ffi::vm();
-        let v = vm.errinfo();
+        let v = vm.ec.cext.frames.last().unwrap().errinfo;
         word(vm, v)
     }
     fn set_errinfo(w: Word) {
         let vm = ffi::vm();
         let v = value(vm, w);
-        vm.set_errinfo(v)
+        let f = vm.ec.cext.frames.last_mut().unwrap();
+        f.errinfo = v;
+        let seen = if f.outer != Value::NIL { f.outer } else if v != Value::NIL && vm.error_from(v).jump.is_some() { Value::NIL } else { v };
+        vm.set_errinfo(seen)
     }
 
     // The tag of the `rb_block_call` whose block the frame runs: sets it, or (0) gives it, 0 if none.
@@ -624,6 +692,23 @@ api! {
         let Ok(name) = CString::new(text(symbol, len)) else { return 0 };
         vm.cext.libs.iter().find(|l| l.0.ends_with(&end)).map_or(0, |l| ffi::symbol(l.1, &name))
     }
+}
+
+/// The String of the bytes of `v`, which is frozen, that lives; else `v`, from now on.
+fn intern_string(vm: &mut Vm, v: Value) -> Value {
+    let bytes = vm.string_bytes(v).expect("a String");
+    if let Some(s) = vm.cext.interned.strings.get(bytes).and_then(|&w| vm.heap.handles.get(w)) {
+        return s;
+    }
+    let bytes: Box<[u8]> = bytes.into();
+    let w = word(vm, v);
+    let (handles, i) = (&vm.heap.handles, &mut vm.cext.interned);
+    if i.strings.len() >= i.limit {
+        i.strings.retain(|_, w| handles.get(*w).is_some());
+        i.limit = (2 * i.strings.len()).max(1024);
+    }
+    i.strings.insert(bytes, w);
+    v
 }
 
 /// The type of an object of this kind; 0: its class says.
