@@ -1,0 +1,26 @@
+[500, "outer"]
+[500, "outer"]
+[[1, "outer"], [2, "outer"]]
+[21, "inner!?"]
+["inner!?", [300, "inner!?"], [[1, "inner!?"], [2, "inner!?"]]]
+[700, "inner!?"]
+[[1, "inner!?"], [2, "inner!?"]]
+[500, "outer"]
+"x"
+"x"
+[120, [1, 1, 1]]
+[120, [1, 1, 1]]
+[200, "outer"]
+1
+nil
+[0, :near]
+{h: 2}
+true
+{h: 2}
+false
+false
+true
+[1, 2]
+nil
+[5, 0]
+"wrong number of arguments (given 1, expected 2)"

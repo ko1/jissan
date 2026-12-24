@@ -705,6 +705,9 @@ impl<'p> Vm<'p> {
         let (name, n) = match sn as u32 as usize {
             0 => {
                 let Some(v) = self.heap.array(x) else { return 0 };
+                if self.marked_hashes && v.last().is_some_and(|h| h.is_object() && self.heap.external::<crate::hash::RHash>(*h).is_some_and(|h| h.keywords.0)) {
+                    return 0;
+                }
                 match *v {
                     [s] => (s, 1),
                     [s, a] => {
