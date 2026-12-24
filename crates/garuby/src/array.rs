@@ -356,11 +356,7 @@ fn array(vm: &mut Vm) {
         e.extend(o);
         Ok(vm.new_array(e))
     });
-    vm.def(class, "-", 1, |vm, a| {
-        let other = other(vm, &a)?;
-        let e: Vec<Value> = elems(vm, &a).into_iter().filter(|x| !other.iter().any(|y| eql(vm, *x, *y))).collect();
-        Ok(vm.new_array(e))
-    });
+    vm.def(class, "-", 1, |vm, a| set_op(vm, &a, SetOp::Diff));
     vm.def(class, "*", 1, |vm, a| {
         let x = vm.arg(&a, 0);
         if let Some(sep) = vm.string_bytes(x) {
@@ -591,26 +587,8 @@ fn array(vm: &mut Vm) {
         };
         Ok(vm.new_array(out))
     });
-    vm.def(class, "&", 1, |vm, a| {
-        let other = other(vm, &a)?;
-        let mut out: Vec<Value> = Vec::new();
-        for x in elems(vm, &a) {
-            if other.iter().any(|&y| eql(vm, x, y)) && !out.iter().any(|&y| eql(vm, x, y)) {
-                out.push(x);
-            }
-        }
-        Ok(vm.new_array(out))
-    });
-    vm.def(class, "|", 1, |vm, a| {
-        let other = other(vm, &a)?;
-        let mut out: Vec<Value> = Vec::new();
-        for x in elems(vm, &a).into_iter().chain(other) {
-            if !out.iter().any(|&y| eql(vm, x, y)) {
-                out.push(x);
-            }
-        }
-        Ok(vm.new_array(out))
-    });
+    vm.def(class, "&", 1, |vm, a| set_op(vm, &a, SetOp::And));
+    vm.def(class, "|", 1, |vm, a| set_op(vm, &a, SetOp::Or));
     vm.def(class, "sort", 0, |vm, a| sort(vm, &a, false));
     // Enumerable#min/max/min_by/max_by(n) call this on `to_a`: (n, dir, by)
     vm.def(class, "__nbest", 3, |vm, a| {
@@ -2580,4 +2558,104 @@ pub(crate) fn compare_or_none(vm: &mut Vm, x: Value, y: Value, top: usize) -> Re
     }
     let c = vm.send(x, intern("<=>"), &[y], top)?;
     Ok(c.is_fixnum().then(|| c.as_fixnum().cmp(&0)))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum SetOp {
+    Diff,
+    And,
+    Or,
+}
+
+/// Whether `x.eql?(e)` for some element `e` of the Array in root `arr`; the Array is read again after each call.
+fn includes_eql(vm: &mut Vm, arr: usize, x: usize, top: usize) -> Result<bool> {
+    let mut i = 0;
+    while let Some(&y) = vm.array(vm.root(arr)).unwrap().get(i) {
+        if vm.key_eql(vm.root(x), y, top)? {
+            return Ok(true);
+        }
+        i += 1;
+    }
+    Ok(false)
+}
+
+/// Array#-, & and |: by `eql?` (linear for small arrays, as CRuby) or by `hash` and `eql?` (a Hash).
+fn set_op(vm: &mut Vm, a: &Args, op: SetOp) -> Result {
+    const SMALL: usize = 16;
+    let o = crate::builtins::implicit(vm, a, 0, "to_ary", "Array")?;
+    let base = vm.ec.roots.len();
+    let (rs, ro) = (vm.push_root(vm.recv(a)), vm.push_root(o));
+    let out = vm.new_array(Vec::new());
+    let rout = vm.push_root(out);
+    let (n1, n2) = (len(vm, vm.root(rs)), len(vm, vm.root(ro)));
+    let small = match op {
+        SetOp::Diff => n2 <= SMALL,
+        SetOp::And => n1 <= SMALL && n2 <= SMALL,
+        SetOp::Or => n1 + n2 <= SMALL,
+    };
+    let rx = vm.push_root(Value::NIL);
+    let (rh, rh2) = (vm.push_root(Value::NIL), vm.push_root(Value::NIL));
+    if !small {
+        let h = vm.new_hash();
+        vm.ec.roots[rh] = h;
+        let h2 = vm.new_hash();
+        vm.ec.roots[rh2] = h2;
+    }
+    let r = set_op_run(vm, a.top(), op, small, [rs, ro, rout, rx, rh, rh2]);
+    let res = vm.root(rout);
+    vm.ec.roots.truncate(base);
+    r.map(|()| res)
+}
+
+fn set_op_run(vm: &mut Vm, top: usize, op: SetOp, small: bool, [rs, ro, rout, rx, rh, rh2]: [usize; 6]) -> Result<()> {
+    // The second Array's elements go in the first Hash (`-`, `&`); `|` fills it as it goes.
+    if !small && op != SetOp::Or {
+        let mut i = 0;
+        while let Some(&y) = vm.array(vm.root(ro)).unwrap().get(i) {
+            vm.ec.roots[rx] = y;
+            vm.hash_set(vm.root(rh), y, Value::TRUE, top)?;
+            i += 1;
+        }
+    }
+    let sources: &[usize] = if op == SetOp::Or { &[rs, ro] } else { &[rs] };
+    for &src in sources {
+        let mut i = 0;
+        while let Some(&x) = vm.array(vm.root(src)).unwrap().get(i) {
+            i += 1;
+            vm.ec.roots[rx] = x;
+            let keep = if small {
+                match op {
+                    SetOp::Diff => !includes_eql(vm, ro, rx, top)?,
+                    SetOp::And => includes_eql(vm, ro, rx, top)? && !includes_eql(vm, rout, rx, top)?,
+                    SetOp::Or => !includes_eql(vm, rout, rx, top)?,
+                }
+            } else {
+                let x = vm.root(rx);
+                match op {
+                    SetOp::Diff => vm.hash_get(vm.root(rh), x, top)?.is_none(),
+                    SetOp::And => {
+                        if vm.hash_get(vm.root(rh), x, top)?.is_some() && vm.hash_get(vm.root(rh2), vm.root(rx), top)?.is_none() {
+                            vm.hash_set(vm.root(rh2), vm.root(rx), Value::TRUE, top)?;
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    SetOp::Or => {
+                        if vm.hash_get(vm.root(rh), x, top)?.is_none() {
+                            vm.hash_set(vm.root(rh), vm.root(rx), Value::TRUE, top)?;
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                }
+            };
+            if keep {
+                let x = vm.root(rx);
+                vm.with_array(vm.root(rout), |v| v.push(x));
+            }
+        }
+    }
+    Ok(())
 }
