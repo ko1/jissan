@@ -1,0 +1,13 @@
+--
+NoMethodError
+[["1", "\n"], ["1", "\n"], ["2", "\n"], ["a", "\n"], ["\n"], ["1", "\n"], ["2", "\n"], ["\n"], ["x\n"], ["y", "\n"], [1], [2], ["z\n"], ["q"], ["3\n"], [main], ["\n"], ["nil", "\n"], ["\n"], ["s"], ["dollar"]]
+NoMethodError
+["1", "\n", "1", "\n", "2", "\n", "a", "\n", "\n", "1", "\n", "2", "\n", "\n", "x\n", "y", "\n", 1, 2, "z\n", "q", "3\n", main, "\n", "nil", "\n", "\n", "s", "dollar"]
+nome
+$stdout must have write method, Integer given
+$stdout must have write method, NilClass given
+$stdout must have write method, Object given
+$stdout must have write method, String given
+[["1", "\n"], ["2", "\n"], ["3", "\n"], [4]]
+[["1", "\n"], ["2", "\n"], ["3", "\n"], [4], ["\n"], ["5", "\n"], [6], [7], ["8"], ["9"]]
+[[1, 2]]

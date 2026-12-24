@@ -275,6 +275,7 @@ const SUPER_SKIP_SHIFT: u32 = 8;
 const _: () = assert!((ENTRY | IS_HOME | PUSHED | BUILTIN | BMETHOD | NATIVE) < 1 << SUPER_SKIP_SHIFT);
 /// The globals `set_global_checked` and `check_special_global` treat by name (and `$!`).
 const SPECIAL_GLOBALS: &[&str] = &[
+    "$stdout", "$stderr",
     "$&", "$`", "$'", "$+", "$1", "$2", "$3", "$4", "$5", "$6", "$7", "$8", "$9", "$@", "$$", "$?", "$FILENAME", "$LOAD_PATH", "$:", "$-I", "$LOADED_FEATURES", "$\"", "$/", "$-0", "$,",
     "$\\", "$;", "$-F", "$0", "$PROGRAM_NAME", "$~", "$*", "$-a", "$-l", "$-p", "$<", "$-W", "$-i", "$VERBOSE", "$.",
 ];
@@ -570,7 +571,7 @@ const PREDEFINED_GLOBALS: [&str; 31] = [
 ];
 
 /// The owner of a function that is not a method (a class body).
-const NO_CLASS: ClassId = ClassId(u32::MAX);
+pub(crate) const NO_CLASS: ClassId = ClassId(u32::MAX);
 
 /// An exception that nothing rescued: its class, message and backtrace ("file:line:in 'label'").
 pub struct Uncaught {
@@ -1606,7 +1607,7 @@ impl<'p> Vm<'p> {
         r
     }
 
-    /// The `eval` scope of `c` in `lexical` (`Vm::eval_scopes`).
+    /// The `eval` scope of `c` (`NO_CLASS`: `def` raises) in `lexical` (`Vm::eval_scopes`).
     fn eval_scope(&mut self, c: ClassId, lexical: Cref) -> Cref {
         if let Some(&r) = self.eval_index.get(&(c, lexical)) {
             return r;
@@ -1642,11 +1643,16 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     fn definee(&self, cref: Cref) -> Result<ClassId> {
         // An Integer's `instance_eval` (CRuby: no singleton class for it).
-        if !self.string_scopes.is_empty() && self.string_scopes.get(&cref).is_some_and(|s| s.no_def) {
+        let c = self.eval_scopes.get(&cref).copied().unwrap_or(self.crefs[cref as usize].0);
+        if c == NO_CLASS || self.string_no_def(cref) {
             return err(ClassId::TYPE_ERROR, "can't define singleton");
         }
-        Ok(self.eval_scopes.get(&cref).copied().unwrap_or(self.crefs[cref as usize].0))
+        Ok(c)
     }
+
+    /// `cref` is the scope of a String `instance_eval` of an object without a singleton class.
+    #[inline]
+    fn string_no_def(&self, cref: Cref) -> bool { !self.string_scopes.is_empty() && self.string_scopes.get(&cref).is_some_and(|s| s.no_def) }
 
     /// The constant `name` of `c` or its ancestors (Object's, and what is mixed into it, too if `c` is a module).
     fn const_in_ancestors(&self, c: ClassId, name: Sym) -> Option<Value> {
@@ -1803,36 +1809,67 @@ impl<'p> Vm<'p> {
         Ok(self.const_from(c, name))
     }
 
-    /// A constant made at its first reference, else the error `e`: `TOPLEVEL_BINDING` (the Binding
-    /// class is not made at boot, docs/eval.md 8 E4), Time, Dir, Random.
+    /// A constant made at its first reference, else `const_missing` with the error `e`.
     #[cold]
     #[inline(never)]
     fn lazy_const(&mut self, c: ClassId, name: Sym, e: Box<RubyError>, top: usize) -> Result {
-        if self.lazy_names(name) {
-            return self.classes[ClassId::OBJECT.0 as usize].constants.get(&name).copied().ok_or(e);
-        }
-        if name.name() == "ObjectSpace" && !self.classes[ClassId::OBJECT.0 as usize].constants.contains_key(&name) {
-            crate::require::load_source(self, "<internal:objspace>", include_bytes!("objspace.rb"), top)?;
-            return self.classes[ClassId::OBJECT.0 as usize].constants.get(&name).copied().ok_or(e);
-        }
         if let Some(v) = self.lazy_file_const(c, name, top)? {
             return Ok(v);
         }
-        // CRuby has RbConfig at boot (rubygems loads it); here the first reference requires it.
-        if name.name() == "RbConfig" && !self.classes[ClassId::OBJECT.0 as usize].constants.contains_key(&name) {
-            crate::require::require(self, "rbconfig", None, top)?;
+        if self.lazy_object_const(name, top)? {
             return self.classes[ClassId::OBJECT.0 as usize].constants.get(&name).copied().ok_or(e);
         }
-        if let Some(r) = self.lazy_lib_const(name, top) {
-            return r.and_then(|()| self.classes[ClassId::OBJECT.0 as usize].constants.get(&name).copied().ok_or(e));
+        self.const_missing(c, name, e, top)
+    }
+
+    /// Makes the constant `name` of Object if it is one made at its first reference and not made
+    /// yet (`lazy_pending`): `TOPLEVEL_BINDING` (the Binding class is not made at boot,
+    /// docs/eval.md 8 E4), Time, Dir, Random, Math, Mutex, ...
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn lazy_object_const(&mut self, name: Sym, top: usize) -> Result<bool> {
+        if self.lazy_names(name) {
+            return Ok(true);
         }
-        if name.name() != "TOPLEVEL_BINDING" {
-            return self.const_missing(c, name, e, top);
+        if !self.lazy_pending(name) {
+            return Ok(false);
         }
-        let v = crate::binding::toplevel(self);
-        self.classes[ClassId::OBJECT.0 as usize].constants.insert(name, v);
-        self.consts_changed(Some(name), false);
-        Ok(v)
+        match name.name().as_str() {
+            "ObjectSpace" => crate::require::load_source(self, "<internal:objspace>", include_bytes!("objspace.rb"), top).map(|_| ())?,
+            // CRuby has RbConfig at boot (rubygems loads it); here the first reference requires it.
+            "RbConfig" => crate::require::require(self, "rbconfig", None, top).map(|_| ())?,
+            "TOPLEVEL_BINDING" => {
+                let v = crate::binding::toplevel(self);
+                self.classes[ClassId::OBJECT.0 as usize].constants.insert(name, v);
+                self.consts_changed(Some(name), false);
+            }
+            _ => self.lazy_lib_const(name, top).unwrap_or(Ok(()))?,
+        }
+        Ok(true)
+    }
+
+    /// `c::name` is a constant that its first reference makes: Object's, Thread's (sync.rb) and File's / IO's.
+    #[cold]
+    fn lazy_pending_in(&self, c: ClassId, name: Sym) -> bool {
+        match self.class_name(c) {
+            _ if c == ClassId::OBJECT => self.lazy_pending(name),
+            "Thread" => matches!(name.name().as_str(), "Mutex" | "ConditionVariable" | "Queue" | "SizedQueue") && self.lazy_pending(name),
+            "File" | "IO" => !self.file_const_loaded && FILE_CONSTS.contains(&name.name().as_str()) && !(self.class_name(c) == "IO" && name.name() == "Constants"),
+            _ => false,
+        }
+    }
+
+    /// Object's constant `name` is one that its first reference makes, and that is still to come
+    /// (`defined?` and `const_defined?` are true of it).
+    #[cold]
+    pub(crate) fn lazy_pending(&self, name: Sym) -> bool {
+        let made = |n: Sym| self.classes[ClassId::OBJECT.0 as usize].constants.contains_key(&n);
+        match name.name().as_str() {
+            "Math" | "ObjectSpace" | "RbConfig" | "TOPLEVEL_BINDING" => !made(name),
+            "SystemExit" | "SignalException" | "Interrupt" | "Signal" => !self.ext_loaded,
+            "Mutex" | "ConditionVariable" | "Queue" | "SizedQueue" | "ClosedQueueError" => !made(intern("Mutex")),
+            _ => false,
+        }
     }
 
     /// As CRuby's rb_const_missing: a `const_missing` the program defined gets the name, else `e`.
@@ -1859,7 +1896,7 @@ impl<'p> Vm<'p> {
         match self.const_in_ancestors(head, name) {
             Some(v) => Ok(v),
             None if head == ClassId::OBJECT => err_named(ClassId::NAME_ERROR, format!("uninitialized constant {}", name.name()), name, Value::class(head)),
-            None => err_named(ClassId::NAME_ERROR, format!("uninitialized constant {}::{}", self.class_name(head), name.name()), name, Value::class(head)),
+            None => err_named(ClassId::NAME_ERROR, format!("uninitialized constant {}::{}", self.class_display(head), name.name()), name, Value::class(head)),
         }
     }
 
@@ -1958,8 +1995,12 @@ impl<'p> Vm<'p> {
                     self.classes[c.0 as usize].prepends.iter().filter_map(|p| list.iter().position(|x| x == p)).filter(|&j| j < i).min().unwrap_or(i)
                 };
                 if let Some(i) = kc.includes.iter().position(|&x| x == c) {
+                    // (an `include` that `k` has already from there on is not passed on: rb_include_module)
+                    if !prepend && (kc.includes[i..].contains(&m) || kc.superclass.is_some_and(|s| self.subclass_of(s, m))) {
+                        continue;
+                    }
                     let at = at(&kc.includes, i);
-                    self.insert_mixins(k, &chain, at, false, false);
+                    self.insert_mixins(k, &chain, at, false, !prepend);
                 } else if let Some(i) = kc.prepends.iter().position(|&x| x == c) {
                     let at = at(&kc.prepends, i);
                     self.insert_mixins(k, &chain, at, true, false);
@@ -1980,9 +2021,9 @@ impl<'p> Vm<'p> {
     }
 
     /// Inserts `chain` into the includes (prepends) of `c` from the index `at`.  `search_super`
-    /// (an `include` into `c` itself): a module `c`'s superclasses have is skipped; not for what
-    /// is passed on from a module (CRuby's include_modules_at: it then looks no further than
-    /// `c`'s own prepends).
+    /// (an `include`): a module `c`'s superclasses have is skipped; not for a `prepend` that is
+    /// passed on from a module (CRuby's include_modules_at: it then looks no further than `c`'s
+    /// own prepends).
     fn insert_mixins(&mut self, c: ClassId, chain: &[ClassId], mut at: usize, prepend: bool, search_super: bool) {
         let sup = self.classes[c.0 as usize].superclass;
         let in_supers = |vm: &Self, x: ClassId| sup.is_some_and(|s| vm.subclass_of(s, x));
@@ -2027,6 +2068,14 @@ impl<'p> Vm<'p> {
         false
     }
 
+    /// The TypeError of `class name` / `module name` where `under::name` is something else.
+    #[cold]
+    fn not_reopened<T>(&self, under: ClassId, name: Sym, what: &str) -> Result<T> {
+        let n = name.name();
+        let place = self.const_places.get(&(under, name)).map_or(":".to_string(), |&(file, line)| format!("{}:{line}", self.files[file as usize]));
+        err(ClassId::TYPE_ERROR, format!("{n} is not a {what}\n{place}: previous definition of {n} was here"))
+    }
+
     /// `module name` in `under`: the module, new or existing.
     fn open_module(&mut self, under: ClassId, name: Sym, top: usize) -> Result<ClassId> {
         // `module Math` reopens the Math of CRuby: make ours first (not inside an internal source).
@@ -2035,7 +2084,7 @@ impl<'p> Vm<'p> {
         }
         match self.classes[under.0 as usize].constants.get(&name).map(|v| v.kind()) {
             Some(Kind::Class(c)) if self.classes[c.0 as usize].is_module => Ok(c),
-            Some(_) => err(ClassId::TYPE_ERROR, format!("{} is not a module", name.name())),
+            Some(_) => self.not_reopened(under, name, "module"),
             None => Ok(self.new_class(under, name, None, true)),
         }
     }
@@ -2067,7 +2116,7 @@ impl<'p> Vm<'p> {
                 }
                 Ok(c)
             }
-            Some(_) => err(ClassId::TYPE_ERROR, format!("{} is not a class", name.name())),
+            Some(_) => self.not_reopened(under, name, "class"),
             None => {
                 let sup = sup.unwrap_or(ClassId::OBJECT);
                 let c = self.new_class(under, name, Some(sup), false);
@@ -2265,6 +2314,19 @@ impl<'p> Vm<'p> {
         Ok(())
     }
 
+    /// The methods of an IO, of File, Dir, Time or Encoding are not made until a call of one
+    /// (the builtin `method_missing` of the class): makes them, for `method` and `respond_to?`.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn load_stubbed(&mut self, v: Value, mid: Sym, top: usize) -> Result<()> {
+        let mm = intern("method_missing");
+        match self.lookup_entry(self.class_of(v), mm) {
+            // (the implicit conversions are asked of any object)
+            Some((Method::Builtin(..), _, owner)) if owner != ClassId::BASIC_OBJECT && !mid.name().starts_with("to_") => self.send(v, mm, &[Value::symbol(intern("object_id"))], top).map(|_| ()),
+            _ => Ok(()),
+        }
+    }
+
     /// A listing (`instance_methods`, `methods`, `singleton_methods`...): loads ext.rb on the first call,
     /// since it defines methods of many classes (a name set check per class would not be cheaper).
     #[cold]
@@ -2283,6 +2345,9 @@ impl<'p> Vm<'p> {
         crate::builtins::ext_natives(self);
         crate::require::load_source(self, "<internal:ext>", include_bytes!("ext.rb"), top).map(|_| ())
     }
+
+    /// The program defined the method `mid` of `c`.
+    pub(crate) fn user_defined(&self, c: ClassId, mid: Sym) -> bool { self.user_defs.contains_key(&(c, mid)) }
 
     /// The method `mid` of `v` is one the program defined.
     pub(crate) fn program_defines(&self, v: Value, mid: Sym) -> bool { self.lookup_entry(self.class_of(v), mid).is_some_and(|(_, _, c)| self.user_defs.contains_key(&(c, mid))) }
@@ -2781,6 +2846,35 @@ impl<'p> Vm<'p> {
         v
     }
 
+    /// The home a `return` in the block running leaves: its method's or lambda's frame, None if that
+    /// has ended.  A class body is not one (vm_throw_start): the `return` goes on to where the
+    /// class was opened, but does not end the top level.
+    #[cold]
+    #[inline(never)]
+    fn return_home(&self) -> Option<u64> {
+        let frames = &self.ec.frames;
+        let (mut end, mut home, mut in_class) = (frames.len(), self.cur().home, false);
+        loop {
+            let i = frames[..end].iter().rposition(|f| f.flags & IS_HOME != 0 && f.home == home)?;
+            let info = &self.infos[frames[i].func.0 as usize];
+            if !info.class_body {
+                let top_level = !info.block && frames[i].method().is_none();
+                return if in_class && top_level { None } else { Some(home) };
+            }
+            // The frame below opened the class.
+            (end, home, in_class) = (i, frames[i.checked_sub(1)?].home, true);
+        }
+    }
+
+    /// The program's `respond_to_missing?` of `recv` answers true for `name` (`defined?(recv.name)`;
+    /// what it raises is "not defined").
+    fn responds_missing(&mut self, recv: Value, name: Sym, private: bool) -> bool {
+        match self.lookup(self.class_of(recv), intern("respond_to_missing?")) {
+            None | Some(Method::Builtin(..)) => false,
+            Some(m) => self.call(m, recv, &[Value::symbol(name), Value::bool(private)], NO_BLOCK, self.ec.sp).is_ok_and(Value::truthy),
+        }
+    }
+
     /// `defined?`: never raises (an error looking is "not defined").  Not inlined: in `slow_op` it
     /// cost fib about 10 instructions a call (the registers of the send path).
     #[cold]
@@ -2802,8 +2896,9 @@ impl<'p> Vm<'p> {
                 // An alias of a match variable is defined even without a match (CRuby).
                 self.globals.contains_key(&e) || PREDEFINED_GLOBALS.contains(&e.name().as_str()) || (e != name && matches!(e.name().as_bytes(), [b'$', b'&' | b'`' | b'\'' | b'+' | b'1'..=b'9']))
             }
-            DefinedType::Const => self.lookup_const(fr.cref, name).is_ok() || name.name() == "TOPLEVEL_BINDING" || (!self.math.made() && name.name() == "Math") || self.lazy_names(name),
+            DefinedType::Const => self.lookup_const(fr.cref, name).is_ok() || self.lazy_pending(name) || self.lazy_names(name),
             DefinedType::ConstFrom => match recv.kind() {
+                Kind::Class(c) if self.lazy_pending_in(c, name) => true,
                 Kind::Class(ClassId::OBJECT) if self.lazy_names(name) => self.classes[ClassId::OBJECT.0 as usize].constants.contains_key(&name),
                 Kind::Class(c) => {
                     // (without Object's own, but with what is mixed into it)
@@ -2812,12 +2907,13 @@ impl<'p> Vm<'p> {
                 }
                 _ => false,
             },
-            DefinedType::Func => self.lookup(self.class_of(recv), name).is_some(),
+            DefinedType::Func => self.lookup(self.class_of(recv), name).is_some() || self.responds_missing(recv, name, true),
             // With a receiver (`self` too): public, or protected and asked from its class.
             DefinedType::Method => match self.lookup_entry(self.class_of(recv), name) {
                 Some((_, Visibility::Public, _)) => true,
                 Some((_, Visibility::Protected, owner)) => self.subclass_of(self.class_of(self_v), owner),
-                _ => false,
+                Some(_) => false,
+                None => self.responds_missing(recv, name, false),
             },
             DefinedType::Super => self.find_super(recv, fr.method(), self.super_skip()).is_ok_and(|m| !matches!(m.0, Method::Missing(..))),
             DefinedType::Yield => fr.blk != NO_BLOCK,
@@ -3339,13 +3435,22 @@ impl<'p> Vm<'p> {
         Ok(())
     }
 
-    /// The type a special global takes (CRuby's setters: string.c, re.c, ruby.c).  Not
-    /// `$stdout`'s "must have write method": garuby's `$stdout` is nil, `$stderr = $stdout` must work.
+    /// The type a special global takes (CRuby's setters: string.c, re.c, ruby.c, io.c).
     /// The value to store: `$.` is made an Integer, `$VERBOSE` true, false or nil.
     fn check_special_global(&mut self, target: &str, name: &str, v: Value, top: usize) -> Result {
         let is_string = || self.string_bytes(v).is_some();
         let what = || crate::builtins::operand_name(self, v);
         match target {
+            "$stdout" | "$stderr" => {
+                let class = what();
+                self.push_root(v);
+                let r = match self.lookup(self.class_of(v), intern("respond_to?")) {
+                    Some(m) => self.call(m, v, &[Value::symbol(intern("write"))], NO_BLOCK, top).map(Value::truthy),
+                    None => Ok(self.lookup(self.class_of(v), intern("write")).is_some()),
+                };
+                let v = self.pop_root();
+                if r? { Ok(v) } else { err(ClassId::TYPE_ERROR, format!("{name} must have write method, {} given", if class == "nil" { "NilClass" } else { &class })) }
+            }
             "$$" | "$?" | "$FILENAME" | "$LOAD_PATH" | "$:" | "$-I" | "$LOADED_FEATURES" | "$\"" | "$*" | "$-a" | "$-l" | "$-p" | "$<" | "$-W" => err(ClassId::NAME_ERROR, format!("{name} is a read-only variable")),
             "$/" | "$," | "$\\" if v != Value::NIL && !is_string() => err(ClassId::TYPE_ERROR, format!("value of {name} must be String")),
             "$;" if v != Value::NIL && !is_string() && !self.heap.is_a(v, HeapKind::Regexp) => err(ClassId::TYPE_ERROR, format!("value of {name} must be String or Regexp")),
@@ -3917,11 +4022,12 @@ impl<'p> Vm<'p> {
         if br.lambda {
             Self::check_arity(given.len(), min as u32, max.min(u32::MAX as usize) as u32)?;
         } else {
-            // `|a, &b|` takes the Array as `a`, as `|a|` does; so does `|a, k: 1|`.
+            // `|a, &b|` takes the Array as `a`, as `|a|` does; so do `|a, k: 1|` and `|a = 1, k: 1|`
+            // (vm_callee_setup_block_arg; `|*a, k: 1|` gets it in `a`).
             let one_param = min == 1 && code.npost == 0 && nopt == 0 && !rest;
             if let [one] = given[..]
                 && !kw
-                && (min > 0 || nopt > 1 || code.kw)
+                && (min > 0 || nopt > 1)
                 && !one_param
             {
                 given = match self.array(one) {
@@ -4355,7 +4461,12 @@ impl<'p> Vm<'p> {
                 CheckMatchType::When => e.truthy(),
                 _ => {
                     if kind == CheckMatchType::Rescue && !matches!(e.kind(), Kind::Class(_)) {
-                        return err(ClassId::TYPE_ERROR, "class or module required for rescue clause");
+                        // `$!` is the exception being rescued: the cause.
+                        let mut e = err::<()>(ClassId::TYPE_ERROR, "class or module required for rescue clause").unwrap_err();
+                        let old = std::mem::replace(&mut self.ec.errinfo, self.ec.regs[target]);
+                        self.fill_backtrace(&mut e, false);
+                        self.ec.errinfo = old;
+                        return Err(e);
                     }
                     self.send(e, intern("==="), &[self.ec.regs[target]], top)?.truthy()
                 }
@@ -5343,11 +5454,10 @@ impl<'p> Vm<'p> {
             Op::Defined(d, what, recv, name) => (d, Value::bool(self.defined(what, reg!(recv), name, reg!(0)))),
             Op::Break(v) => return jump(JumpKind::Break, self.cur().own as usize | UNRESOLVED_BREAK, reg!(v)),
             Op::NonlocalReturn(v) => {
-                let home = self.cur().home;
-                if !self.ec.frames.iter().rev().any(|f| f.flags & IS_HOME != 0 && f.home == home) {
+                let Some(home) = self.return_home() else {
                     return err(ClassId::LOCAL_JUMP_ERROR, "unexpected return");
-                }
-                return jump(JumpKind::Return, self.cur().home as usize, reg!(v));
+                };
+                return jump(JumpKind::Return, home as usize, reg!(v));
             }
             Op::NewEnv(d, outer, size) => {
                 (d, self.new_env(reg!(outer), size as usize))
@@ -5372,7 +5482,13 @@ impl<'p> Vm<'p> {
             Op::DefineClass(d, superclass, def) => {
                 let def = self.class_defs[def as usize];
                 let under = match def.under {
-                    Some(u) => self.scope_class(reg!(u))?,
+                    Some(u) => {
+                        let c = self.scope_class(reg!(u))?;
+                        if self.any_private_consts {
+                            self.check_private_const(c, def.name)?;
+                        }
+                        c
+                    }
                     None => self.crefs[self.cur().cref as usize].0,
                 };
                 let c = if def.module { self.open_module(under, def.name, top)? } else { self.open_class(under, def.name, reg!(superclass), top)? };
@@ -5384,8 +5500,8 @@ impl<'p> Vm<'p> {
             }
             Op::GetConstant(d, name, ic) => {
                 // The warning calls into Ruby: read the constant after it (the value may move).
-                if self.any_deprecated_consts {
-                    self.lookup_const(self.cur().cref, name)?;
+                // (a name not made yet, `lazy_const` below, warns of nothing)
+                if self.any_deprecated_consts && self.lookup_const(self.cur().cref, name).is_ok() {
                     self.warn_deprecated_const(self.lexical_const_owner(self.cur().cref, name), name, true, top)?;
                 }
                 match self.lookup_const(self.cur().cref, name) {
@@ -5425,15 +5541,25 @@ impl<'p> Vm<'p> {
             }
             Op::SetConstant(name, v) => {
                 // An Integer's String `instance_eval`: TypeError as `def`.
-                self.definee(self.cur().cref)?;
+                if self.string_no_def(self.cur().cref) {
+                    self.definee(self.cur().cref)?;
+                }
                 let c = self.crefs[self.cur().cref as usize].0;
                 self.set_constant(c, name, reg!(v), top)?;
                 return Ok(false);
             }
             Op::GetConstantFrom(d, scope, name) => {
                 let c = self.scope_class(reg!(scope))?;
-                if self.any_private_consts {
-                    self.check_private_const(c, name)?;
+                if self.any_private_consts
+                    && let Err(e) = self.check_private_const(c, name)
+                {
+                    // (a `const_missing` of the program is asked first)
+                    if !self.lookup(self.class_of(Value::class(c)), intern("const_missing")).is_some_and(|m| !matches!(m, Method::Builtin(..))) {
+                        return Err(e);
+                    }
+                    let v = self.const_missing(c, name, e, top)?;
+                    self.ec.regs[base + d as usize] = v;
+                    return Ok(false);
                 }
                 if self.any_deprecated_consts && self.const_from(c, name).is_some() {
                     self.warn_deprecated_const(self.const_owner_from(c, name, true), name, true, top)?;
@@ -5447,7 +5573,7 @@ impl<'p> Vm<'p> {
                     None if self.lazy_file_const(c, name, top)?.is_some() => (d, self.const_from(c, name).unwrap()),
                     // Thread::Mutex and friends (sync.rb defines them in Thread).
                     None if self.class_name(c) == "Thread" && self.lazy_lib_const(name, top).transpose()?.is_some() && self.const_from(c, name).is_some() => (d, self.const_from(c, name).unwrap()),
-                    None => match err_named(ClassId::NAME_ERROR, format!("uninitialized constant {}::{}", self.class_name(c), name.name()), name, Value::class(c)) {
+                    None => match err_named(ClassId::NAME_ERROR, format!("uninitialized constant {}::{}", self.class_display(c), name.name()), name, Value::class(c)) {
                         Err(e) => (d, self.const_missing(c, name, e, top)?),
                         Ok(v) => (d, v),
                     },
@@ -5549,8 +5675,8 @@ impl<'p> Vm<'p> {
                 let (rb, re) = (b, e);
                 let (b, e) = (reg!(rb), reg!(re));
                 // The shapes known to work; else range_init's `b <=> e` (a Rational end, ...)
-                if !self.range_ends_ok(b, e) && b != Value::NIL && e != Value::NIL && crate::array::compare_or_none(self, b, e, top)?.is_none() {
-                    return err(ClassId::ARGUMENT_ERROR, "bad value for range");
+                if !self.range_ends_ok(b, e) && b != Value::NIL && e != Value::NIL {
+                    crate::array::check_range_ends(self, b, e, top)?;
                 }
                 // read again: the `<=>` call may have moved them
                 let (b, e) = (reg!(rb), reg!(re));
@@ -5612,13 +5738,12 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     pub(crate) fn splat_to_a(&mut self, x: Value, top: usize) -> Result<Vec<Value>> {
         gc_point!(self, x);
-        let Some(m) = self.lookup(self.class_of(x), intern("to_a")) else { return Ok(vec![x]) };
         let c = self.class_name(self.real_class(self.class_of(x))).to_string();
         let r = self.push_root(x);
-        let a = self.call(m, x, &[], NO_BLOCK, top);
+        let a = self.check_conversion(x, "to_a", top);
         let x = self.root(r);
         self.pop_root();
-        let a = a?;
+        let Some(a) = a? else { return Ok(vec![x]) };
         match a {
             _ if self.array(a).is_some() => Ok(self.array(a).unwrap().to_vec()),
             _ if a == Value::NIL => Ok(vec![x]),
@@ -5644,18 +5769,32 @@ impl<'p> Vm<'p> {
         })
     }
 
+    /// `x.to_ary` / `x.to_a` (rb_check_funcall: a `respond_to?` or `method_missing` of the
+    /// program is asked), None if `x` has none.  A GC point.
+    fn check_conversion(&mut self, x: Value, name: &str, top: usize) -> Result<Option<Value>> {
+        let builtin = |vm: &Self, name: &str| matches!(vm.lookup(vm.class_of(x), intern(name)), None | Some(Method::Builtin(..)));
+        let m = self.lookup(self.class_of(x), intern(name));
+        if builtin(self, "respond_to?") && (m.is_some() || builtin(self, "method_missing")) {
+            return m.map(|m| self.call(m, x, &[], NO_BLOCK, top)).transpose();
+        }
+        let r = self.push_root(x);
+        let v = crate::builtins::check_funcall(self, |vm| vm.root(r), name, |_| [], top);
+        self.pop_root();
+        v
+    }
+
     /// `x.to_ary` if it has one that gives an Array (`None` if not, or nil): CRuby's
     /// rb_check_array_type of something that is not an Array.  A GC point.
     pub(crate) fn check_array_type(&mut self, x: Value, top: usize) -> Result<Option<Value>> {
         gc_point!(self, x);
-        let Some(m) = self.lookup(self.class_of(x), intern("to_ary")) else { return Ok(None) };
-        let c = self.class_name(self.real_class(self.class_of(x))).to_string();
-        let a = self.call(m, x, &[], NO_BLOCK, top)?;
+        let class = self.real_class(self.class_of(x));
+        let Some(a) = self.check_conversion(x, "to_ary", top)? else { return Ok(None) };
         match a {
             _ if self.array(a).is_some() => Ok(Some(a)),
             _ if a == Value::NIL => Ok(None),
             _ => {
-                let g = crate::builtins::operand_name(self, a);
+                // `x` may have moved: its class has not.
+                let (g, c) = (crate::builtins::operand_name(self, a), self.class_name(class).to_string());
                 err(ClassId::TYPE_ERROR, format!("can't convert {c} into Array ({c}#to_ary gives {g})"))
             }
         }
@@ -5974,7 +6113,12 @@ impl<'p> Vm<'p> {
         if self.heap.due(Heap::RANGE_BYTES) {
             self.collect(class, &mut ends);
         }
-        self.heap.new_range(class, ends[0], ends[1], excl)
+        let r = self.heap.new_range(class, ends[0], ends[1], excl);
+        if class != ClassId::RANGE {
+            // (only Range itself makes frozen ones: range_initialize)
+            self.heap.set_shape(r, self.heap.shape(r) & !crate::shape::FROZEN);
+        }
+        r
     }
 
     /// An environment of `n` variables (nil) inside `parent`.
@@ -6132,17 +6276,14 @@ impl<'p> Vm<'p> {
 
     /// Whether `b..e` is a Range (CRuby calls `b <=> e` and rejects nil; here a check of the classes).
     pub(crate) fn range_ends_ok(&self, b: Value, e: Value) -> bool {
-        let ok = |v: Value| self.is_integer(v) || v == Value::NIL || self.string_bytes(v).is_some();
+        // (a String while `String#<=>` is the builtin)
+        let ok = |v: Value| self.is_integer(v) || v == Value::NIL || self.string_bytes(v).is_some() && self.cmp_builtin(STR_CMP);
         let sym = |v: Value| matches!(v.kind(), Kind::Symbol(_));
         (ok(b) && ok(e) && (b == Value::NIL || e == Value::NIL || self.is_integer(b) == self.is_integer(e) && self.string_bytes(b).is_some() == self.string_bytes(e).is_some()))
             || (sym(b) && (sym(e) || e == Value::NIL) || b == Value::NIL && sym(e))
-            || self.object_ranges_ok(b, e)
+            || self.float_range_ok(b, e)
     }
 
-    /// A Range of objects: both must be of one class (that has `<=>`, which is not checked).
-    fn object_ranges_ok(&self, b: Value, e: Value) -> bool {
-        self.float_range_ok(b, e) || b.is_object() && e.is_object() && self.class_of(b) == self.class_of(e)
-    }
 
     /// `#<Foo>`: what Kernel#to_s gives.
     pub(crate) fn any_to_s(&self, v: Value) -> String { format!("#<{}>", self.class_name(self.real_class(self.class_of(v)))) }

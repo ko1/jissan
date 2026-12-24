@@ -88,10 +88,8 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 
 ### 黙って違う結果になる・止まらない
 
-- [ ] `[P1][S]` 要旨: クラスで `deprecate_constant` を 1 度呼ぶと、その後に初めて使う `Math` が見つからない（確認 12-24、ruby/spec の core/math で見つけた）。`class A; X = 1; deprecate_constant :X; end; p Math` #=> `uninitialized constant Math (NameError)` (expected: `Math`)。遅延で作る定数の探し方（vm.rs `lazy_const` / `lazy_lib_const`）と `any_deprecated_consts` の組と見ているが、原因は確かめていない。再現は rubyharness `t/hand/garuby_constants_after_deprecate_1224.rb`。
-- [ ] `[P2][S]` 要旨: Integer・Symbol・flonum の `instance_eval` の中の `def` が、クラス全体のメソッドになる（確認 12-24、btest の test_eval.rb）。`0.instance_eval { def m = :m }; p 1.m` #=> `:m` (expected: `def` で TypeError)。`t/hand/garuby_def_in_instance_eval_of_integer_1224.rb`。
 - [ ] `[P3][S]` 要旨: sem-1 の残り（確認 12-23）。lambda の中の block を Proc にして lambda が戻った後に呼ぶと、その `$~` は外のメソッドと共有されない（docs/frames.md 1.3）。`"x" =~ 1` は actual TypeError・expected NoMethodError（`1 =~ "x"` を呼ぶ）。MatchData に `==` / `eql?` / `hash` が無く `uniq` が効かない。`String#byteindex` / `byterindex` / `count` が無い。`UncaughtThrowError#to_s` が message を tag で format しない。`Time#initialize_copy` が無い（`w88fix_time_class_dup_1223` の最後の 2 行、expected: TypeError）。凍結した例外の `raise` は backtrace を付けない（expected: nil）、`raise frozen, "m"` は FrozenError、例外クラスの上書きした `self.new` は `raise` から呼ばれない（actual はどれもふつうに投げる）。`Thread.new` はブロックなしのとき ThreadError でなく StandardError。
-- [ ] `[P2][S]` 要旨: 何もせずに成功したふりをする builtin（確認 12-24。coverage を広げれば、ほかにもありうる）。`[1, 2, 1].index(1, offset: 1)` が `offset:` を無視して `0`（expected: `2`。`find_index`・`rindex` も）、`$stdout = 1` が通る（expected: TypeError）、`ENV["X"] = "7"` が子プロセスに届かない、`ENV["TZ"]=` が効かない、`$;` を見ない、`attr_accessor "a b"` と凍結した class の `attr_accessor` が通る、`Object.new.instance_variable_get("a")` が NameError にならない、`# shareable_constant_value:` が凍結しない。使えない指定は、直すか NotImplementedError にする（旧 L7・L93・L122・L243・L518 (6)）。
+- [ ] `[P2][S]` 要旨: 何もせずに成功したふりをする builtin（確認 12-24。coverage を広げれば、ほかにもありうる）。`[1, 2, 1].index(1, offset: 1)` が `offset:` を無視して `0`（expected: `2`。`find_index`・`rindex` も）、`ENV["X"] = "7"` が子プロセスに届かない、`ENV["TZ"]=` が効かない、`$;` を見ない、`attr_accessor "a b"` と凍結した class の `attr_accessor` が通る、`Object.new.instance_variable_get("a")` が NameError にならない、`# shareable_constant_value:` が凍結しない。使えない指定は、直すか NotImplementedError にする（旧 L7・L93・L122・L243・L518 (6)）。
 - [ ] `[P2][M]` 要旨: `ruby2_keywords` が何もしない（確認 12-24）。`ruby2_keywords def m(*a) = n(*a)` の `m(1, k: 2)` #=> `[[1, {k: 2}], {}]` (expected: `[[1], {k: 2}]`)。Hash の印と展開が要る（旧 L23・L122 (a)）。
 - [ ] `[P2][S]` 要旨: builtin の中から再定義された演算子を呼ぶ回数と場所の違い。`Integer#<` を再定義すると `3.times { }` が actual 0 回・expected 4 回。`Integer#==` を再定義すると `[1].include?(2)` が actual false・expected true（どちらも確認 12-24）。`Array#map` を上書きすると `collect` も変わる（確認 12-24、prelude の委譲）。Rational の丸め・べき乗と Complex の極形式には Ruby の算術が残る（旧 L49・L120・L195）。
 - [ ] `[P2][S]` 要旨: jitfuzz で見つかったインタプリタの遅さ（確認 12-24、出力は CRuby と同じ）。seed 200605（生成器 b1a94bc）は 19.4 秒（CRuby 0.4 秒）、940245（860b1bd）は 28.6 秒（0.6 秒）。原因は未調査。bignum の 2 乗の繰り返しも遅い（40688、流していない）（旧 L50・L51）。
@@ -111,8 +109,6 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 
 ### コンパイラと VM の言語機能
 
-- [ ] `[P2][M]` 要旨: ループの中の `class` / `module` の本体から外のループへの `break`・`next` を受け付けず、file 全体が動かない（確認 12-24、btest の test_flow.rb の 9 件）。actual `not supported yet: break / next outside of a loop or a block`、expected: 本体を抜けてループに効く。koruby・saruby も LocalJumpError になる。`t/hand/garuby_break_in_class_body_1224.rb`。
-- [ ] `[P3][S]` 要旨: 同じ Binding での入れ子の `eval` で、外の eval が後で代入する変数が内から見えない（確認 12-24、btest の test_eval.rb）。actual NameError、expected `[nil, 1]`。koruby・saruby も同じ。`t/hand/garuby_eval_nested_same_binding_1224.rb`。
 - [ ] `[P2][L]` 要旨: 無い機能（確認 12-24）: `refine`（why.rb で 52〜73 本）、`autoload`（21〜26 本。定数の inline cache に触る）、`TracePoint`、`Marshal`。`Module` のサブクラスの `new`、`Proc` のサブクラスの `new(args)`（旧 L2・L3・L279）。
 - [ ] `[P2][M]` 要旨: `__callee__` が無い（確認 12-24）。alias で呼んだ名前が frame に無い（旧 L6・L120 (a)）。
 - [ ] `[P2][S]` 要旨: `&:sym` で渡したブロックがキーワードを位置引数で渡す（確認 12-24）。`yield("ab", k: 1)` を `&:foo` で受けると actual ArgumentError・expected `["ab", {k: 1}]`（旧 L323）。
@@ -120,10 +116,20 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 - [ ] `[P2][S]` 要旨: main の `private` / `public` が無い（確認 12-24）。actual NameError。起動を増やさず、最初の呼び出しで作る（旧 L25 (1)）。
 - [ ] `[P2][S]` 要旨: Regexp リテラルが評価のたびに新しい object になり、`Regexp.new` の再定義がリテラルに効く（確認 12-24）。`if /re/` は NotImplementedError。`/a{5,4}/` は SyntaxError でなく実行時の RegexpError（旧 L124・L136・L281・L428）。
 - [ ] `[P3][S]` 要旨: 同じ object にならないもの（確認 12-24）: `# frozen_string_literal: true` のリテラル、`-"str"`、`nil.to_s`、`Symbol#name`、`defined?` と `__FILE__` の String（凍結もしていない）。CRuby は同じ object（旧 L7 (3)・L108・L331）。
-- [ ] `[P3][S]` 要旨: eval と Binding の残り（docs/eval.md の E5 の末尾）（確認 12-24）: 分割代入の引数を持つメソッドの eval の `super`、クラス本体の `eval("yield")`（expected: SyntaxError）、`Object.const_get(:TOPLEVEL_BINDING)`、`Binding#implicit_parameters`、凍結した String の `instance_eval` の `def`（expected: TypeError）。ブロックから作った binding は、レジスタの変数を見られない（`cov_clo316_1201`）（旧 L19・L20・L25・L26・L105）。
-- [ ] `[P3][S]` 要旨: singleton class と prepend の端（確認 12-24）: `Sng.new.singleton_class.new` が class の `new` を通らない、`undef_method` の後の `private :g` が NameError にならない、`#<Class:#<Object>>` にアドレスが無い（`"#{o}"` で `to_s` が String を返さないときも）、`attached_object` と `Module#attr` が無い（旧 L48・L78・L197・L346・L518 (6)）。
-- [ ] `[P3][S]` 要旨: 定数の一覧（確認 12-24）: 遅く作る `Math`・`Mutex` などが `Object.constants` / `const_defined?` に出ない。`defined?(RbConfig)`・`defined?(Mutex)` が nil。自前の `const_missing` があると private な定数への参照の扱いが違う。`Warning[:deprecated]` を立てた `deprecate_constant` の参照は NotImplementedError（旧 L81・L122 (b)・L354）。
-- [ ] `[P3][S]` 要旨: `respond_to?` を上書きした object への暗黙の変換。`method_missing` の `to_ary` を見ず、上書きした `respond_to?` を先に呼ばない（確認 12-24）（旧 L3 (4)・L237 (2)）。
+- [ ] `[P3][S]` 要旨: eval と Binding の残り（docs/eval.md の E5 の末尾）（確認 12-24）: 分割代入の引数を持つメソッドの eval の `super`、`Binding#implicit_parameters`、凍結した String の `instance_eval` の `def`（expected: TypeError）。ブロックから作った binding は、レジスタの変数を見られない（`cov_clo316_1201`）（旧 L19・L20・L25・L26・L105）。
+- [ ] `[P3][S]` 要旨: singleton class と prepend の端（確認 12-24）: `Sng.new.singleton_class.new` が class の `new` を通らない、`undef_method` の後の `private :g` が NameError にならない、`#<Class:#<Object>>` にアドレスが無い（`"#{o}"` で `to_s` が String を返さないときも）、`attached_object` が無い（旧 L48・L78・L197・L346・L518 (6)）。
+- [ ] `[P3][M]` 要旨: singleton class の singleton class の継承（ruby/spec の language/singleton_class・metaclass の 6 例、sem-3 12-24）。`class C; class << self; class << self; def h = 1; end; end; end; Class.new(C).singleton_class.h` が actual NoMethodError / expected 1。`C.singleton_class.singleton_class` の superclass が `#<Class:#<Class:Object>>` にならない。
+- [ ] `[P3][S]` 要旨: `|a, |` の lambda の arity（sem-3 12-24）。`lambda { |a, | a }.arity` が actual -2 / expected 1、`.call(1, 2)` が通る（expected: ArgumentError）。proc の arity も 1。
+- [ ] `[P3][M]` 要旨: `&pr` で渡した Proc を `&b` で受けると別の object（sem-3 12-24、ruby/spec の method・lambda の 3 例）。`def m(&b) = b; q = proc { }; m(&q).equal?(q)` が actual false / expected true。`BlockRef` が元の Proc を持っていない。`(1..3)` の literal が毎回新しい object なのも同じ種類（expected: 同じ）。
+- [ ] `[P3][S]` 要旨: 自前の `extend_object` / `append_features` を `extend` / `include` が呼ばない（sem-3 12-24）。actual: 黙って普通に混ぜる / expected: 上書きしたものだけを呼ぶ。
+- [ ] `[P3][S]` 要旨: CRuby の parse / compile の警告を出さない（sem-3 12-24、ruby/spec の language で約 15 例）: Hash literal の重複した key、`when` の重複、使われない block（`strict_unused_block`）、`defined?` の void context。
+- [ ] `[P3][S]` 要旨: 定数の一覧（確認 12-24）: 遅く作る `Math`・`Mutex` などが `Object.constants` に出ない。`Warning[:deprecated]` を立てた `deprecate_constant` の参照は NotImplementedError（旧 L81・L122 (b)・L354）。
+- [ ] `[P1][S]` 要旨: `Array#&`・`|`・`-` が、Bignum・Hash・Rational・自前の `eql?` / `hash` を持つ object を等しいと見ない（sem-3 12-24、前からの誤り）。`[2**70] & [2**70]` が actual `[]` / expected `[1180591620717411303424]`、`[1r] | [1r]` が actual 2 個 / expected 1 個。array.rs の `eql` が呼び出しをしないため。`uniq`・`intersect?` は正しい。次: 単純でない要素があれば Hash の道（`Vm::hash_set`）へ。
+- [ ] `[P3][S]` 要旨: `rescue M` の定数 `M` が class でないとき（sem-3 12-24、review）。`M = Object.new` に `===` を付けて `rescue M` が actual 受ける / expected TypeError。式（`rescue "str"`・局所変数・splat）は検査する。定数にも同じ検査を付けると raise 1 回・class 1 つあたり約 640 命令増えるので、`===` の inline cache が組み込みのものか、を見る安い形が要る。
+- [ ] `[P3][S]` 要旨: `LocalJumpError#reason`・`exit_value` が無い（**[builtin]**、sem-3 12-24、review）。actual NoMethodError / expected `:return` など。
+- [ ] `[P3][S]` 要旨: `(m..n).step(1).first(2)` で、Numeric の subclass の両端の `<=>` を 1 回多く呼ぶ（sem-3 12-24、rubyharness の `cov_numsub351_1202` の 3 行）。literal が range_init の `<=>` を呼ぶようになったので見えた。
+- [ ] `[P3][S]` 要旨: review の残り（sem-3 12-24）: `->(a, **nil) { a }.call(**{a: 1})` の ArgumentError の文面（expected: `no keywords accepted`）、`hash` の無い BasicObject を key にする `[BO.new].to_h { \|a, b\| [a, b] }` が通る（expected: NoMethodError）、prism の写しが CRuby master より古く `unexpected void value expression` の判定が違う形がある（generated の seed 20014）。
+- [ ] `[P3][S]` 要旨: `to_ary` の変換の残り（sem-3 12-24）: `[[1], obj].transpose` が `to_ary` を見ず IndexError（expected: 変換、できなければ TypeError）、`flatten` が `method_missing` の `to_ary` を見ない、`zip`・`product`（late.rb）が private な `to_ary` と `method_missing` を見ない。
 - [ ] `[P3][S]` 要旨: メソッドの中の引数なしの `private` が既定の可視性に効かない扱い（CRuby は警告して private にする例があった、確認 12-24）、内部の source を読んでいる間の利用者の `def` の扱い、builtin からの呼び出しの可視性、`Proc` の `break` の生存の判定（同じリテラルの後の呼び出しに break しうる）、パターンの要素の読みで再定義した `[]` を呼ばないこと（最後の 3 つは確かめていない）（旧 L131・L257・L301・L306・L307）。
 - [ ] `[P3][S]` 要旨: Float の Range と NaN（oc-5 2026-12-24、CRuby master）。`(6.5..7.5) === Float::NAN` #=> `false` (expected: `ArgumentError: comparison of Float with NaN failed: comparator returned nil`)。`cover?`・`include?`・`1.5..`・`..1.5` も。Integer の Range は両方 false。
 - [ ] `[P3][S]` 要旨: Regexp が `to_str` を呼ばない（oc-5 2026-12-24）。`class A; def to_str = "abc"; end; /b/ === A.new` #=> `false` (expected: `true`)、`/b/ =~ A.new` #=> `TypeError` (expected: 1)。
@@ -176,20 +182,17 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 - [ ] `[P1][M]` 要旨: ruby/spec の失敗を減らす（段は関門に入った: docs/tests.md「関門の段」、基準は `tools/upstream/baseline/`）。(1) 値が違うもの（mspec の FAILED 約 1,460 件）を仕分けて直す順を決める。(2) 読み込めない 274 本の足りないもの（次の項目）。(3) 基準を上げる（直したら `ruby tools/upstream/baseline.rb raise` を流して commit）。
 - [ ] `[P1][M]` 要旨: ruby/spec の読み込めないファイル（例が 0 個。language と core の 274 本、CRuby ではこの 274 本に 4,459 例。2026-12-24、garuby 7083a45・CRuby 97ba7325bc）を、足りないもの別に。少ない手間で多く動く順（左の数は「ファイル数 / CRuby の例の数」）。1 つ直すと次の足りないものが出るので、例の数は上限。**[builtin]** の印は CLAUDE.md の「builtin は増やさない」に当たりうるもの（lead が user に聞く）。
   1. `Kernel#fork`（private、`public :fork` が fixture に出る）が無い: **89 / 1,809**。S。`fork` は今 NameError（確認 12-24）。private メソッドを置いて NotImplementedError を上げれば load は通る（CRuby の fork 無しの機械と同じ）。**[builtin]**（stub）
-  2. `deprecate_constant` の後で `Math` が消える（上の `[P1][S]`）: **27 / 220**。S。builtin ではなくバグ
-  3. `define_method(:now, &Time.method(:now))`（`Method#to_proc` の block を `define_method` へ）: **6 / 247**。S〜M。core/time の fixture。言語の機能
+  2. （済み、sem-3 12-24: `deprecate_constant` の後の `Math`、27 / 220）
+  3. （済み、sem-3 12-24: `Time.method(:now)` が、Time の class method を 1 度呼ぶまで NameError だった。6 / 247）
   4. `Module#autoload` / `Kernel#autoload`（`autoload?` も）: **66 / 870**。M。**[builtin]**（遅延 require の仕組み）
   5. `Errno::ENOTEMPTY`・`ECHILD` などの定数: **16 / 116**。S。**[builtin]**（定数だけ）
-  6. トップレベルの `public` / `private` / `define_method` / `include`（`main` の singleton）と `attr`: **8 / 128**。S。言語の機能
+  6. （済み、sem-3 12-24: main の `public` / `private` と `Module#attr`。8 / 128。main の `using` は 7 と一緒）
   7. `refine`・`Module#refine`: **8 / 88**。L（Not there）。**[builtin]**
   8. `FileTest` module、`File::Stat#chardev?` ほか: **16 / 91**。S。**[builtin]**
   9. `Process.euid` / `uid`、`Process.waitall`: **15 / 85**。S。**[builtin]**
   10. `Marshal`: **2 / 481**（dump・load の本体。ほかに Marshal を使うファイルも）。L。**[builtin]**
   11. 残り: `Method#parameters` の eval の SyntaxError（1 / 53）、`require 'fcntl'`・`etc`・`io/nonblock`（3 / 66）、`Encoding.aliases`・`__callee__`（2 / 25）、`$&` の encoding（1 / 172、encoding が無い）、`Dir#fileno`・`close` ほか（13 / 12）
-- [ ] `[P1][S]` 要旨: `$stdout = $stderr`（STDERR という IO）の後の `p` / `puts` / `print` が STDOUT に出る（確認 12-24、CRuby master 97ba7325bc・koruby・saruby は STDOUT に何も出さない。garuby だけの誤り）。`$stdout.puts` は STDERR に行く。再現は rubyharness `t/hand/garuby_stdout_is_stderr_1224.rb`（commit cc6a5d0）。
-- [ ] `[P2][S]` 要旨: `StringIO#gets("")`（段落モード）が改行を 1 つ多く返す（確認 12-24）: `StringIO.new("p1\n\n\np2\nx\n\n")` の `gets("")` が actual `"p1\n\n\n"` / expected `"p1\n\n"`。saruby も同じ（koruby は正しい）。再現は rubyharness `t/hand/garuby_stringio_paragraph_1224.rb`。tests/rb の `stringio` からは外した。
 - [ ] `[P3][S]` 要旨: `Array#sort` が比較を呼ぶ順と回数は CRuby の実装で、garuby は CRuby の少し前のものと同じ（3 要素 `[3, 1, 2]` で CRuby master は比較の順が変わった）。決まりではないので合わせなくてよい見込み。tests/rb の `fiber_builtin` は順・回数に依らない形にした。
-- [ ] `[P2][S]` 要旨: rubyharness の `run_specs.rb` は garuby の Rust panic（終了コード 101）を crash と数えず、標準出力が合えば PASS にする（確認 12-24、偽の処理系で再現）。`tools/gate.sh` は wrapper で数えるが、素の `make test` では見えない。共有の道具なので、koruby・saruby の lead と決めて直す。案: `--rc-diff`（終了コードが違うファイルを `RCDIFF <file> actual=<n> expected=<m>` の行と `RCDIFF-TOTAL` で足すだけ。既存の出力と終了コードは 1 byte も変えない。koruby の lead は賛成、saruby の lead は差分待ち。patch は `~/ruby/src/trials/2026-12-24-garuby-tests-doc/run_specs_rcdiff.patch`）。panic（101）はこれに出る。関門の側は panic と、新しく終了コード・例外で終わるファイルを old と比べて落とす。
 - [ ] `[P3][S]` 要旨: `tools/gc_audit.rb --check` が 37 秒かかる（12-24、load 19）。毎回の関門に入っているので、速くする。
 - [ ] `[P2][S]` 要旨: jitfuzz の残り（tools/jitfuzz/README.md）。`GARUBY_JIT_CHECK`・debug build での実行、site で変わる Symbol と `send(*array)`、Regexp / 文字列の eval、見つけた再現を tests/rb に足す仕組みが無い（旧 L44・L57 (6)）。
 - [ ] `[P2][S]` 要旨: rubyharness の runner が死ぬと garuby が孤児で残る。直す patch（`setpriv --pdeathsig KILL`）は rubyharness 側で未適用。patch は前の session の scratch にあったので、残っていなければ作り直す（旧 L508）。
@@ -227,7 +230,6 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 - user 2026-11-27「テスト中の異常な待ちは生産性を下げるので注意してください」「並列度は他のセッションも走ってるから低く行きましょう」: 関門の回し方と `JOBS` 2 は CLAUDE.md（旧 L150〜L155）。
 - user 2026-11-30「11-26 はインチキしていたのを是正したんだね」: ブロック・移動する GC・例外の `Result` の無い版の数字は目標にしない（旧 L85）。
 
-- [ ] `[P3][S]` 要旨: `("a".."c")` の literal が range_init の `<=>` を呼ばない（`NewRange` の `range_ends_ok` の近道、sem-2 12-24）。`class String; def <=>(o) = (puts :cmp; super); end; a = "a"; (a.."c")` #=> 何も出ない (expected: `cmp`)。`Range.new` は呼ぶ。
 - [ ] `[P3][S]` 要旨: jitfuzz の seed 1..200 の `interp` の差 3 件（sem-2 12-24、92ad734 の binary でも同じ、つまり今回の変更とは無関係）: seed 58（Integer を Hash と比べる）、113（Hash に `<`）、156（`KN can't be coerced into Integer`）、と timeout 2 件（105・145）。`ruby tools/jitfuzz/one.rb --garuby <binary> <seed>` で見る。
 - [ ] `[P3][S]` 要旨: `catch(:c) { p caller_locations(0).map { |k| [k.lineno, k.label] } }` の `Kernel#catch` の行が actual 196（prelude の行）/ expected は呼び出し元の行（jitfuzz の `iterate`、jit-inline2 2026-12-24。`--jit` 無しで出る）。
 - [ ] `[P3][S]` 要旨: `Array` / `String` / `Hash` に自前の `freeze` が無い（jit-inline2 2026-12-24）。`Array.instance_method(:freeze).owner` が actual `Kernel` / expected `Array`（String・Hash も同じ）。そのためトップレベルの `def freeze(a)` が優先され、`[1].freeze` が actual `NoMethodError: private method 'freeze' called` / expected は凍る。

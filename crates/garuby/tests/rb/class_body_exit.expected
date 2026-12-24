@@ -1,0 +1,40 @@
+break: nil
+breakv: 5
+next: [7, 7, 7]
+nextcond: [:v, 2, :v]
+redo: 5
+redow: [3, 3]
+ens: [9, [:a, :b, :c]]
+ensw: [9, [:a, :b, :c], nil]
+nest: [Foo::Bar, [Foo::Bar, Foo]]
+cref: [Object]
+cref2: :nope
+lambda: 5
+proc: 5
+procb: [LocalJumpError, "break from proc-closure"]
+value: [:val]
+own: [[3, 4]]
+mixed: :b
+for: 8
+forn: [1, 3]
+sret: 1
+sret2: [1, [:s, :t]]
+sret3: 11
+sret4: 12
+sret5: 13
+rescue: ["x", nil]
+vis: 1
+until: 3
+beginw: 6
+args: [1, 2]
+argsn: [[1, 2, 3]]
+:syntax
+loop: :lp
+super: 3
+hot: [3998000, 4000]
+hot2: [2]
+redef: 1
+mm: 3
+opt: []
+meth: 3
+dfn: [1]

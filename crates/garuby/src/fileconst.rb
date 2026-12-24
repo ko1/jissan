@@ -5,8 +5,8 @@ class File < IO
     LOCK_SH = 1; LOCK_EX = 2; LOCK_NB = 4; LOCK_UN = 8; NULL = "/dev/null"
     FNM_SYSCASE = 0; FNM_NOESCAPE = 1; FNM_PATHNAME = 2; FNM_DOTMATCH = 4; FNM_CASEFOLD = 8; FNM_EXTGLOB = 16; FNM_SHORTNAME = 0
   end
-  include Constants
 end
 class IO
+  include File::Constants
   SEEK_SET = 0; SEEK_CUR = 1; SEEK_END = 2; SEEK_DATA = 3; SEEK_HOLE = 4
 end

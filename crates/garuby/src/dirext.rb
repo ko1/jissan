@@ -51,8 +51,3 @@ class Dir
     0
   end
 end
-
-# There is no Encoding class: FileUtils::Entry_#entries only passes `path.encoding` on to Dir.children (which ignores it).
-class String
-  def encoding = nil
-end

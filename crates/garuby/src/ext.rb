@@ -203,7 +203,7 @@ module Kernel
   def itself = self
 
   def display(out = $stdout)
-    out.print(self)
+    out.write(self)
     nil
   end
 end
@@ -1018,11 +1018,7 @@ class Array
   end
 
   def self.try_convert(o)
-    return o if o.is_a?(Array)
-    return nil unless o.respond_to?(:to_ary, true)
-    r = o.to_ary
-    return r if r.nil? || r.is_a?(Array)
-    raise TypeError, "can't convert #{o.class} to Array (#{o.class}#to_ary gives #{r.class})"
+    __check_array_type(o)
   end
 
   def assoc(k)
@@ -1069,7 +1065,15 @@ class Array
     replace(sort_by(&b))
   end
 
-  def intersect?(o) = any? { |x| o.include?(x) }
+  def intersect?(o)
+    o = [] + o # (converts with to_ary)
+    # (as CRuby: `eql?` alone for small ones)
+    return any? { |x| o.any? { |y| __eql_opt(x, y) } } if size <= 16 && o.size <= 16
+    h = {}
+    o.each { |x| h[x] = true }
+    any? { |x| h.key?(x) }
+  end
+
   def intersection(*os) = os.inject(self) { |a, o| a & o }
   def union(*os) = os.inject(self) { |a, o| a | o }
   def difference(*os) = os.inject(self) { |a, o| a - o }

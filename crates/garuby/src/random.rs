@@ -457,7 +457,7 @@ fn random_rand(vm: &mut Vm, a: Args) -> Result {
             return rand_big(vm, s, &n, top);
         }
     }
-    let n = int_at(vm, &a, 0)?;
+    let n = to_int_at(vm, &a)?;
     if n <= 0 {
         // Read again: `to_int` may have collected.
         return invalid_argument(vm, vm.arg(&a, 0), top);
@@ -469,7 +469,7 @@ fn do_srand(vm: &mut Vm, a: &Args) -> Result {
     if a.argc > 1 {
         return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..1)", a.argc));
     }
-    let seed = if a.argc == 0 { new_seed() } else { int_at(vm, a, 0)? };
+    let seed = if a.argc == 0 { new_seed() } else { to_int_at(vm, a)? };
     let i = default_idx(vm);
     let old = vm.rng.gens[i].seed;
     vm.rng.gens[i] = Gen::new(seed);
@@ -488,8 +488,17 @@ fn gen_of(vm: &mut Vm, v: Value) -> Result<usize> {
     Ok(idx)
 }
 
+/// The first argument by `to_int` (rb_to_int, not NUM2LONG: FloatDomainError of a NaN or an Infinity).
+fn to_int_at(vm: &mut Vm, a: &Args) -> Result<i64> {
+    match vm.float_of(vm.arg(a, 0)) {
+        Some(f) if f.is_nan() => err(ClassId::FLOAT_DOMAIN_ERROR, "NaN"),
+        Some(f) if f.is_infinite() => err(ClassId::FLOAT_DOMAIN_ERROR, if f > 0.0 { "Infinity" } else { "-Infinity" }),
+        _ => int_at(vm, a, 0),
+    }
+}
+
 fn count_arg(vm: &mut Vm, a: &Args) -> Result<usize> {
-    let n = int_at(vm, a, 0)?;
+    let n = to_int_at(vm, a)?;
     if n < 0 {
         return err(ClassId::ARGUMENT_ERROR, "negative length");
     }
@@ -673,7 +682,7 @@ pub fn define_class(vm: &mut Vm, random: ClassId) {
         if a.argc > 1 {
             return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..1)", a.argc));
         }
-        let seed = if a.argc == 0 { new_seed() } else { int_at(vm, &a, 0)? };
+        let seed = if a.argc == 0 { new_seed() } else { to_int_at(vm, &a)? };
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
         let o = vm.new_object(c);
         vm.rng.gens.push(Gen::new(seed));

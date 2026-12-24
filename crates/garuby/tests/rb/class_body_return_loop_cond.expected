@@ -1,0 +1,55 @@
+a1: 2
+a2: 1
+a3: [7, nil, nil, nil, true]
+a4: 4
+a5: 5
+a6: 6
+a7: 7
+a8: 8
+a9: 9
+a10: 10
+a11: 11
+a12: [NameError, "undefined local variable or method 'zz' for class #<Class:#<Object>>"]
+a13: 13
+a14: [LocalJumpError, "unexpected return"]
+a15: :ok
+a16: 16
+a17: 17
+a18: 18
+a19: 19
+[:i, :o]
+late: [LocalJumpError, "unexpected return"]
+vis: 1
+cls: [LocalJumpError, "unexpected return"]
+clsp: [LocalJumpError, "unexpected return"]
+clm: 3
+"unexpected return"
+"unexpected return"
+w1: [1, 2, 3]
+w2: [nil, 9, nil]
+w3: [2, 5]
+w4: [1, 2, 3]
+w5: [[1, 2, 3], [1, 2, 3]]
+w6: [1, 2]
+w8: [5, [:e, :e, :e]]
+w9: [4, 4]
+1
+2
+d1: [3]
+e2: [[#<RuntimeError: a>, #<RuntimeError: a>, 1], nil]
+e3: [RuntimeError, "b"]
+e4: ["b", "a"]
+e5: [#<RuntimeError: a>]
+f1: [:n, :n, :ff, :ff]
+f2: [:r, :ff, :ff]
+f3: [:ff, :ff, :ff, :no]
+f4: [:ff, :no, :no, :no]
+rc1: #<RuntimeError: a>
+rc2: [#<RuntimeError: a>]
+rc3: [[#<RuntimeError: a>, #<RuntimeError: a>], #<RuntimeError: a>, #<RuntimeError: a>]
+rc4: [#<RuntimeError: z>, #<RuntimeError: a>]
+rc5: [#<RuntimeError: a>, nil, #<RuntimeError: a>, nil]
+rc6: [3, nil]
+rc7: [1, #<RuntimeError: a>, nil]
+rc8: [[#<RuntimeError: a>], #<RuntimeError: a>]
+ks: [[], [1], [], [], [1, 2], [{a: 1}], [1, {b: 2}], [{}], [1, {a: 2}]]

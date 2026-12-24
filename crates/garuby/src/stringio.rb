@@ -275,14 +275,15 @@ class StringIO
     else
       sep, limit = args
     end
+    return "" if limit == 0
     if @pos >= @string.bytesize
       $_ = nil
       return nil
     end
-    return "" if limit == 0
     all = @string.bytes
     rest = all[@pos, all.size]
     sepb = sep && sep.bytes
+    i = nil
     lb = if sep.nil?
            rest
          elsif sep.empty?
@@ -292,17 +293,19 @@ class StringIO
            rest = rest[lead, rest.size]
            return nil if rest.empty?
            i = find(rest, [10, 10])
-           i += 1 while i && rest[i + 2] == 10 # the newlines after it stay in the line
            i ? rest[0, i + 2] : rest
          else
            i = find(rest, sepb)
            i ? rest[0, i + sepb.size] : rest
          end
-    lb = lb[0, limit] if limit && limit > 0 && lb.size > limit
+    cut = limit && limit > 0 && lb.size > limit
+    lb = lb[0, limit] if cut
     line = lb.pack("C*")
     @pos += lb.size
+    para = sep && sep.empty?
+    @pos += 1 while para && all[@pos] == 10 # (the newlines after it are read, but not given)
     @lineno += 1
-    if chomp && sep
+    if chomp && sep && !(para && (cut || !i))
       if sep.empty?
         line = line.chomp while line.end_with?("\n")
       elsif sep == "\n"
