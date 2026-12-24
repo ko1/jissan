@@ -166,14 +166,15 @@ CRuby の `rb_str_append` や `rb_hash_aset` は、利用者が `String#<<` や 
 
 - `RBASIC(obj)->flags` のように object の中を直接読む拡張は build で落ちる。
 - `RARRAY_PTR` への書き込みは届かない（3 章）。
-- `rb_thread_call_without_gvl` は、いまは普通に呼ぶだけ（int-1 と束 6 の後に作る）。
 - `Method` でない所の違いは `cext/test/known-diff.txt`。
 - 8 個を超える引数の `rb_funcall` の途中で止めた Fiber を捨てると、その引数の列（1 つ 8 byte）は返らない（Rust の stack の上の `Vec`）。8 個までは漏れない。
 - `rb_integer_pack` / `rb_integer_unpack` の `nails` は NotImplementedError（黙って違う値を返さない）。
 - `rb_block_proc` は呼ぶたびに別の Proc（`==` は真）。`rb_iter_break` は `rb_block_call` の block の中でだけ使える（C の method が、自分を囲む Ruby の block の loop を抜けることはできない）。
 - 拡張が `rb_protect` の後に例外を消さずに戻ると、CRuby は（`rescue` の外で）`$!` にそれを見せる。garuby は消す: 残すと、後で `rb_errinfo` を見る拡張（sqlite3 の `step`）が古い例外を投げ直す。
+- `rb_thread_call_without_gvl` は普通に呼び、戻ってから signal を見る。`ubf` は呼ばない（4 章）。
+- `rb_ractor_make_shareable` は配列・Hash の鍵と値・Struct・インスタンス変数を全部たどって凍結するが、共有できないもの（Proc・IO など）を断らない（CRuby は Ractor::IsolationError / Ractor::Error）。
+- `rb_io_check_readable` / `writable` は descriptor の開き方（`fcntl`）で決める。両方できる descriptor を片方だけの mode の IO にしたとき（`IO.new(fd, "r")`）は通ってしまう。`rb_io_t` の `mode` はいつも読み書き。io-2 が入ったら本物の mode から取る。
 - `rb_str_locktmp` は二重の lock を断るだけで、garuby の method は lock を見ない。
-- 整数以外の Range の反復（`rb_define_method` の `succ` を使うもの、Date の範囲）は garuby 本体にまだ無い。
 - encoding の API（`rb_enc_*`）は garuby の encoding（docs/encoding.md）をそのまま使う。`rb_encoding *` は CRuby の番号 + 1 で、中の field は読めない。coderange は「C が書いたかもしれない」所（`rb_str_modify`・`rb_str_set_len`・`rb_str_modify_expand`・`ENC_CODERANGE_CLEAR` / `SET`）で不明に戻し、`ENC_CODERANGE` は分かっているときだけ答える。CRuby と同じで、これらを呼ばずに番地から書く拡張では古いままになる。文字コードの変換は `String#encode` にあるものだけ（EUC-JP・Shift_JIS などへの変換は無い）。
 
 ## 8. 実測
@@ -240,3 +241,18 @@ Thread・IO の関数には、名前はあるが中身が仮のものがある�
 
 素・`--jit`（閾値 1）・小さいヒープ + poison・GC stress（17 回に 1 回）+ fresh-ranges の 4 通り。8 種類の使い方（digest・json・psych・bigdecimal・date・cipher・sqlite3 の select とエラー）をそれぞれ 3 万回くり返しても RSS は増えない（32〜55 MB）。
 railsbench は、これらを使い、正規表現・Thread・IO などを当て木で補った形（trials 2026-12-24-garuby-rails-gap の `shimgate`）で、102 route の応答が CRuby 4.0.10 と一致した。
+
+## 9. 段 3 の引き継ぎ
+
+**要る関数の一覧の出し方**: `cext/test/coverage.sh GARUBY tables/capi-symbols.tsv`（表は trials 2026-12-24-garuby-rails-gap）が、拡張ごとに「n of m」と足りない名前を出す。表は CRuby で build した `.so` の `nm` なので、garuby の header では要らない名前（`rb_gc_writebarrier`・`rb_errno_ptr`・`ruby_strtod` など、CRuby の header の macro が展開するもの）が混じる。最後は `build-ext.sh` に recipe を足して build し、compile と link の失敗を見る（link は通っても、読み込みの `RTLD_NOW` で未定義が分かる）。`gcx_*` の表を増やすときは、`gcext.c` の `GCX_API` と `api.rs` の `api!` に同じ順・同じ名前で足す（読み込み時に比べる。型は比べない）。
+
+**拡張ごとの落とし穴**:
+
+- `-DHAVE_...` は、その gem の `extconf.rb` と、CRuby で install したときの `mkmf.log` / `Makefile` から取る。足りないと別の道の C になる（json 2.17 は `HAVE_CPUID_H` が無いと build できない）。gem の Ruby の側と C の側の版を揃える（json は `JSON_GEM`）。
+- socket: `internal.h` などの内部の header を読む。`rb_io_t` の中身（`fd`・`mode`・`tied_io_for_writing`）と `rb_fd_*`・`rb_native_cond_*`・thread の関数、約 40。io-2 の IO の上に作る。`openssl.rb` は `require "socket"` するので、いまは骨組み（`cext/test/stage2/stub/`）。
+- zlib: `rb_econv_*`（`Encoding::Converter`、enc の段 2）が要る。使わない道だけなら、呼ばれたら NotImplementedError を投げる関数で足りる。
+- io/console・io/nonblock・etc: `rb_io_descriptor`・`rb_io_getbyte` など IO の関数。etc は `rb_errno_ptr` だけ（header の側で要らない）。
+- nokogiri: 自前の libxml2 / libxslt の静的 library を link する（gem の `ports/`）。`rb_data_type_t` の親子と、C の callback から Ruby を呼ぶ形が多い。GC stress を先に流す。
+- monitor・stringio・strscan は garuby 自身のものを使う。strscan は Onigmo の構造体を直接触るので作らない。
+
+**試験の足し方**: 関数ごとの試験は `cext/test/review/NAME.c` と `NAME.rb`（1 行 1 件の `label: 値`。CRuby でも build して出力を比べ、6 通り中の 4 通りで流れる）。拡張は `build-ext.sh` の recipe と `cext/test/stage2/NAME.rb`、`run.sh` の `two` に名前。garuby 本体の不足による違いだけ、理由を付けて `known-diff.txt` に書く。直した所は、わざと壊した版で試験が落ちることを 1 回確かめる。最後に `CHECKING=1`（検査 build、呼び出しごとの GC）と `shimgate`。メモリは同じ操作を数万回くり返して RSS を見る。
