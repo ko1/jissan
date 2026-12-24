@@ -4,7 +4,7 @@ garuby is a Ruby implementation in Rust: an interpreter on an SSA-based register
 JIT compiler to x86-64 with a backend of its own, and a precise moving GC.
 
 ```
-Ruby -> prism AST -> BASSAN (SSA) -> OBASSAN (bytecode)        the interpreter
+Ruby -> prism AST -> BASSAN (SSA) -> OBASSAN (bytecode)        OBVM, the interpreter
                           |
                           v
                      KASSAN (guards, typed ops, snapshots)      the optimizer works here
@@ -161,6 +161,7 @@ Switches that make rare paths common: `GARUBY_GC_STRESS=1` (collect at every all
 JISSAN: JIT Interpreter with Static Single Assignment and Native compilation, the framework.
 BASSAN: Block-Argument Static Single Assignment Notation.
 OBASSAN: Ordered Bytecode Allocated from Static Single Assignment Notation.
+OBVM: OBASSAN Virtual Machine, the interpreter.
 KASSAN: Knowledge-Annotated Static Single Assignment Notation.
 TOSSAN: Target-Oriented Static Single Assignment Notation.
 garuby: Grand Ancestor Ruby.

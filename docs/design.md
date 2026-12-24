@@ -14,7 +14,8 @@ JISSAN は、SSA-based register virtual machine と従来型の JIT compiler を
 |---|---|---|
 | JISSAN | JIT Interpreter with Static Single Assignment and Native compilation | 言語処理系フレームワーク |
 | BASSAN | Block-Argument Static Single Assignment Notation | プログラムの正準の表現。block argument 形式の SSA の IR（実行はしない） |
-| OBASSAN | Ordered Bytecode Allocated from Static Single Assignment Notation | BASSAN から作るバイトコード。インタプリタが動かす（`code.rs`、`--dump-code`） |
+| OBASSAN | Ordered Bytecode Allocated from Static Single Assignment Notation | BASSAN から作るバイトコード。OBVM が動かす（`code.rs`、`--dump-code`） |
+| OBVM | OBASSAN Virtual Machine | OBASSAN を動かすインタプリタ（`vm.rs`。user 2026-12-25「OBVM がいいな」）。JIT の作る機械語は含まない（フレームとヒープは共有する） |
 | KASSAN | Knowledge-Annotated Static Single Assignment Notation | JIT の HIR（guard・型つき演算・deopt の状態。docs/jit.md 2.2。user 2026-12-22） |
 | TOSSAN | Target-Oriented Static Single Assignment Notation | JIT の LIR（機械語のすぐ上。docs/jit.md 2.3。user 2026-12-22） |
 | garuby | Grand Ancestor Ruby | Ruby 処理系 |
@@ -63,7 +64,7 @@ ASTro 系との対応関係は以下の通り。
     OBASSAN（バイトコード）        KASSAN（HIR: guard・型つき演算・snapshot）
         |                             |   pass (jit/opt/): 型・再定義 guard・定数・不要コード・Float の表現
         v                             v
-    Interpreter (vm.rs)            TOSSAN（LIR、crates/jissan）
+    OBVM（インタプリタ、vm.rs）    TOSSAN（LIR、crates/jissan）
                                       |   レジスタ割り当て、x86-64 の emitter
                                       v
                                    機械語
