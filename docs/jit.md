@@ -1245,7 +1245,8 @@ it there and other bodies pay nothing) reserves `NATIVE_ROOM` (4096) registers p
 and sets `ec.jit_limit` to the address of the last record a native call may be made from:
 `min(MAX_FRAMES - 1, n - 1 + room / SMALL_FRAME)` (each native callee has at most
 `SMALL_FRAME` registers).  Past it the call is the send, and the interpreter raises
-SystemStackError as ever (same message, same depth: tests/rb/jit_calls.rb 9) or grows the
+SystemStackError as ever (same message, same depth: tests/rb/jit_calls.rb 9), runs the handlers of a signal
+(which makes the limit 0: docs/interrupts.md; the word is `Vm::ints.jit_limit` since), or grows the
 registers.  The limit is the context's (a Fiber has its own) and is restored on return.  This
 decides todo "stage 3: the length of `regs`": (b), one compare, with the initialized end and
 the frame limit folded into one address.
@@ -1849,7 +1850,8 @@ is the pc of that op.  A loop's body is in no cell and is never called natively 
 is false): it is entered only by its op, in a frame the interpreter runs.  Its guards
 before the loop leave at the `loop_head`'s pc; `jit_exit` then puts the frame's pc after
 the op, so that the interpreter does one turn before the op enters again.  `Leave` exits
-are not counted against the body and teach the profile nothing.  A loop has up to
+are not counted against the body and teach the profile nothing, nor are those of `Poll`, by which
+a loop is left when a signal came (docs/interrupts.md 4).  A loop has up to
 `MAX_BODIES` bodies (`Jit::loop_bodies`), as a function; given up or invalidated, its op
 counts again from 0, and after the last body it becomes a jump over itself (`loop_off`).
 A body retired because a callee got machine code (`jit_late`) or because the frame format

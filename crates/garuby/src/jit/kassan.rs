@@ -183,6 +183,10 @@ pub enum Kassan {
     /// (docs/jit.md 5.11) ends, and the interpreter goes on.  Not a failed assumption: the exit
     /// is not counted against the body.
     Leave { state: Value },
+    /// Once a turn of a loop: leaves by `state` if an interrupt is pending (docs/interrupts.md), and
+    /// the interpreter runs the handlers.  Machine code never goes on after one.  Not counted
+    /// against the body.
+    Poll { state: Value },
     /// The BASSAN instruction number `inst` (`LowerMap::inst`), done by the interpreter's code
     /// for its op on the frame in memory.  `uses`: the values the interpreter reads from their
     /// registers for it (in a `Try`: also what the handler's path reads).
@@ -515,7 +519,7 @@ use Kassan::*;
 impl Kassan {
     pub fn state(&self) -> Option<Value> {
         match *self {
-            GuardFixnum { state, .. } | GuardFlonum { state, .. } | GuardNotRedefined { state, .. } | FixnumArith { state, .. } | FloatArith { state, .. } | IntToFloat { state, .. } | Call { state, .. } | Attr { state, .. } | Leave { state } => Some(state),
+            GuardFixnum { state, .. } | GuardFlonum { state, .. } | GuardNotRedefined { state, .. } | FixnumArith { state, .. } | FloatArith { state, .. } | IntToFloat { state, .. } | Call { state, .. } | Attr { state, .. } | Leave { state } | Poll { state } => Some(state),
             NumToFloat { state, .. } | GuardIs { state, .. } | GuardMethod { state, .. } | GuardCref { state, .. } | FloatUn { state, .. } | FloatToInt { state, .. } => Some(state),
             GuardClass { state, .. } | GuardRoom { state, .. } | Heap { state, .. } | Bail { state } | Ivar { state, .. } | Keep { state } | GuardShape { state, .. } => Some(state),
             _ => None,
@@ -534,7 +538,7 @@ impl Inst for Kassan {
             NumToFloat { dst: d, .. } | FloatUn { dst: d, .. } | FloatToInt { dst: d, .. } | LoadConst { dst: d, .. } => Some(d),
             Interp { dst, .. } | Heap { dst, .. } | Ivar { dst, .. } => dst,
             Finish { dst, .. } | IterMore { dst, .. } | IterElem { dst, .. } | IterNext { dst, .. } | IterNew { dst, .. } => Some(dst),
-            GuardFixnum { .. } | GuardFlonum { .. } | GuardNotRedefined { .. } | GuardIs { .. } | GuardMethod { .. } | GuardCref { .. } | Leave { .. } | GuardClass { .. } | GuardRoom { .. } | CountRun { .. } | Bail { .. } | IterPush { .. } | Keep { .. } | GuardShape { .. } => None,
+            GuardFixnum { .. } | GuardFlonum { .. } | GuardNotRedefined { .. } | GuardIs { .. } | GuardMethod { .. } | GuardCref { .. } | Leave { .. } | GuardClass { .. } | GuardRoom { .. } | CountRun { .. } | Bail { .. } | IterPush { .. } | Keep { .. } | GuardShape { .. } | Poll { .. } => None,
         }
     }
     fn def_mut(&mut self) -> Option<&mut Value> {
@@ -543,7 +547,7 @@ impl Inst for Kassan {
             NumToFloat { dst: d, .. } | FloatUn { dst: d, .. } | FloatToInt { dst: d, .. } | LoadConst { dst: d, .. } => Some(d),
             Interp { dst, .. } | Heap { dst, .. } | Ivar { dst, .. } => dst.as_mut(),
             Finish { dst, .. } | IterMore { dst, .. } | IterElem { dst, .. } | IterNext { dst, .. } | IterNew { dst, .. } => Some(dst),
-            GuardFixnum { .. } | GuardFlonum { .. } | GuardNotRedefined { .. } | GuardIs { .. } | GuardMethod { .. } | GuardCref { .. } | Leave { .. } | GuardClass { .. } | GuardRoom { .. } | CountRun { .. } | Bail { .. } | IterPush { .. } | Keep { .. } | GuardShape { .. } => None,
+            GuardFixnum { .. } | GuardFlonum { .. } | GuardNotRedefined { .. } | GuardIs { .. } | GuardMethod { .. } | GuardCref { .. } | Leave { .. } | GuardClass { .. } | GuardRoom { .. } | CountRun { .. } | Bail { .. } | IterPush { .. } | Keep { .. } | GuardShape { .. } | Poll { .. } => None,
         }
     }
     fn operands(&self, f: &mut dyn FnMut(Value)) {
@@ -562,7 +566,7 @@ impl Inst for Kassan {
                 f(v);
                 f(state);
             }
-            GuardNotRedefined { state, .. } | GuardMethod { state, .. } | GuardCref { state, .. } | Call { state, .. } | Leave { state } => f(state),
+            GuardNotRedefined { state, .. } | GuardMethod { state, .. } | GuardCref { state, .. } | Call { state, .. } | Leave { state } | Poll { state } => f(state),
             FixnumArith { a, b, state, .. } | FloatArith { a, b, state, .. } => {
                 f(a);
                 f(b);
@@ -623,6 +627,7 @@ impl Inst for Kassan {
                 write!(f, "{dst} = float_{op} {a}, {b} or interp #{inst} [{}]", list(uses))
             }
             Leave { state } => write!(f, "leave @{state}"),
+            Poll { state } => write!(f, "poll @{state}"),
             GuardClass { v, class, guard, state } => write!(f, "guard_class {v}, {class} ({guard:?}) @{state}"),
             GuardRoom { depth, state } => write!(f, "guard_room {depth} @{state}"),
             CountRun { counter } => write!(f, "count_run n{counter}"),
@@ -736,8 +741,8 @@ fn chain(k: &Kfunc, s: &Snap, bad: &mut dyn FnMut(&str)) {
             bad("has a block's frame over one that was given none");
         }
         // (only the function compiled has the cursor of an iterator)
-        if matches!(f.kind, FrameKind::Iter { .. }) && (n != 0 || s.frames.len() < 2 || !s.entries.iter().any(|e| e.frame == 1 && e.slot == 1)) {
-            bad("has an iterator's frame without its turn or its block");
+        if matches!(f.kind, FrameKind::Iter { .. }) && (n != 0 || !s.entries.iter().any(|e| e.frame == 1 && e.slot == 1)) {
+            bad("has an iterator's frame without its turn");
         }
         // (the register of the result may be the environment's, which is read before; the
         // value of an iterator's block goes to no register)
@@ -913,7 +918,7 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
                 FloatOrInterp { a, b, uses: l, .. } | Attr { recv: a, arg: b, uses: l, .. } => [a, b].iter().chain(l.get(&f.pool)).for_each(|v| value(*v)),
                 Snapshot { vals: l, .. } | Interp { uses: l, .. } | Call { uses: l, .. } | Heap { uses: l, .. } | Ivar { uses: l, .. } | Finish { vals: l, .. } => l.get(&f.pool).iter().for_each(|v| value(*v)),
                 GuardClass { v, .. } | GuardShape { v, .. } => value(v),
-                Const(..) | LoadConst { .. } | GuardNotRedefined { .. } | GuardMethod { .. } | GuardCref { .. } | Leave { .. } | GuardRoom { .. } | CountRun { .. } | Bail { .. } | Keep { .. } => {}
+                Const(..) | LoadConst { .. } | GuardNotRedefined { .. } | GuardMethod { .. } | GuardCref { .. } | Leave { .. } | GuardRoom { .. } | CountRun { .. } | Bail { .. } | Keep { .. } | Poll { .. } => {}
             }
             if matches!(inst, Leave { .. }) && (i + 1 != b.insts.len() || !matches!(b.term, Term::Unreachable)) {
                 errs.push(format!("{at}: a leave that does not end its block"));

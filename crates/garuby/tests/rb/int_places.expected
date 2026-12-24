@@ -1,0 +1,19 @@
+while: [79800, 4]
+method: [79800, 8]
+times: [79800, 12]
+map: [159600, 16]
+each: [79800, 20]
+float: [1339.864989, 24]
+yield: [79800, 28]
+raise in while: ["from the handler", 200]
+ensure: [300, :rescued]
+in ensure: [:body, :e1, :rescued]
+in initialize: [59900, 32]
+times stopped: [0, 100, 200, :s]
+map stopped: [333, :s]
+handler throws: 42
+handler in handler: [:a, [:b, true], 1]
+ivar changed by the handler: 150
+redefinition by the handler: 10100
+shape changed by the handler: [200, [:@a, :@z]]
+frozen by the handler: [100, 99]

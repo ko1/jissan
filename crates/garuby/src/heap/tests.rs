@@ -582,7 +582,7 @@ fn buf_growth_and_collections() {
 }
 
 fn proc_data(self_v: Value, env: Value, outer: Value) -> ProcData {
-    ProcData { self_v, env, outer, home: u64::MAX, func: FuncId(3), method: Some((ClassId(60), Sym(4))), cref: 5, brk: 6, sym: Some(Sym(7)), lambda: true }
+    ProcData { self_v, env, outer, home: u64::MAX, func: FuncId(3), method: Some((ClassId(60), Sym(4))), cref: 5, brk: 6, sym: Some(crate::insn::SymKey::new(Sym(7))), lambda: true, place: 0, self_class: crate::vm::NO_CLASS }
 }
 
 #[test]
@@ -601,7 +601,7 @@ fn environments_and_inline_kinds() {
         m.collect();
         let p = m.roots[0];
         let d = *m.heap.proc(p).unwrap();
-        assert_eq!((d.home, d.func, d.method, d.cref, d.brk, d.sym, d.lambda, d.outer), (u64::MAX, FuncId(3), Some((ClassId(60), Sym(4))), 5, 6, Some(Sym(7)), true, Value::NIL));
+        assert_eq!((d.home, d.func, d.method, d.cref, d.brk, d.sym, d.lambda, d.outer), (u64::MAX, FuncId(3), Some((ClassId(60), Sym(4))), 5, 6, Some(crate::insn::SymKey::new(Sym(7))), true, Value::NIL));
         let (begin, end, excl) = m.heap.range(d.self_v).unwrap();
         assert_eq!((m.heap.float(begin), end, excl), (Some(1e300), d.env, true));
         assert_eq!((m.heap.shape(begin), m.heap.shape(d.self_v), m.heap.shape(p)), (SHAPE_FROZEN | SHAPE_SIDE, SHAPE_FROZEN | SHAPE_SIDE, SHAPE_SIDE));
@@ -636,7 +636,7 @@ fn method_binding_fiber() {
             // One pointer for both sides: Miri gives a function another address each time it is taken.
             let f0: crate::vm::Builtin = builtin;
             let entry = crate::vm::Method::Builtin(f0, -1, ClassId(70), Sym(8));
-            let me = m.heap.new_method(ClassId::METHOD, &MethodData { recv: m.roots[0], entry, at: usize::MAX, owner: ClassId(71), mid: Sym(9), from: ClassId(72) });
+            let me = m.heap.new_method(ClassId::METHOD, &MethodData { recv: m.roots[0], entry, at: 0, owner: ClassId(71), mid: Sym(9), from: ClassId(72) });
             m.roots[0] = me;
             for (i, name) in ["env", "self", "blk"].iter().enumerate() {
                 let s = m.new_string(name);
@@ -655,7 +655,7 @@ fn method_binding_fiber() {
                 m.collect();
             }
             let d = m.heap.method(m.roots[0]).unwrap();
-            assert_eq!((m.heap.string(d.recv), d.at, d.owner, d.mid, d.from), (Some(&b"recv"[..]), usize::MAX, ClassId(71), Sym(9), ClassId(72)));
+            assert_eq!((m.heap.string(d.recv), d.at, d.owner, d.mid, d.from), (Some(&b"recv"[..]), 0, ClassId(71), Sym(9), ClassId(72)));
             assert!(matches!(d.entry, crate::vm::Method::Builtin(f, -1, ClassId(70), Sym(8)) if std::ptr::fn_addr_eq(f, f0)));
             let d = m.heap.binding(m.roots[1]).unwrap();
             assert_eq!((m.heap.string(d.env), m.heap.string(d.self_v), m.heap.string(d.blk)), (Some(&b"env"[..]), Some(&b"self"[..]), Some(&b"blk"[..])));

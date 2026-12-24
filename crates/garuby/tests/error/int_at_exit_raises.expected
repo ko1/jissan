@@ -1,0 +1,5 @@
+int_at_exit_raises.rb:3:in 'Kernel#throw': uncaught throw :q (UncaughtThrowError)
+	from int_at_exit_raises.rb:3:in 'block in <main>'
+int_at_exit_raises.rb:2:in 'block in <main>': y (RuntimeError)
+last
+int_at_exit_raises.rb:4:in '<main>': x (RuntimeError)

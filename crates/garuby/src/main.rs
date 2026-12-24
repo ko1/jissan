@@ -1,8 +1,8 @@
-use garuby::{compile, prism, vm};
+use garuby::{compile, prism, signal_os, vm};
 use std::os::unix::ffi::OsStringExt;
 use std::process::exit;
 
-const USAGE: &str = "usage: garuby [--dump | --dump-code] [--no-opt] [--jit] [-I DIR]... [-r LIB]... (FILE | -e SOURCE) [ARGUMENT...]\n  -I DIR       put DIR before the others in $LOAD_PATH (as CRuby: -IDIR too, several in order)\n  -r LIB       require LIB before the script (as CRuby: -rLIB too, several in order)\n  --dump       print the BASSAN code instead of running it\n  --dump-code  print the linear code the interpreter runs\n  --no-opt     compile without the opt_* instructions: their sends instead (also GARUBY_NO_OPT=1)\n  --jit        compile the functions called often to machine code (also GARUBY_JIT=1)\n  --jit-threshold=N  the calls, or loop turns, before a function is compiled (default 30; also GARUBY_JIT_THRESHOLD=N); only with --jit\n  --jit-code-size=N  MiB of machine code (default 64); --jit-dump=kassan,tossan,asm  print what is compiled (to stderr)\n  GARUBY_JIT_STATS=1 (2: all counters) reports at the end; GARUBY_JIT_EXIT_STRESS=N takes every N-th side exit\n  GARUBY_JIT_EXIT_LIMIT=N  a side exit taken N times: its function is compiled again (default 100, twice that each time, 3 times in all; 0: never)\n  GARUBY_JIT_HEAP=0  heap reads and writes by helpers, not in line (docs/jit.md 5.14)";
+const USAGE: &str = "usage: garuby [--dump | --dump-code] [--no-opt] [--jit] [-I DIR]... [-r LIB]... (FILE | -e SOURCE) [ARGUMENT...]\n  -I DIR       put DIR before the others in $LOAD_PATH (as CRuby: -IDIR too, several in order)\n  -r LIB       require LIB before the script (as CRuby: -rLIB too, several in order)\n  --dump       print the BASSAN code instead of running it\n  --dump-code  print the linear code the interpreter runs\n  --no-opt     compile without the opt_* instructions: their sends instead (also GARUBY_NO_OPT=1)\n  --jit        compile the functions called often to machine code (also GARUBY_JIT=1)\n  --jit-threshold=N  the calls, or loop turns, before a function is compiled (default 30; also GARUBY_JIT_THRESHOLD=N); only with --jit\n  --jit-code-size=N  MiB of machine code (default 64); --jit-dump=kassan,tossan,asm  print what is compiled (to stderr)\n  GARUBY_JIT_STATS=1 (2: all counters) reports at the end; GARUBY_JIT_EXIT_STRESS=N takes every N-th side exit\n  GARUBY_JIT_EXIT_LIMIT=N  a side exit taken N times: its function is compiled again (default 100, twice that each time, 3 times in all; 0: never)\n  GARUBY_INT_STRESS=N  every N-th check an interrupt comes (docs/interrupts.md)\n  GARUBY_JIT_HEAP=0  heap reads and writes by helpers, not in line (docs/jit.md 5.14)";
 
 fn main() {
     let (mut dump, mut dump_code, mut source) = (false, false, None);
@@ -55,6 +55,7 @@ fn main() {
             }
         }
     }
+    garuby::interrupt::stress_from_env().unwrap_or_else(|e| die(&format!("garuby: {e}")));
     let Some((file, src)) = source else { die(USAGE) };
 
     // A Ruby call from Ruby takes no native stack (docs/frames.md), but Rust calling Ruby (a
@@ -113,7 +114,7 @@ fn main() {
             }
             for u in units {
                 for (i, s) in u.sites.iter().enumerate() {
-                    println!("; site{}: :{}, {} arguments{}", u.first_site as usize + i, s.mid.name(), s.args.len, if s.vcall { ", vcall" } else { "" });
+                    println!("; site{}: :{}, {} arguments{}", u.first_site as usize + i, s.mid.name(), s.args.len, if s.form.vcall() { ", vcall" } else { "" });
                 }
             }
         }
@@ -140,41 +141,23 @@ fn main() {
         }
         r.map(|_| ())
     };
-    let r = std::thread::Builder::new().stack_size(STACK_BYTES).spawn(run).unwrap().join().unwrap();
+    // The interpreter's thread alone takes signals (`Vm::signals_start` lets them in).
+    signal_os::block(true);
+    let interpreter = std::thread::Builder::new().stack_size(STACK_BYTES).spawn(run).unwrap();
+    // Nor does this one take those of faults: `Process.kill(:SEGV, $$)` is for the thread that calls it.
+    signal_os::block_all();
+    let r = interpreter.join().unwrap();
     if let Err(e) = r {
-        if let Some(code) = e.exit_status {
-            exit(code);
+        if e.reported {
+            eprintln!("{}", e.text(&file));
         }
-        let causes = e.causes.iter().map(|c| "\n".to_string() + &printed(c, &file));
-        let out: String = std::iter::once(printed(&e, &file)).chain(causes).collect();
-        die(&out);
-    }
-}
-
-/// As CRuby prints it: the innermost frame with the message, then the callers, the middle of a
-/// SystemStackError's long backtrace left out.
-fn printed(e: &garuby::vm::Uncaught, file: &str) -> String {
-    let first = e.backtrace.first().map_or(file, |s| s.as_str());
-    let mut out = if e.msg.is_empty() && e.class == "RuntimeError" {
-        format!("{first}: unhandled exception")
-    } else {
-        // CRuby puts "(Class)" after the first line of a multi-line message.
-        let (line1, more) = e.msg.split_once('\n').unwrap_or((&e.msg, ""));
-        let more = more.strip_suffix('\n').unwrap_or(more);
-        if more.is_empty() { format!("{first}: {line1} ({})", e.class) } else { format!("{first}: {line1} ({})\n{more}", e.class) }
-    };
-    let rest = e.backtrace.get(1..).unwrap_or(&[]);
-    let (head, tail) = if rest.len() > 12 && e.class == "SystemStackError" { (&rest[..8], &rest[rest.len() - 4..]) } else { (rest, &rest[..0]) };
-    for b in head {
-        out += &format!("\n\tfrom {b}");
-    }
-    if !tail.is_empty() {
-        out += &format!("\n\t ... {} levels...", rest.len() - 12);
-        for b in tail {
-            out += &format!("\n\tfrom {b}");
+        if let Some(s) = e.signal {
+            // As CRuby: the process ends by the signal, or with 1 if that ends none.
+            signal_os::end_by(s);
+            exit(1);
         }
+        exit(e.exit_status.unwrap_or(1));
     }
-    out
 }
 
 fn die(msg: &str) -> ! {

@@ -1,0 +1,23 @@
+NameError
+NameError
+NameError
+NoMethodError
+[:Rn, :An]
+[:Rn, :An]
+:k
+true
+"#<Method: A#m()"
+NameError
+NoMethodError
+:An
+[:Rn, :An]
+method 'm' not defined in #<refinement:A@R>
+:back
+NameError
+NoMethodError
+NoMethodError
+:U
+:U
+:U
+:U
+"method"

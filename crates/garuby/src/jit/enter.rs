@@ -156,6 +156,14 @@ pub(crate) extern "sysv64" fn jit_count(vm: *mut Vm, n: u64) -> u64 {
     0
 }
 
+/// Interrupt stress (`Vm::int_stress_tick`), at a loop's turn.
+pub(crate) extern "sysv64" fn jit_int_stress(vm: *mut Vm) -> u64 {
+    // J4: as `jit_op`.
+    let vm = unsafe { &mut *vm };
+    vm.int_stress_tick();
+    0
+}
+
 /// Exit stress (`Vm::jit_stress`).
 pub(crate) extern "sysv64" fn jit_stress(vm: *mut Vm) -> u64 {
     // J4: as `jit_op`.

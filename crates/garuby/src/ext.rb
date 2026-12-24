@@ -37,48 +37,32 @@ module Process
   def self.exit(*args) = Kernel.exit(*args)
   def self.exit!(*args) = Kernel.exit!(*args)
   def self.abort(*args) = Kernel.abort(*args)
+
+  # (signals.rs has the real one: `__define_signals`)
+  def kill(*) = nil
 end
 
 module Signal
   LIST = {"EXIT" => 0, "HUP" => 1, "INT" => 2, "QUIT" => 3, "ILL" => 4, "TRAP" => 5, "ABRT" => 6, "IOT" => 6, "FPE" => 8, "KILL" => 9, "BUS" => 7, "SEGV" => 11, "SYS" => 31, "PIPE" => 13, "ALRM" => 14, "TERM" => 15, "URG" => 23, "STOP" => 19, "TSTP" => 20, "CONT" => 18, "CHLD" => 17, "CLD" => 17, "TTIN" => 21, "TTOU" => 22, "IO" => 29, "XCPU" => 24, "XFSZ" => 25, "VTALRM" => 26, "PROF" => 27, "WINCH" => 28, "USR1" => 10, "USR2" => 12, "PWR" => 30, "POLL" => 29}.freeze
 
-  def self.list = LIST.dup
+  private_constant :LIST
 
-  def self.signame(n)
-    n = n.to_int if !n.is_a?(Integer) && n.respond_to?(:to_int)
-    raise TypeError, "no implicit conversion of #{n.class} into Integer" unless n.is_a?(Integer)
-    LIST.key(n)
-  end
+  def self.list = LIST.dup
 end
 
 class SignalException < Exception
   attr_reader :signo
 
   def initialize(*args)
-    raise ArgumentError, "wrong number of arguments (given 0, expected 1)" if args.empty?
-    sig = args[0]
-    if !sig.is_a?(String) && !sig.is_a?(Symbol) && (sig.is_a?(Integer) || sig.respond_to?(:to_int))
-      raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 1..2)" if args.size > 2
-      signo = sig.to_int
-      raise ArgumentError, "invalid signal number (#{signo})" if signo < 0 || signo > 64
-      name = args[1] || "SIG#{Signal.signame(signo)}"
-    else
-      raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 1)" if args.size > 1
-      str = sig.to_s
-      key = str.start_with?("SIG") ? str[3..] : str
-      signo = key == "EXIT" ? nil : Signal::LIST[key]
-      raise ArgumentError, "unsupported signal 'SIG#{key}'" unless signo
-      name = "SIG#{key}"
-    end
-    @signo = signo
-    super(name)
+    @signo, message = __signal_exception(*args)
+    super(message)
   end
 
   def signm = message
 end
 
 class Interrupt < SignalException
-  def initialize(msg = "Interrupt") = super(2, msg)
+  def initialize(msg = nil) = super(2, msg)
 end
 
 class Exception
@@ -170,14 +154,15 @@ module Kernel
   end
 
   def sleep(secs = nil)
-    if secs.nil?
-      # Nothing (no threads, no signals) could wake it.
-      raise NotImplementedError, "sleep without a timeout"
-    end
+    return __sleep(nil) if secs.nil?
     raise TypeError, "can't convert #{secs.class} into time interval" unless secs.is_a?(Numeric)
     raise ArgumentError, "time interval must not be negative" if secs < 0
     __sleep(secs.to_f)
   end
+
+  def trap(*) = nil
+
+  private def __trap_eval(src) = eval(src, TOPLEVEL_BINDING)
 
   def printf(*args)
     return nil if args.empty?
@@ -199,6 +184,8 @@ module Kernel
 
   # Private Kernel methods that are also Kernel's own (CRuby: module_function).
   module_function :exit, :exit!, :abort, :sleep, :catch, :throw, :printf, :putc, :Hash
+
+  __define_signals
 
   def itself = self
 
@@ -1428,9 +1415,12 @@ class Enumerator
 
     undef_method :next, :peek, :next_values, :peek_values, :feed
     # Not an enumerator inside (CRuby's enumerator_ptr): with a block these raise (Chain differs without one, enumx.rb).
-    %i[each_with_index each_with_object with_index with_object].each do |m|
-      define_method(m) { |*a, &b| b ? raise(TypeError, "wrong argument type product (expected enumerator)") : super(*a) }
-    end
+    # (one by one: this runs when a signal or `exit` first needs a class of this file, and the program may have
+    # an `Array#each` of its own)
+    def each_with_index(*a, &b) = b ? raise(TypeError, "wrong argument type product (expected enumerator)") : super
+    def each_with_object(*a, &b) = b ? raise(TypeError, "wrong argument type product (expected enumerator)") : super
+    def with_index(*a, &b) = b ? raise(TypeError, "wrong argument type product (expected enumerator)") : super
+    def with_object(*a, &b) = b ? raise(TypeError, "wrong argument type product (expected enumerator)") : super
 
     def each(&blk)
       return to_enum(:each) { size } unless blk

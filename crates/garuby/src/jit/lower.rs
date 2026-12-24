@@ -180,6 +180,15 @@ impl Lower<'_> {
         }
     }
 
+    /// Leaves by `e` if an interrupt is pending.
+    fn poll(&mut self, b: Block, e: ExitId) {
+        let flag = Mem::new(Pin::Vm, self.h.layout.vm_int_flag);
+        self.f.effect(b, Op::Guard(Test::CmpMem(Cond::Eq, Opnd::Imm(0), flag), e));
+        if self.h.int_stress != 0 {
+            self.f.effect(b, Op::CallRt { helper: self.h.int_stress, args: vec![Pin::Vm.into()] });
+        }
+    }
+
     /// A block that leaves by `e`.
     fn leaving(&mut self, e: ExitId) -> Block {
         let b = self.f.block();
@@ -210,6 +219,10 @@ impl Lower<'_> {
             return Ok(());
         }
         let op = self.code.ops[self.map.inst_pc[inst as usize] as usize].get().unfused();
+        // (the `Poll` before it is the check)
+        if matches!(op, crate::code::Op::CheckInts(_)) {
+            return Ok(());
+        }
         self.interp_call(b, inst, uses, steps(op))?;
         if let Some(d) = dst && self.uses[d.index()] > 0 {
             let t = self.new_val(d, false)?;
@@ -1050,6 +1063,11 @@ impl Lower<'_> {
                 self.leaves[self.f.exits[e.0 as usize].arg as usize - 1] = true;
                 self.leave = Some(e);
             }
+            Kassan::Poll { state } => {
+                let e = self.exit(state)?;
+                self.leaves[self.f.exits[e.0 as usize].arg as usize - 1] = true;
+                self.poll(b, e);
+            }
             Kassan::GuardFixnum { v, state } => {
                 let (o, e) = (self.opnd(v)?, self.exit(state)?);
                 self.guard(b, Test::Bits(true, o, FIXNUM), e);
@@ -1367,6 +1385,9 @@ impl Lower<'_> {
         self.kb = bassan::Block(bi as u32);
         let mut fused = None;
         let mut made = 0;
+        if bi == 0 && self.h.int_stress != 0 {
+            self.f.effect(self.cur, Op::CallRt { helper: self.h.int_stress, args: vec![Pin::Vm.into()] });
+        }
         for (i, inst) in bd.insts.iter().enumerate() {
             if i < made {
                 continue;

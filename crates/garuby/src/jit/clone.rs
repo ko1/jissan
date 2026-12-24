@@ -418,7 +418,7 @@ impl Vm<'_> {
                     // as `call_site`
                     let fr = *self.cur();
                     let brk = self.ec.blocks.len() as Blk;
-                    self.ec.push_block(BlockRef { func: FuncId(func), self_v: self.ec.regs[fr.base as usize], env: self.ec.regs[base + env as usize], outer: fr.blk, home: fr.home, method: fr.method(), cref: fr.cref, lambda: false, sym: None, brk });
+                    self.ec.push_block(BlockRef { func: FuncId(func), self_v: self.ec.regs[fr.base as usize], env: self.ec.regs[base + env as usize], outer: fr.blk, home: fr.home, method: fr.method, cref: fr.cref, lambda: false, sym: None, brk, place: ASK_HOME, self_class: NO_CLASS });
                     (frame.blk, frame.flags) = (brk, IS_HOME | PUSHED);
                     if matches!(f.kind, FrameKind::Iter { .. }) {
                         // as `invoke`
@@ -432,7 +432,7 @@ impl Vm<'_> {
                     debug_assert!(br.func.0 == f.func, "another block than the clone's");
                     self.ec.regs[at] = br.self_v;
                     self.ec.regs[base + env as usize] = br.env;
-                    frame = Frame { func: br.func, blk: br.outer, own: h, cref: br.cref, flags: 0, method: br.method.unwrap_or((NO_CLASS, Sym(0))), home: br.home, ..frame };
+                    frame = Frame { func: br.func, blk: br.outer, own: h, cref: br.cref, flags: 0, method: br.method, home: br.home, ..frame };
                 }
             }
             self.ec.frames.push(frame);
@@ -504,8 +504,15 @@ impl Vm<'_> {
         let (regs, blk) = (self.ec.frames[at].base as usize, self.ec.frames[at].blk);
         // (the registers of the turn and of the Array are arguments: roots)
         let a = Args { at: regs, argc: ITER_FRAME as usize - 1, blk, kw: false };
-        self.ec.frames[at + 1].flags |= ENTRY;
-        let r = self.run();
+        // (what `run` puts back: a signal's handler may run, and collect, once the block returned)
+        self.ec.sp = a.top();
+        let r = if self.ec.frames.len() > at + 1 {
+            self.ec.frames[at + 1].flags |= ENTRY;
+            self.run().map(Some)
+        } else {
+            // (left between two turns, by a `Poll`)
+            Ok(None)
+        };
         self.ec.frames.truncate(at + 1);
         self.ec.sp = a.top();
         let r = r.and_then(|v| self.jit_iterate_on(iter, &a, v));
@@ -521,16 +528,16 @@ impl Vm<'_> {
         self.after_block_call(r, blk)
     }
 
-    /// `jit_iterate` after the turn it was in, whose value is `v`.
-    fn jit_iterate_on(&mut self, iter: Iter, a: &Args, v: Value) -> Result {
+    /// `jit_iterate` after the turn it was in, whose value is `v` (None: from that turn on).
+    fn jit_iterate_on(&mut self, iter: Iter, a: &Args, v: Option<Value>) -> Result {
         let mut i = self.arg(a, 0).as_fixnum() as usize;
-        if iter == Iter::Map {
+        if let Some(v) = v.filter(|_| iter == Iter::Map) {
             let out = self.arg(a, 1);
             self.heap.array_push(out, v);
         }
+        i += v.is_some() as usize;
         let mut c = self.block_call(a);
         loop {
-            i += 1;
             let recv = self.recv(a);
             let x = match iter {
                 Iter::Times if (i as i64) < recv.as_fixnum() => Value::fixnum(i as i64).expect("below a Fixnum"),
@@ -549,6 +556,7 @@ impl Vm<'_> {
                 let out = self.arg(a, 1);
                 self.heap.array_push(out, y);
             }
+            i += 1;
         }
     }
 
