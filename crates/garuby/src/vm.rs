@@ -4240,7 +4240,7 @@ impl<'p> Vm<'p> {
     fn push_passed_block(&mut self, v: Value) -> Result<Blk> {
         let b = match v.kind() {
             Kind::Nil => return Ok(NO_BLOCK),
-            Kind::Symbol(s) => BlockRef { func: FuncId(u32::MAX), self_v: Value::NIL, env: Value::NIL, outer: NO_BLOCK, home: 0, method: None, cref: 0, lambda: false, sym: Some(s), brk: NO_BLOCK },
+            Kind::Symbol(s) => BlockRef { func: FuncId(u32::MAX), self_v: Value::NIL, env: Value::NIL, outer: NO_BLOCK, home: 0, method: None, cref: 0, lambda: true, sym: Some(s), brk: NO_BLOCK },
             _ => match self.proc_data(v) {
                 Some(p) => return Ok(self.push_proc(&p)),
                 None => return Ok(TO_PROC),

@@ -349,11 +349,19 @@ impl<'p> Vm<'p> {
     pub(super) fn warn_not_at_refinement(&mut self, self_v: Value, top: usize) -> Result<()> {
         match self_v.kind() {
             Kind::Class(c) if self.refined_class(c).is_some() => {
-                let place = self.user_place(0).map_or(String::new(), |p| format!("{p}: "));
-                self.warning_warn(format!("{place}warning: not defined at the refinement, but at the outer class/module\n"), top)
+                self.rb_warn("not defined at the refinement, but at the outer class/module", top)
             }
             _ => Ok(()),
         }
+    }
+
+    /// CRuby's rb_warn: not with `$VERBOSE` nil.
+    fn rb_warn(&mut self, msg: &str, top: usize) -> Result<()> {
+        if self.global(intern("$VERBOSE")) == Value::NIL {
+            return Ok(());
+        }
+        let place = self.user_place(0).map_or(String::new(), |p| format!("{p}: "));
+        self.warning_warn(format!("{place}warning: {msg}\n"), top)
     }
 
     /// The Proc is a `Proc#refined`.
@@ -922,8 +930,7 @@ fn ignored_block(vm: &mut Vm, a: &Args, m: ClassId, what: &str) -> Result<()> {
     }
     vm.resolve_anon_name(m);
     let anon = if vm.class_name(m).is_empty() { ", maybe for Module.new" } else { "" };
-    let place = vm.user_place(0).map_or(String::new(), |p| format!("{p}: "));
-    vm.warning_warn(format!("{place}warning: {what}using doesn't call the given block{anon}.\n"), a.top())
+    vm.rb_warn(&format!("{what}using doesn't call the given block{anon}."), a.top())
 }
 
 /// `Refinement#import_methods(m, ...)`: copies of the methods of the modules, which see the
@@ -938,8 +945,7 @@ fn import_methods(vm: &mut Vm, a: Args) -> Result {
         let m = module_arg(vm, vm.arg(&a, i))?;
         modules.push(m);
         if vm.ancestors(m).len() > 1 {
-            let place = vm.user_place(0).map_or(String::new(), |p| format!("{p}: "));
-            vm.warning_warn(format!("{place}warning: {} has ancestors, but Refinement#import_methods doesn't import their methods\n", vm.class_display(m)), a.top())?;
+            vm.rb_warn(&format!("{} has ancestors, but Refinement#import_methods doesn't import their methods", vm.class_display(m)), a.top())?;
         }
     }
     let here = vm.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0).map_or(0, |f| f.cref);

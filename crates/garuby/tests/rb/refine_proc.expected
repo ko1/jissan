@@ -1,0 +1,11 @@
+"can't define a method from a Proc with refinements"
+"can't apply refinements to a Proc without a Ruby block"
+"wrong argument type Integer (expected Module)"
+"can't apply refinements to a Proc without a Ruby block"
+-1
+NoMethodError
+"B"
+["HI!", 6]
+"main.using is not permitted in a proc with refinements"
+"Module#using is not permitted in a proc with refinements"
+"main.using is not permitted in a proc with refinements"
