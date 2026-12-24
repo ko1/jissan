@@ -1,41 +1,83 @@
-# garuby: IO, File, Dir (rails1d, 2026-12-24)
+# IO・File・Dir・子 process（io-2、2026-12-25）
 
-Code: `src/io.rs` (the object and the primitives), `src/io.rb` (IO and File methods), `src/stdio.rs` (the class `IO`,
-`STDIN` / `STDOUT` / `STDERR`, the stubs), `src/fileext.rb` (File's path methods, `File::Stat`, `FileTest`),
-`src/dirext.rb` (Dir), `src/dirglob.rs` (`fnmatch`, `glob`, in Rust).
+意味は CRuby と同じ。前の版（rails-1d）の review は
+`~/ruby/src/trials/2026-12-22-garuby-jit-teams/handoff/rev-io/REVIEW.md`。
 
-## The object
+## 1. object
 
-* An IO is a heap object of `Kind::Io` that owns an `IoData` (an `External`, like a Hash): the `File` (the fd), the read
-  buffer (`rbuf`, `rpos`), the flags (readable, writable, append, sync, binmode, autoclose, closed), `lineno`, `path`, the
-  external encoding's name, and the `Child` of a `popen`.  `IoData` holds no `Value`: `trace` has nothing to do.
-  `IO.allocate` (and so `File.new`, `IO.new`, a subclass's `new`) makes one with `inited` false (`IOError: uninitialized stream`).
-* `STDIN` / `STDOUT` / `STDERR` are IOs of the same class (`std` 3, 1, 2).  `STDOUT` writes through `Vm::out` and `STDERR`
-  after flushing it, as before: the fast path of `Kernel#puts` (`redirected()` in builtins.rs) still tests the hidden
-  `@__fd` of the object `$stdout` holds, and is the same code.  `STDIN` is a dup of fd 0.
-* **Closing at GC**: `Drop for IoData` runs when the collector does not copy the object (the heap drops the boxes of the
-  dead `External`s): the `File` drops, which closes the fd; `autoclose: false` gives the fd back with `into_raw_fd`
-  (not closed).  A child of a `popen` is only `try_wait`ed.  Nothing is closed at process exit: the fds go with it.
-* **Writes are not buffered** (the fd is written at each call), except `STDOUT`.  So nothing is lost at exit and no flush is
-  needed before `system` / `popen` (they flush `Vm::out`).  CRuby buffers a file's writes (`File.write` then `File.read`
-  of an unclosed file sees less there); a program that depends on that is not supported.  `flush` is a no-op for files,
-  `fsync` is `sync_all`.  A write buffer with an exit flush is a todo (many small writes cost a syscall each).
-* **Reads are buffered** (16 KiB): `gets`, `read(n)`, `readpartial`, `eof?`, `getc`, `ungetc` work on `rbuf`; `seek`, `pos`
-  and a write take the read-ahead into account (a write gives the unread bytes back first).
-* Errors are raised from Rust with CRuby's message (`No such file or directory @ rb_sysopen - path`; `@ io_fread` for a read).
-  Errno classes: `Errno::X` for every Linux errno name is made at its first reference (builtins.rs `ERRNO_TABLE`).
+`Kind::Io` の object が `IoData`（`src/io.rs`）を 1 つ持つ。`STDIN`・`STDOUT`・`STDERR`・File・pipe・popen・C 拡張の
+socket は**全部同じ形**で、「何番目の標準の stream か」という印は無い。
 
-## Loading
+| field | 中身 |
+|---|---|
+| `fd` | fd の番号（-1 = 無い）。**番号だけを持ち、Rust の `File` は持たない**: `IO.new(f.fileno)` のように 1 つの fd に 2 つの IO があるのは正しいプログラムで、`OwnedFd` の前提（持ち主は 1 つ）と合わない。C 拡張は `rb_io_descriptor` でこの番号を使う |
+| `wfd` | duplex の popen の書く側（-1 = 無い）。CRuby の `tied_io_for_writing` |
+| `mode` | bit: 読める・書ける・append・sync・tty・binmode・autoclose・閉じた・初期化した・標準の stream（GC で閉じない） |
+| `rbuf` / `rpos` | 先読み。8 KiB ずつ（CRuby と同じ大きさ。子 process と fd を共有するとき、どこまで読んだかが見える） |
+| `wbuf` | まだ書いていない byte。8 KiB。`sync` か tty なら使わない |
+| `lineno`・`path`・`pid` | popen の子は番号だけ（待つのは `waitpid`） |
+| encoding | 外・内の encoding と改行の変換（6 章） |
 
-Starting costs `p 1` +61K instructions (the three objects, `IOError` and `EOFError`, five stubs).  `puts`, `print`, `write`, `<<`,
-`sync`, `fileno`, `flush`, `inspect`, `putc` of an IO are made at the first call of one of them (as before).  Any other
-method, `IO.new` / `File.new`, a class method (`File.open`, `IO.read`, `IO.popen`) or `Kernel#gets` / `open` / `system`
-loads `io.rb` (`stdio::load_full`), which also defines the primitives (`__io_*`).  `File`'s path methods are in fileext.rb
-(loaded by the first of them), `Dir`'s in dirext.rb.  `IO::TimeoutError`, `IO::WaitReadable` ... load io.rb at the first reference.
+Value を持たないので、GC は中をたどらない。
 
-## Not done (todo)
+- **読みと書きの切り替え**: 書く前に先読みを返し（`lseek`）、読む・seek する前に `wbuf` を書き出す（CRuby の `io_unread` / `flush_before_seek`）。pipe では返せないので、先読みはそのまま残す。
+- `read(n)` は先読みが無ければ `n` byte をじかに読む（先読みを増やさない）。`gets` は 8 KiB ずつ。CRuby の `io_bufread` / `rb_io_getline_fast` と同じ形なので、fd の位置も同じになる。
 
-* Encodings: a String read is UTF-8 (`read(n)` too: the bytes are kept, enc-1 gives them a binary encoding later).
-* `IO.select` takes everything as ready; `read_nonblock` blocks; `reopen` takes a path only; no `fcntl`, `mkfifo`, `chown`.
-* Waits follow docs/interrupts.md "waiting builtins": `IoData::fill` waits by `signal_os::wait_fd` (`ppoll`) and gives back `Interrupted` when `interrupt::came()`; the prims (`intr!` in io.rs) serve the handlers by `check_ints_at` and read again (the IO is read from the arguments again: a handler allocates).  `__io_ready` (select, wait_*, the `*_nonblock` probes), `flock` (try in 1 ms slices), `system` and the close of a `popen` (`try_wait` in 1 ms slices; a handler that raises leaves the child to `Vm::children`) the same.  `IO.select` polls in 5 ms slices with `sleep`.  A partial `read(n)` keeps what it has in the read buffer when a handler raises.
-* `$?` of a `popen` child is set at `close` only if `Process::Status` is loaded (it is after the first backtick or `system`).
+## 2. 待つ
+
+待ちうる system call は 2 つの関数だけを通る（`src/io_wait.rs`）。
+
+- `Vm::wait_call(top, f)`: `read`・`write`・`open`（FIFO）・`flock`・`waitpid`。`f` は 1 回の system call。signal で終わったら handler を走らせ（`check_ints_at`）、`f` をもう一度呼ぶ。
+  **`f` は毎回 object を取り直す**: handler は同じ IO を閉じうるし、GC は object を動かす。buffer は `f` の中で `IoData` から取り出し、戻してから返る（その間に Ruby のコードは走らない）。
+- `Vm::wait_fds(top, fds, 期限)`: `ppoll` で複数の fd を待つ。`IO.select`・`wait_readable`・nonblock の fd の EAGAIN・`sleep`（fd が 0 個）。
+
+**signal の取りこぼし**: 「来ているかを見る」と「system call に入る」の間に来た signal は、call を終わらせない。`ppoll` は signal mask の差し替えで防ぐ。ほかの call は、`wait_call` の中で signal が来たら handler（C）が 1 ms 後の timer（`SIGVTALRM`、CRuby も自分用に取っている番号）を仕掛け、call が終わるまで繰り返す。timer は signal が来たときだけ動くので、ふだんの費用は変数への書き込み 2 回。
+
+**Thread（docs/interrupts.md 6 章）**: 待ちはこの 2 つの関数の中だけなので、ほかの Thread への切り替えはここに入れる。
+
+## 3. 寿命
+
+- **GC で捨てられた IO**: `Drop` が `wbuf` を書き出して fd を閉じる。`autoclose: false` と 0〜2 番は閉じない（CRuby と同じ）。
+- **EMFILE / ENFILE**: GC してからもう一度だけ試す（`open`・`pipe`・`dup`・`spawn`）。
+- **番号の使い回し**: `close` は番号を -1 にしてから fd を閉じる。1 つの fd に IO が 2 つあるときに 2 つ目の `close` が EBADF になるのは CRuby と同じ。
+- **変数が持つ IO は frame の終わりまで生きる**: 7 章。
+- `dup` / `clone`: 書き出し、先読みを返してから `dup`（`F_DUPFD_CLOEXEC`）。mode・sync・lineno・encoding・pid を写す。
+- `reopen`: 相手を開いてから `dup3` で同じ番号に載せる。失敗しても元の IO は開いたまま。`$stdout.reopen` は fd 1 が変わるので、子 process も `Kernel#puts` もついてくる。
+- **終わるとき**: `at_exit` → `STDOUT` を書き出す → `STDERR` → 残っている IO を作った順に書き出す。この順は CRuby（heap の並び）では決まっていない。`exit!` は何も書き出さない。
+
+## 4. 出力の速い道
+
+`Kernel#puts`・`print`・`p` は `$stdout` の object を見る。`write` を上書きしていない IO なら、その `wbuf` に足すだけ（前は「garuby 自身の STDOUT か」を隠し ivar `@__fd` で見ていた）。`STDERR` へ書く前に `STDOUT` を書き出す**ことはしない**（CRuby もしない）。VM が直接 `stderr` に書くもの（例外の報告）は、CRuby と同じ順になるように先に `STDOUT` を書き出す。
+
+書き込みの失敗は例外になる（`Errno::EPIPE` の文面は `Broken pipe @ io_writev - <STDOUT>`）。終わるときの書き出しの失敗は CRuby と同じく黙る。
+
+## 5. 子 process
+
+`system`・`spawn`・`` ` ``・`popen`・`exec` は、同じ組み立て（`src/process.rb` の `Process.__spec` と `src/process.rs` の `spawn`）を通る。
+
+- `__spec` は引数と option を CRuby の `rb_execarg` と同じ規則で読む: env、shell が要るか、redirect（`:in` / `:out` / `:err` / 番号 / IO / それらの配列 → path・`[path, mode, perm]`・`[:child, n]`・`:close`・IO）、`chdir:`・`umask:`・`pgroup:`・`unsetenv_others:`・`close_others:`。知らない key は ArgumentError。`rlimit_*` は NotImplementedError。
+- 起動は `std::process::Command`。3 番以上の fd への redirect と `umask` だけは exec の前の処理（`pre_exec`、`unsafe` 1 か所）で行う。
+- 待つのは `waitpid`（2 章の `wait_call`）。`SIGCHLD` を無視しているとき、待つ間だけ戻すのも 1 か所。
+- `$?` は `Process::Status`。`true` を起こして読ませる形はやめた。
+
+## 6. open と encoding
+
+- mode は flags に直して**そのまま `open(2)` に渡す**（`std` の `OpenOptions` は `RDONLY|CREAT` などを拒む）。引数の検査は全部 `open` より前（誤った呼び方で file を空にしない）。
+- 未対応の option は黙って無視せず、NotImplementedError にする。
+- `r:bom|utf-8`、`rb` の `read` は BINARY、`internal_encoding` があれば変換しながら読む。改行の変換（`"rt"`・`newline:`）は読んだ byte / 書く byte の側でする。
+
+## 7. 変数が持つ object の寿命
+
+CRuby では名前のある local は frame の終わりまで生きる。`lock = File.open("l"); lock.flock(File::LOCK_EX); ...` で、`lock` を後で使わなくても lock は外れない。
+garuby の register 割り当て（docs/design.md 6.6）は最後の使用の後の register を別の値に使っていたので、GC が閉じることがあった。計測と決定は design.md 6.6 に書く。
+
+## 8. File・Dir
+
+- path の関数（`basename`・`dirname`・`join`・`expand_path` ほか）は CRuby の file.c の動きに合わせる（`pathfuzz.rb` で 28,000 行を比べる）。NUL を含む path は ArgumentError。
+- `File::Stat` は `stat` を 1 回だけ呼ぶ。`readable?` などは `faccessat(2)` に聞く（補助 group・ACL を自分で数えない）。
+- `glob` / `fnmatch` は文字単位。`*` は最後の 1 つだけを覚えて戻る（指数時間にならない）。
+- `Dir` は開いた fd を持つ。`read` は必要になってから読む。
+
+## 9. ファイル
+
+`src/io.rs`（object と primitive）、`io_wait.rs`（待つ）、`io_fd.rs`（`unsafe`: libc の呼び出し。docs/unsafe.md）、`io.rb`（IO と File の method、遅延ロード）、`stdio.rs`（IO の class と最初から要る method）、`process.rs` / `process.rb`（子 process）、`fileext.rb` / `dirext.rb` / `dirglob.rs`。
