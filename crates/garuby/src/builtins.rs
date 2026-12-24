@@ -1073,6 +1073,8 @@ fn alloc_kind(vm: &Vm, c: ClassId) -> Option<HeapKind> {
         HeapKind::Array
     } else if vm.subclass_of(b, ClassId::HASH) {
         HeapKind::Hash
+    } else if vm.subclass_of(b, crate::io::class_named(vm, "IO")) {
+        HeapKind::Io
     } else if [ClassId::INTEGER, ClassId::FLOAT, ClassId::SYMBOL, ClassId::NIL_CLASS, ClassId::TRUE_CLASS, ClassId::FALSE_CLASS, ClassId::CLASS, ClassId::MODULE, ClassId::RANGE, ClassId::METHOD, ClassId::UNBOUND_METHOD, ClassId::MATCH_DATA].iter().any(|&k| vm.subclass_of(b, k)) {
         return None;
     } else {
@@ -1091,6 +1093,7 @@ fn new_of_kind(vm: &mut Vm, c: ClassId, kind: HeapKind) -> Value {
         HeapKind::String => vm.new_string_of(c, Vec::new()),
         HeapKind::Array => vm.new_array_of(c, Vec::new()),
         HeapKind::Hash => vm.new_external(c, RHash::default()),
+        HeapKind::Io => vm.new_external(c, crate::io::IoData::default()),
         HeapKind::Plain => vm.new_object(c),
         _ => unreachable!("alloc_kind gives no {kind:?}"),
     }
@@ -3159,6 +3162,7 @@ pub(crate) fn time_stub(vm: &mut Vm) {
     let dir = vm.new_class(ClassId::OBJECT, intern("Dir"), Some(ClassId::OBJECT), false);
     let dsc = vm.singleton_class(Value::class(dir)).expect("Dir has a singleton class");
     vm.def_private(dsc, "method_missing", -1, |vm, a| {
+        crate::dirglob::define(vm);
         // nil, or the errno.
         vm.def_private(ClassId::KERNEL, "__dir_mkdir", 2, |vm, a| {
             use std::os::unix::{ffi::OsStrExt, fs::DirBuilderExt};
@@ -3848,16 +3852,23 @@ fn lazy_load(vm: &mut Vm, a: &Args, cname: &str, path: &str, src: &[u8]) -> Resu
     vm.send_kw(recv, name, &args, a.blk, a.kw, a.top())
 }
 
+/// `[mode, size, uid, gid, mtime, mtime_ns, atime, atime_ns, ctime, ctime_ns, ino, dev, nlink, blksize, blocks, rdev]`.
+pub(crate) fn stat_array(vm: &mut Vm, m: &std::fs::Metadata) -> Result {
+    use std::os::unix::fs::MetadataExt;
+    let f = |n: i64| Value::fixnum(n).unwrap();
+    Ok(vm.new_array(vec![
+        f(m.mode() as i64), f(m.size() as i64), f(m.uid() as i64), f(m.gid() as i64), f(m.mtime()), f(m.mtime_nsec()), f(m.atime()), f(m.atime_nsec()), f(m.ctime()), f(m.ctime_nsec()),
+        f(m.ino() as i64), f(m.dev() as i64), f(m.nlink() as i64), f(m.blksize() as i64), f(m.blocks() as i64), f(m.rdev() as i64),
+    ]))
+}
+
 /// The helpers of fileext.rb; defined when it is loaded (not at start, for the startup cost).
 fn fileext_helpers(vm: &mut Vm) {
+    crate::io::define_path_helpers(vm);
     // [mode, size, uid, gid], or the errno.
     fn stat_result(vm: &mut Vm, r: std::io::Result<std::fs::Metadata>) -> Result {
-        use std::os::unix::fs::MetadataExt;
         match r {
-            Ok(m) => {
-                let f = |n: u64| Value::fixnum(n as i64).unwrap();
-                Ok(vm.new_array(vec![f(m.mode() as u64), f(m.size()), f(m.uid() as u64), f(m.gid() as u64)]))
-            }
+            Ok(m) => stat_array(vm, &m),
             Err(e) => Ok(Value::fixnum(e.raw_os_error().unwrap_or(0) as i64).unwrap()),
         }
     }
@@ -4496,20 +4507,48 @@ fn const_class(vm: &Vm, owner: ClassId, name: &str) -> Option<ClassId> {
     }
 }
 
+const ERRNO_TABLE: &[(&str, i64)] = &[
+    ("EPERM", 1), ("ENOENT", 2), ("ESRCH", 3), ("EINTR", 4), ("EIO", 5), ("ENXIO", 6), ("E2BIG", 7), ("ENOEXEC", 8), ("EBADF", 9), ("ECHILD", 10), ("EAGAIN", 11), ("ENOMEM", 12), ("EACCES", 13), ("EFAULT", 14), ("ENOTBLK", 15), ("EBUSY", 16),
+    ("EEXIST", 17), ("EXDEV", 18), ("ENODEV", 19), ("ENOTDIR", 20), ("EISDIR", 21), ("EINVAL", 22), ("ENFILE", 23), ("EMFILE", 24), ("ENOTTY", 25), ("ETXTBSY", 26), ("EFBIG", 27), ("ENOSPC", 28), ("ESPIPE", 29), ("EROFS", 30), ("EMLINK", 31),
+    ("EPIPE", 32), ("EDOM", 33), ("ERANGE", 34), ("EDEADLK", 35), ("ENAMETOOLONG", 36), ("ENOLCK", 37), ("ENOSYS", 38), ("ENOTEMPTY", 39), ("ELOOP", 40), ("ENOMSG", 42), ("EIDRM", 43), ("ECHRNG", 44), ("EL2NSYNC", 45), ("EL3HLT", 46),
+    ("EL3RST", 47), ("ELNRNG", 48), ("EUNATCH", 49), ("ENOCSI", 50), ("EL2HLT", 51), ("EBADE", 52), ("EBADR", 53), ("EXFULL", 54), ("ENOANO", 55), ("EBADRQC", 56), ("EBADSLT", 57), ("EBFONT", 59), ("ENOSTR", 60), ("ENODATA", 61), ("ETIME", 62),
+    ("ENOSR", 63), ("ENONET", 64), ("ENOPKG", 65), ("EREMOTE", 66), ("ENOLINK", 67), ("EADV", 68), ("ESRMNT", 69), ("ECOMM", 70), ("EPROTO", 71), ("EMULTIHOP", 72), ("EDOTDOT", 73), ("EBADMSG", 74), ("EOVERFLOW", 75), ("ENOTUNIQ", 76),
+    ("EBADFD", 77), ("EREMCHG", 78), ("ELIBACC", 79), ("ELIBBAD", 80), ("ELIBSCN", 81), ("ELIBMAX", 82), ("ELIBEXEC", 83), ("EILSEQ", 84), ("ERESTART", 85), ("ESTRPIPE", 86), ("EUSERS", 87), ("ENOTSOCK", 88), ("EDESTADDRREQ", 89),
+    ("EMSGSIZE", 90), ("EPROTOTYPE", 91), ("ENOPROTOOPT", 92), ("EPROTONOSUPPORT", 93), ("ESOCKTNOSUPPORT", 94), ("EOPNOTSUPP", 95), ("EPFNOSUPPORT", 96), ("EAFNOSUPPORT", 97), ("EADDRINUSE", 98), ("EADDRNOTAVAIL", 99), ("ENETDOWN", 100),
+    ("ENETUNREACH", 101), ("ENETRESET", 102), ("ECONNABORTED", 103), ("ECONNRESET", 104), ("ENOBUFS", 105), ("EISCONN", 106), ("ENOTCONN", 107), ("ESHUTDOWN", 108), ("ETOOMANYREFS", 109), ("ETIMEDOUT", 110), ("ECONNREFUSED", 111),
+    ("EHOSTDOWN", 112), ("EHOSTUNREACH", 113), ("EALREADY", 114), ("EINPROGRESS", 115), ("ESTALE", 116), ("EUCLEAN", 117), ("ENOTNAM", 118), ("ENAVAIL", 119), ("EISNAM", 120), ("EREMOTEIO", 121), ("EDQUOT", 122), ("ENOMEDIUM", 123),
+    ("EMEDIUMTYPE", 124), ("ECANCELED", 125), ("ENOKEY", 126), ("EKEYEXPIRED", 127), ("EKEYREVOKED", 128), ("EKEYREJECTED", 129), ("EOWNERDEAD", 130), ("ENOTRECOVERABLE", 131), ("ERFKILL", 132), ("EHWPOISON", 133),
+];
+
 /// The Errno class with `Errno::<name> == n` (made if it is in the table and not yet there).
 pub(crate) fn errno_class_of(vm: &mut Vm, n: i64) -> Option<ClassId> {
-    const NAMES: [&str; 40] = ["", "EPERM", "ENOENT", "ESRCH", "EINTR", "EIO", "ENXIO", "E2BIG", "ENOEXEC", "EBADF", "ECHILD", "EAGAIN", "ENOMEM", "EACCES", "EFAULT", "ENOTBLK", "EBUSY", "EEXIST", "EXDEV", "ENODEV", "ENOTDIR", "EISDIR", "EINVAL", "ENFILE", "EMFILE", "ENOTTY", "ETXTBSY", "EFBIG", "ENOSPC", "ESPIPE", "EROFS", "EMLINK", "EPIPE", "EDOM", "ERANGE", "EDEADLK", "ENAMETOOLONG", "ENOLCK", "ENOSYS", "ENOTEMPTY"];
-    let name = *usize::try_from(n).ok().and_then(|i| NAMES.get(i))?;
-    if name.is_empty() {
-        return None;
-    }
+    let name = ERRNO_TABLE.iter().find(|e| e.1 == n)?.0;
+    errno_class_named(vm, name)
+}
+
+/// `Errno::name`, made at its first use (also the aliases `EWOULDBLOCK`, `EDEADLOCK`, `ENOTSUP` and `NOERROR`).
+pub(crate) fn errno_class_named(vm: &mut Vm, name: &str) -> Option<ClassId> {
+    let orig = name;
+    let (name, n) = match name {
+        "EWOULDBLOCK" => ("EAGAIN", 11),
+        "EDEADLOCK" => ("EDEADLK", 35),
+        "ENOTSUP" => ("EOPNOTSUPP", 95),
+        "NOERROR" => ("NOERROR", 0),
+        _ => *ERRNO_TABLE.iter().find(|e| e.0 == name)?,
+    };
     let errno = const_class(vm, ClassId::OBJECT, "Errno")?;
-    if let Some(k) = const_class(vm, errno, name) {
-        return Some(k);
+    let k = match const_class(vm, errno, name) {
+        Some(k) => k,
+        None => {
+            let sce = const_class(vm, ClassId::OBJECT, "SystemCallError")?;
+            let k = vm.new_class(errno, intern(name), Some(sce), false);
+            vm.classes[k.0 as usize].constants.insert(intern("Errno"), Value::fixnum(n).unwrap());
+            k
+        }
+    };
+    if orig != name {
+        vm.classes[errno.0 as usize].constants.insert(intern(orig), Value::class(k));
     }
-    let sce = const_class(vm, ClassId::OBJECT, "SystemCallError")?;
-    let k = vm.new_class(errno, intern(name), Some(sce), false);
-    vm.classes[k.0 as usize].constants.insert(intern("Errno"), Value::fixnum(n).unwrap());
     Some(k)
 }
 

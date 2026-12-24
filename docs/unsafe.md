@@ -226,3 +226,11 @@ docs/jit.md 4.6 の表との違い: J3 は `garuby::jit::enter` に置く予定�
 heap3-checks で、整数をポインタに戻す所を 10 → 6 にした（Miri の integer-to-pointer cast の警告の場所の数も 10 → 6）。`EXTERNAL` の payload は object の語に `Box` のポインタとして置き（`*mut u8` で読み書き。`copy_words` は `copy_nonoverlapping` なので provenance ごと写る）、large block と `Backing::Alloc` の space は `raw_alloc` が返したポインタを large list と `Space` が持って `raw_free` に返す。`mmap` の space も `Space::ptr` から `with_addr` で `mprotect` / `madvise` / `munmap` に渡す。
 
 残る 6 つ（#12〜#16 の `rd`・`wr`・`slice`・`slice_mut`・`copy_words` の 2）は `with_exposed_provenance` のまま。heap4-a で #20・#21（`inline_ref`・`inline_mut`）が同じ形で加わり、Miri の警告の場所は 8 つ。理由: 参照（`Value`）は object のアドレスそのもので、ヒープの語にも JIT の生成コードにも整数として入る（docs/heap2.md 4.1）。strict provenance にするには、アクセスのたびにアドレスを「その memory を指すポインタ」の `with_addr` にする必要があり、(1) `Heap` の space の base（と large block ごとのポインタ）を accessor・collector の全経路に渡すと、release build で accessor 1 回に base の load が 1 つ増える（今の `obj` は release では load しない）、(2) `top` / `limit` をポインタにして bump の経路だけ strict にしても、`Value` から読む側は (1) と同じ。large block は space の外の別の割り当てなので、1 つの base からは作れない（ヒープの語 `Indexed::ptr` にポインタとして置けば読めるが、そこを読む `rd` が先に exposed）。どれも性能の経路（`rd` / `wr`）の命令数を増やすので入れていない。`-Zmiri-strict-provenance` では最初の `wr`（object.rs:216、`Heap::header`）で止まる（unsupported operation）。exposed provenance は Rust の決めた意味のある操作で、UB ではない: Miri はどの exposed な割り当てでもない所への読み書きは捕まえ、どの割り当てかの取り違え（隣の割り当てに入る添字の誤り）は捕まえない。
+
+## IO1. `io_fd.rs`: an fd the program names becomes a `File` (rails1d, 2026-12-24)
+
+`crates/garuby/src/io_fd.rs`, 1 `unsafe` (`OwnedFd::from_raw_fd`), the module is `#[allow(unsafe_code)]`.  Why: `IO.new(fd)` /
+`File.new(fd)` take an fd number the program has (`f.fileno`, `IO.sysopen`); std has no safe way to own one.  Checked first:
+`/proc/self/fd/N` exists.  Two owners of one fd are CRuby's too.  Safe alternative: none for a number from the program (a table of
+the fds garuby opened would refuse `IO.new(3)` for an fd that came from elsewhere); cost: —.  Everything else (pipes, popen, flock,
+truncate, fsync, isatty) is std (`File`, `std::io::pipe`, `Command`, `File::lock`).

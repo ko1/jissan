@@ -173,13 +173,14 @@ pub enum Kind {
     Regexp,
     MatchData,
     Exception,
+    Io,
     // Blocks.
     Elems,
     Bytes,
     Slots,
 }
 
-const KINDS: [Kind; 18] = [
+const KINDS: [Kind; 19] = [
     Kind::Plain,
     Kind::Array,
     Kind::String,
@@ -195,11 +196,12 @@ const KINDS: [Kind; 18] = [
     Kind::Regexp,
     Kind::MatchData,
     Kind::Exception,
+    Kind::Io,
     Kind::Elems,
     Kind::Bytes,
     Kind::Slots,
 ];
-pub(super) const EXTERNAL_KINDS: usize = 5;
+pub(super) const EXTERNAL_KINDS: usize = 6;
 
 impl Kind {
     /// How many Values an object of an in-line kind starts with (the collector traces them;
@@ -223,10 +225,10 @@ pub(super) const fn external_index(kind: u8) -> Option<usize> {
 }
 
 /// `inline_values` by kind, 0 for the others.
-pub(super) const INLINE_VALUES: [u8; 18] = {
-    let mut t = [0; 18];
+pub(super) const INLINE_VALUES: [u8; 19] = {
+    let mut t = [0; 19];
     let mut i = 0;
-    while i < 18 {
+    while i < 19 {
         if let Some(n) = KINDS[i].inline_values() {
             t[i] = n as u8;
         }

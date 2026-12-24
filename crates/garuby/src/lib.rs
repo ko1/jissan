@@ -45,6 +45,10 @@ pub mod shape;
 pub mod cvar;
 pub mod env;
 pub mod stdio;
+pub mod io;
+pub mod dirglob;
+#[allow(unsafe_code)] // an fd the program names as a File (docs/unsafe.md IO1)
+pub mod io_fd;
 pub mod strings;
 pub mod structs;
 pub mod require;

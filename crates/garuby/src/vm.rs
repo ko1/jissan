@@ -1807,6 +1807,14 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     pub(crate) fn lazy_file_const(&mut self, c: ClassId, name: Sym, top: usize) -> Result<Option<Value>> {
+        if self.class_name(c) == "Errno" {
+            let n = name.name();
+            return Ok(crate::builtins::errno_class_named(self, &n).map(Value::class));
+        }
+        if self.class_name(c) == "IO" && IO_RB_CONSTS.contains(&name.name().as_str()) {
+            crate::stdio::load_io(self, top)?;
+            return Ok(self.const_from(c, name));
+        }
         if self.file_const_loaded || !FILE_CONSTS.contains(&name.name().as_str()) {
             return Ok(None);
         }
@@ -1864,6 +1872,7 @@ impl<'p> Vm<'p> {
         match self.class_name(c) {
             _ if c == ClassId::OBJECT => self.lazy_pending(name),
             "Thread" => matches!(name.name().as_str(), "Mutex" | "ConditionVariable" | "Queue" | "SizedQueue") && self.lazy_pending(name),
+            "IO" if IO_RB_CONSTS.contains(&name.name().as_str()) => !crate::stdio::io_rb_loaded(self),
             "File" | "IO" => !self.file_const_loaded && FILE_CONSTS.contains(&name.name().as_str()) && !(self.class_name(c) == "IO" && name.name() == "Constants"),
             _ => false,
         }
@@ -6340,4 +6349,6 @@ mod tests {
 }
 
 /// The names fileconst.rb defines (and `Constants` itself).
-const FILE_CONSTS: &[&str] = &["Constants", "RDONLY", "WRONLY", "RDWR", "APPEND", "CREAT", "EXCL", "NONBLOCK", "TRUNC", "NOCTTY", "BINARY", "SHARE_DELETE", "SYNC", "DSYNC", "NOFOLLOW", "DIRECTORY", "TMPFILE", "NOATIME", "LOCK_SH", "LOCK_EX", "LOCK_NB", "LOCK_UN", "NULL", "FNM_SYSCASE", "FNM_NOESCAPE", "FNM_PATHNAME", "FNM_DOTMATCH", "FNM_CASEFOLD", "FNM_EXTGLOB", "FNM_SHORTNAME", "SEEK_SET", "SEEK_CUR", "SEEK_END", "SEEK_DATA", "SEEK_HOLE"];
+/// Constants of IO that io.rb makes (the first reference loads it).
+const IO_RB_CONSTS: &[&str] = &["TimeoutError", "WaitReadable", "WaitWritable", "EAGAINWaitReadable", "EAGAINWaitWritable", "EWOULDBLOCKWaitReadable", "EWOULDBLOCKWaitWritable"];
+const FILE_CONSTS: &[&str] = &["READABLE", "WRITABLE", "PRIORITY", "Constants", "RDONLY", "WRONLY", "RDWR", "APPEND", "CREAT", "EXCL", "NONBLOCK", "TRUNC", "NOCTTY", "BINARY", "SHARE_DELETE", "SYNC", "DSYNC", "NOFOLLOW", "DIRECTORY", "TMPFILE", "NOATIME", "LOCK_SH", "LOCK_EX", "LOCK_NB", "LOCK_UN", "NULL", "FNM_SYSCASE", "FNM_NOESCAPE", "FNM_PATHNAME", "FNM_DOTMATCH", "FNM_CASEFOLD", "FNM_EXTGLOB", "FNM_SHORTNAME", "SEEK_SET", "SEEK_CUR", "SEEK_END", "SEEK_DATA", "SEEK_HOLE"];
