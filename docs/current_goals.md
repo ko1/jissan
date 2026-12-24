@@ -39,7 +39,28 @@ design.md 3 の基本方針から:
 - ベンチは 1 本ずつ前後を出し、平均を書かない。区切りごとに sp4 で時間を測る
 - 互換性の作業（CRuby との違いを直す）は、これと並べて続ける。組み込みの足し方は下の「builtin の足し方」のまま
 
-まだ目標にしないもの: arm64、`--jit` を既定で入れること、世代別 GC、Ractor / Thread。
+まだ目標にしないもの: arm64、`--jit` を既定で入れること、世代別 GC、Ractor。Thread は「その次」の 2。
+
+## その次（user 2026-12-24 JST）: garuby をまともにして、フェアな条件で比べる
+
+「高速化がひと段落したら、garuby をまともにしていきましょう。フェアな条件で比べてみたい」
+
+いまの garuby は、割り込みの検査・Thread・signal・String ごとの encoding が無い分、身軽で得をしている。比べる前に、相手と同じ仕事をするようにする。
+
+「ひと段落」（lead の案。user が変えたら直す）: Optcarrot の ⑥（oc-6）と String の組み込み（str-1）が master に入り、sp4 で測り直したところ。
+
+順番（lead の案）:
+
+1. **割り込みの検査**: loop の戻りと呼び出しに入れ、`trap` と Ctrl-C（Interrupt）を動かす。費用をベンチごとに出す。速さの数字に直接効くので最初
+2. **Thread**: Fiber の上に、同時に 1 本だけ動く形。Mutex・Queue・ConditionVariable
+3. **String ごとの encoding**: いちばん大きい止まり（todo、why.rb で約 130 本）。String の速い道（str-1）を保てるかを測りながら
+4. **足りない組み込みと標準ライブラリ**: `File.open`・`autoload`・`Marshal`・`refine`・C 拡張の代わり（json・date ほか）。ruby/spec と、下のベンチを動かすのに要る順
+
+フェアな比べ方（lead の案）:
+
+- プログラムは、結果を見る前に決める: ruby-bench（`~/ruby/var/ruby-bench/benchmarks`）のうち、手を加えずに動くもの全部。動かないものは、理由と一緒に一覧に残す
+- 相手は CRuby（interp・YJIT・ZJIT）・koruby（interp・AOT・PGO）・saruby・monoruby。同じ日に、同じ機械（sp4）で交互に。全部の出力を CRuby と照合する
+- 起動とコンパイルを含む時間と、温まった後の時間を分けて出す。メモリ（最大 RSS）も並べる。ベンチごとに出し、平均は書かない
 
 ## 経緯
 
