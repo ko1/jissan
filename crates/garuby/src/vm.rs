@@ -621,6 +621,8 @@ pub(crate) struct Ctx {
     /// callee's record is within `MAX_FRAMES`, and its registers (at most `SMALL_FRAME`) are
     /// below `regs.len()` (`Vm::enter_jit_calls` sets it, docs/jit.md 3.3).
     pub(crate) jit_limit: usize,
+    /// While another context runs: a signal's handler was running in this one (`interrupt::hold`).
+    held: bool,
     /// Values a builtin keeps across a call that may collect (push, read with `root`, pop).
     pub(crate) roots: Vec<Value>,
     /// The top of the native stack it runs on (where `run_main` started), and how far below it
@@ -5146,6 +5148,11 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     fn send_slow(&mut self, code: &Code, base: usize, top: usize, d: u32, r: Value, class: ClassId, site: u32) -> Result<bool> {
+        if crate::interrupt::came() {
+            self.check_ints()?;
+            let pc = self.cur().pc as usize;
+            return self.send_op_full(code, base, top, pc);
+        }
         let s = self.sites[site as usize];
         let c = &self.caches[site as usize];
         let m = if c.serial == self.serial && c.class == class { c.method } else { self.send_miss(class, site, base) };

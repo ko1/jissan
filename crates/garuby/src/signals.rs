@@ -36,8 +36,13 @@ impl Vm<'_> {
         std::mem::replace(&mut self.ec.jit_limit, limit)
     }
 
-    /// `fiber_switch_raw`: the words are the new context's.
-    pub(crate) fn jit_limit_of_context(&mut self) { interrupt::set_jit_limit(&self.ints, self.ec.jit_limit); }
+    /// `fiber_switch_raw`, before and after `ec` is another: a handler that runs holds the signals
+    /// back in its own context only (as CRuby's `interrupt_mask`), and the words are the context's.
+    pub(crate) fn signals_leave_context(&mut self) { self.ec.held = interrupt::held(); }
+    pub(crate) fn signals_enter_context(&mut self) {
+        interrupt::set_jit_limit(&self.ints, self.ec.jit_limit);
+        interrupt::hold(self.ec.held);
+    }
 
     /// A check: the tests that the interrupt made fail are what they were, and the handlers run.
     /// Err: one raised.  The frame on top has its pc and `sp` covers its registers; any Ruby

@@ -571,7 +571,7 @@ impl Inst for Insn {
             GetGlobal(d, name) => write!(f, "{d} = get_global :{}", name.name()),
             SetGlobal(name, v) => write!(f, "set_global :{}, {v}", name.name()),
             Raise(v) => write!(f, "raise {v}"),
-            CheckInts => f.write_str("check_ints"),
+            CheckInts => write!(f, "check_ints"),
         }
     }
 }
