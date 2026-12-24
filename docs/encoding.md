@@ -70,7 +70,7 @@ String の header の 2 語目の下位 32 bit（`tag`。offset 8〜11）に全�
 - `1.to_s << 200` は CRuby では US-ASCII のまま、`"1".encode("US-ASCII") << 200` は BINARY（coderange が数えてあるかで変わる）。garuby はどちらも BINARY（壊れた String に足すときだけそのまま）。
 - 壊れた UTF-8 の `grapheme_clusters` が、CRuby では途中で切れた最後の文字を落とす。garuby は落とさない。
 - 結果の encoding が違うもの（中身は ASCII だけ）: Struct・Data・Set・Enumerator・ENV の `inspect` と `full_message` は CRuby が BINARY、garuby が UTF-8。`Encoding#inspect`・`detailed_message` は US-ASCII と UTF-8。
-- rubyharness で残した後退 3 行: `Proc#to_s` の encoding（`def self.to_s` を持つ subclass）、`StringIO.new(s, "r:UTF-32LE")` の mode の encoding を見ない、`x = 1 # encoding: ..` 形などの magic comment の位置（`eval`）。
+- rubyharness で残した後退 2 行: `Proc#to_s` の encoding（garuby に Proc の subclass の object が無い）、`# encoding=名前` の形の magic comment（同梱の prism の版が古い）。どちらも、すべてが UTF-8 だったころに偶然合っていた行。
 - CRuby の誤りと見て合わせていないもの: 例外を出す `squeeze!` / `delete!` が書きかけを残す、`tr_s("^a", ..)` が非 ASCII に何もしない、UTF-16 の名前の NoMethodError の `message` が例外（cruby-oddities 65〜69）。
 - 番号で引く Symbol の表示: UTF-8 でない名前は、例外の文面で `"\xC3\xA9"` と出る（CRuby は byte のまま）。
 - 1 byte の Latin 系（ISO-8859-1・Windows-1252 など）の非 ASCII の文字に、大小の変換と `succ` が効かない（CRuby は `"\xE9"` を `"\xC9"` に）。
@@ -79,26 +79,28 @@ String の header の 2 語目の下位 32 bit（`tag`。offset 8〜11）に全�
 - 例外の種類だけの差: `unpack` の壊れた書式、`encode(replace: 壊れた String)`、`File.exist?` の UTF-16 の名前。
 - 無いもの: `Encoding::Converter`、EUC-JP・Shift_JIS ほかの変換、`crypt`、UTF-8 でない名前（変数・メソッド）のある source、`-E` / `-K`。
 
-## 7. 費用（1 回の命令数、前 = ce1fe7c、後 = 6047bed）
+## 7. 費用（1 回の命令数、前 = ce1fe7c、後 = e6372b9、review の直しと interrupts・refinement を含む）
 
 `+` などの検査は 1 回に 11〜30 命令。`size`・`gsub`・`each_char` は減った。UTF-8 の String で中身が ASCII だけのもの。ほかの組（多 byte・US-ASCII・BINARY）と CRuby・YJIT の列、方法は `~/ruby/src/trials/2026-12-24-garuby-encoding/`。
 
 | 操作 | 前 | 後 | `--jit` 前 | 後 |
 |---|---:|---:|---:|---:|
-| plus | 363 | 388 | 380 | 407 |
-| ltlt | 530 | 552 | 343 | 364 |
-| eq | 233 | 244 | 274 | 286 |
-| dup | 400 | 413 | 323 | 336 |
-| interp | 402 | 426 | 510 | 534 |
-| aref_2 | 601 | 592 | 496 | 487 |
-| size | 190 | 149 | 96 | 62 |
-| size_long | 451 | 149 | 357 | 63 |
-| to_s | 285 | 285 | 208 | 209 |
-| to_sym | 550 | 578 | 482 | 501 |
-| hash_ref | 1147 | 1176 | 1280 | 1308 |
-| match | 5578 | 5769 | 5061 | 5254 |
-| gsub | 5503 | 3795 | 5042 | 3361 |
-| split | 1703 | 1887 | 1446 | 1632 |
-| each_char | 2666 | 2332 | 2526 | 2191 |
+| plus | 363 | 388 | 380 | 410 |
+| ltlt | 530 | 552 | 343 | 367 |
+| eq | 233 | 242 | 274 | 288 |
+| dup | 400 | 413 | 323 | 339 |
+| interp | 402 | 426 | 510 | 533 |
+| aref_2 | 601 | 592 | 496 | 490 |
+| size | 190 | 149 | 95 | 64 |
+| size_long | 451 | 149 | 356 | 65 |
+| to_s | 285 | 285 | 208 | 210 |
+| to_sym | 550 | 547 | 481 | 473 |
+| hash_ref | 1147 | 1178 | 1280 | 1312 |
+| match | 5578 | 5799 | 5061 | 5289 |
+| gsub | 5503 | 3832 | 5053 | 3400 |
+| split | 1703 | 1899 | 1446 | 1647 |
+| each_char | 2666 | 2344 | 2525 | 2201 |
+
+13 ベンチの命令数（ref1 の 01f7b75 と e6372b9、`tools/bench_counts.sh`）は、alloc_small がインタプリタ +1.23 % / `--jit` +2.70 %、ほかの 12 本はどちらも ±0.07 % 以内。
 
 header の bit の割り当て（1 章の表）は C API の互換層（cext-1）も前提にする。変えるときは知らせる。

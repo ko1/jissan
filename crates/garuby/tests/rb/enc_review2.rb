@@ -78,3 +78,17 @@ require "strscan"
 t("scan of a broken text") { s = StringScanner.new("é\xFFa"); [s.getch, s.getch, (s.scan(/a/) rescue $!.class)] }
 t("count") { ["0".count("X-Y\xff"), "0".count("b-a")] }
 t("count 2") { "0".count("b-a\xff") }
+t("prefix 2") { [["\xE3\x81", "\xE3"], ["\xE3\x81a", "\xE3"], ["é\xF0\x9F\x98", "é\xF0"], ["\xF0\x9F", "\xF0"], ["\xF0\x9F\x98x", "\xF0\x9F"]].map { |s, p| [s.start_with?(p), s.delete_prefix(p).b] } }
+
+# the text at the start of an inner interpolation is apart from the one before it
+u, e = "é".dup.force_encoding("US-ASCII"), "é"
+[u, e, "é".b, "a"].each do |x|
+  t("inner") { "#{u}-#{"é#{x}"}" }
+  t("inner") { "#{u}-#{"#{""}é#{x}"}" }
+  t("inner") { "#{u}#{"é#{x}"}" }
+  t("inner") { "#{u}#{""}#{"é#{x}"}" }
+  t("inner") { "#{u}-#{"é"}#{x}" }
+  t("inner") { "#{u}-" "é#{x}" }
+  t("inner") { "#{"#{x}-#{u}"}-#{"#{"é"}-#{x}"}" }
+  t("inner") { "#{u}-#{"a#{x}é"}" }
+end
