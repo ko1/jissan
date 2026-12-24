@@ -1065,10 +1065,8 @@ fn define_regexp(vm: &mut Vm) {
             m.deadline = Instant::now().checked_add(Duration::try_from_secs_f64(s).unwrap_or(Duration::MAX));
         }
         loop {
-            let t = match &copy {
-                Some(c) => &c[..],
-                None => &vm.str(vm.arg(&a, 0)).expect("a String").b[base..],
-            };
+            // (a `Warning.warn` of the program may have made it shorter)
+            let Some(t) = copy.as_deref().or_else(|| vm.str(vm.arg(&a, 0)).expect("a String").b.get(base..)) else { return Ok(Value::NIL) };
             match if how.utf8 { m.search(t, Utf8) } else { m.search(t, how.enc) } {
                 Stop::Match => {
                     let caps = Caps::new(m.whole(), m.groups(), how.prog.ncap);

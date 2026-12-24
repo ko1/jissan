@@ -112,6 +112,8 @@ pub struct Folds {
     pub un3: Vec<([u32; 3], Vec<u32>)>,
     /// `un1` sorted.
     by1: Vec<(u32, u32)>,
+    /// (the first character of what one folds to, the one), sorted.
+    heads: Vec<(u32, u32)>,
 }
 
 pub fn folds() -> &'static Folds {
@@ -134,7 +136,9 @@ pub fn folds() -> &'static Folds {
         let un3 = (0..r.num()).map(|_| ([r.num(), r.num(), r.num()], list(&mut r))).collect();
         let mut by1: Vec<_> = un1.iter().enumerate().map(|(i, u): (usize, &(u32, Vec<u32>))| (u.0, i as u32)).collect();
         by1.sort();
-        Folds { fold, un1, un2, un3, by1 }
+        let mut heads: Vec<_> = fold.iter().map(|f| (f.1.c[0], f.0)).collect();
+        heads.sort();
+        Folds { fold, un1, un2, un3, by1, heads }
     })
 }
 
@@ -153,6 +157,8 @@ impl Folds {
             Err(_) => &[],
         }
     }
+    /// The characters whose folding starts with `c`, but `c` itself.
+    pub fn heads(&self, c: u32) -> impl Iterator<Item = u32> + '_ { self.heads[self.heads.partition_point(|h| h.0 < c)..].iter().take_while(move |h| h.0 == c).map(|h| h.1) }
     pub fn unfold2(&self, c: &[u32]) -> &[u32] { self.un2.iter().find(|u| u.0 == c).map_or(&[], |u| &u.1) }
     pub fn unfold3(&self, c: &[u32]) -> &[u32] { self.un3.iter().find(|u| u.0 == c).map_or(&[], |u| &u.1) }
 }

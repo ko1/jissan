@@ -812,6 +812,17 @@ impl Comp<'_> {
             Node::Str { s, .. } if s.is_empty() => empty,
             Node::Str { s, fold: false, .. } => bit(s[0]),
             Node::Str { s, .. } => {
+                if e == Enc::UTF8 && let Some((c, _)) = e.char_at(&s).filter(|c| c.0 & crate::enc::RAW == 0) {
+                    let mut f = First { set: [0; 4], null: false };
+                    for c in uni::folds().heads(c as u32).chain([c as u32]) {
+                        let mut b = Vec::new();
+                        let _ = e.encode(c, &mut b);
+                        b.first().into_iter().for_each(|&b| f.set = or(f.set, bit(b).set));
+                    }
+                    self.firsts.resize(self.firsts.len().max(i as usize + 1), None);
+                    self.firsts[i as usize] = Some(f);
+                    return f;
+                }
                 let b = s[0];
                 let mut f = if b < 0x80 { bit(b) } else { First { set: [0; 4], null: false } };
                 f.set = or(f.set, bit(b.to_ascii_uppercase()).set);
@@ -980,6 +991,14 @@ impl Comp<'_> {
     fn must(&self, i: Id, opt: u32, best: &mut Vec<u8>) {
         match self.t.at(i) {
             Node::Str { s, fold: false, .. } if s.len() > best.len() => *best = s.clone(),
+            // (`@` of /i: nothing folds to an ASCII character that is not a letter; in Shift_JIS a second byte may be one)
+            Node::Str { s, fold: true, .. } if matches!(self.t.enc, Enc::UTF8 | Enc::US_ASCII | Enc::BINARY) => {
+                for x in s.split(|b| !b.is_ascii() || b.is_ascii_alphabetic()) {
+                    if x.len() > best.len() {
+                        *best = x.to_vec();
+                    }
+                }
+            }
             Node::List(v) => v.iter().for_each(|&k| self.must(k, opt, best)),
             Node::Quant { of, lo, .. } if *lo > 0 => self.must(*of, opt, best),
             Node::Enclose { of, kind: Enclose::Option(_) | Enclose::Memory(_) | Enclose::Atomic, .. } => self.must(*of, opt, best),

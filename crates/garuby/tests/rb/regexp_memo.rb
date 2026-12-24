@@ -24,3 +24,15 @@ def t(re, s) = p([re, re.match?(s), re.match(s)&.offset(0)])
   t(/(?:a|b|ab)*?[cd]/, "ab" * n)
   t(/(?:[^"\\]|\\.|[^"])*"/, "\\x" * n)
 end
+# Loops where the next character says which way: each start went through the whole text again, and a look-ahead that matches
+# at each turn goes on without a failure.  (Quadratic: 40 s or more; the timeout says so.)
+Regexp.timeout = 15
+t2 = ->(re, s) { p([re, (re.match?(s) rescue $!.class)]) }
+n = 50_000
+t2[/(?:ab)*c\d/, "ab" * n + "c!"]
+t2[/(?:a|b)*c\d/, "ab" * n + "c!"]
+t2[/(?:(?=(?:ab)*c)ab|ab)*d\d/, "ab" * n + "cd!"]
+t2[/(?:(?=a*b)a|a)*c\d/, "a" * n + "bc!"]
+t2[/^(?:\w+\s?)*$/, "ab " * n + "!"]
+t2[/(?:(?:ab){2,}x?)*c\d/, "ab" * n + "c!"]
+t2[/(?:a(?>(?:ba)*)b?)*c\d/, "ab" * n + "c!"]

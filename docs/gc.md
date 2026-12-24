@@ -517,6 +517,24 @@ Read (the function, every path; "hits" are the lines of gc_audit.rb for the file
   GC point reached only through a method of another receiver (`x.f(vm)`), and what the first
   reading's "What the reading does not see" says of types and names.
 
+* re-1 (2026-12-24, regexp/mod.rs, which took the place of regexp_stub.rs): every function that takes a `Vm`
+  and every method read whole, and the places of `gc_audit.rb --all` judged one by one (78 in regexp/mod.rs, 3 of
+  `unit_warnings` in binding.rs and require.rs).  No leak found.  The files under it (pre.rs, parse.rs, class.rs,
+  tree.rs, compile.rs, exec.rs, uni.rs) take no `Vm` and know no `Value`.
+  * Not references, 64: programs, `Core`s, copies of bytes (`Own`, `Arc<[u8]>`), captures, positions, flags,
+    encodings, `Subject` (it says *which* argument, and reads it again each time), `ClassId`s, `Unit`s.
+  * An index of a root, read again at each use, 6: `r` of `union` (its closure `item` too), `ro` and `ri` of
+    `scan`, `ro` of `split`, `r` of `String#match`.
+  * A reference whose use is not after the GC point, 11: `x` of `union`, `ks` of `__named`, `m` of
+    `special_global` and of `gsub`'s block (the last argument of the call that collects, or another arm of
+    the `match`); `md` of `strings_array` is read from its root in each turn; `x` of `offset` / `byteoffset`
+    is an Integer or nil; `r` of `sub_gsub` is after `strings::set`, which grows a block and does not collect.
+  * What this rests on: `with_array` / `with_string` are not GC points, `inspect_plain` and `operand_name`
+    take `&Vm`, and `new_external` traces its payload before it is on the heap.
+  * A match holds its text by the `Value` and borrows the bytes for one turn of the matcher.  When a signal
+    is due the matcher stops, the text is copied, and only then the handler runs (`find`, `__scan`): after
+    that the copy is matched, not the String.
+
 * heap5-tools (2026-12-23), the runs with STRESS_CALLS as widened ("Validation"): a
   `gc_check` build with `GARUBY_GC_STRESS=1 GARUBY_GC_STRESS_CALLS=1
   GARUBY_GC_BACKING=fresh-ranges`, each file's output compared with the plain release build

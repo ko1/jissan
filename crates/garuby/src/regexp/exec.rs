@@ -198,8 +198,12 @@ pub struct Matcher<'p> {
     pc: usize,
     pos: usize,
     paused: bool,
+    /// The pause was at a failure (else before the op at `pc`).
+    refail: bool,
     work: u64,
     poll: u64,
+    /// The lower of `poll` and `memo_from`.
+    due: u64,
     /// When to begin to remember.
     memo_from: u64,
     memo: Memo,
@@ -251,7 +255,7 @@ impl<'p> Matcher<'p> {
         r.regs.clear();
         r.regs.resize(2 * p.ncap + p.reps.len() + p.nulls as usize, UNSET);
         Matcher {
-            p, stk: r.stk, regs: r.regs, ncap: p.ncap, keep: 0, from, at: from, end: 0, no_end: false, pc: 0, pos: 0, paused: false, work: 0, poll: POLL,
+            p, stk: r.stk, regs: r.regs, ncap: p.ncap, keep: 0, from, at: from, end: 0, no_end: false, pc: 0, pos: 0, paused: false, refail: false, work: 0, poll: POLL, due: POLL,
             memo_from: 0, memo: Memo::Off, deadline: None, back: false, once: false, caps: caps || p.needs_mem, must_at: usize::MAX,
         }
     }
@@ -279,6 +283,7 @@ impl<'p> Matcher<'p> {
                 return Stop::Fail;
             }
             self.memo_from = if self.p.points.is_empty() { u64::MAX } else if always_memo() { 1 } else { (s.len() as u64 + 1) * self.p.npoints.min(1 << 20) + 256 };
+            self.due = self.poll.min(self.memo_from);
         }
         loop {
             if !self.paused {
@@ -458,6 +463,27 @@ impl<'p> Matcher<'p> {
         }
     }
 
+    /// `due` came: the memo starts, or the matcher stops, for the timeout or for a signal.
+    #[cold]
+    fn look_up(&mut self, s: &[u8]) -> Option<Stop> {
+        let poll = self.work >= self.poll;
+        if poll {
+            self.poll = self.work + POLL;
+        }
+        if self.work >= self.memo_from {
+            self.start_memo(s);
+        }
+        self.due = self.poll.min(self.memo_from);
+        if poll && self.deadline.is_some_and(|t| Instant::now() >= t) {
+            return Some(Stop::Timeout);
+        }
+        if poll && crate::interrupt::came() {
+            self.paused = true;
+            return Some(Stop::Pause);
+        }
+        None
+    }
+
     #[cold]
     fn start_memo(&mut self, s: &[u8]) {
         self.memo_from = u64::MAX;
@@ -578,7 +604,7 @@ impl<'p> Matcher<'p> {
                         cur = match r.next {
                             Some(b) if d.enc() == Enc::UTF8 => match s[lo..cur].iter().rposition(|x| *x == b) {
                                 Some(i) => {
-                                    self.work += (cur - lo - i) as u64 / 16;
+                                    self.work += (cur - lo - i) as u64 / 4;
                                     lo + i
                                 }
                                 None => break None,
@@ -756,12 +782,21 @@ impl<'p> Matcher<'p> {
         let (mut pc, mut pos) = (self.pc, self.pos);
         let ncap = self.ncap;
         let nulls = 2 * ncap + prog.reps.len();
-        let mut failed = std::mem::take(&mut self.paused);
+        let mut failed = std::mem::take(&mut self.paused) && self.refail;
         macro_rules! fail {
             () => {{
                 failed = true;
                 continue;
             }};
+        }
+        // (before the op at `$at`: a look-ahead that matches at each turn of a loop goes far without a failure)
+        macro_rules! due {
+            ($at:expr) => {
+                if self.work >= self.due && let Some(stop) = self.look_up(s) {
+                    (self.pc, self.pos, self.refail) = ($at, pos, false);
+                    return stop;
+                }
+            };
         }
         // (`fail!`, and `look!`, are of the big loop: not in a loop of an op)
         // A choice: what the memo says of it, if there is one.
@@ -786,19 +821,9 @@ impl<'p> Matcher<'p> {
         loop {
             if failed {
                 self.work += 1;
-                if self.work >= self.poll {
-                    self.poll = self.work + POLL;
-                    let late = self.deadline.is_some_and(|t| Instant::now() >= t);
-                    if late {
-                        return Stop::Timeout;
-                    }
-                    if crate::interrupt::came() {
-                        self.paused = true;
-                        return Stop::Pause;
-                    }
-                }
-                if self.work >= self.memo_from {
-                    self.start_memo(s);
+                if self.work >= self.due && let Some(stop) = self.look_up(s) {
+                    self.refail = true;
+                    return stop;
                 }
                 if !self.fail(s, d, &mut pc, &mut pos) {
                     return Stop::Fail;
@@ -836,6 +861,7 @@ impl<'p> Matcher<'p> {
                 }
                 Op::Run(i) => {
                     let r = prog.runs[i as usize];
+                    due!(at);
                     let Some(lo) = self.skip(s, d, r.set, pos, r.min) else { fail!() };
                     if r.min == r.max {
                         pos = lo;
@@ -861,7 +887,7 @@ impl<'p> Matcher<'p> {
                         continue;
                     }
                     let to = self.scan(s, d, r.set, lo, left);
-                    self.work += (to - lo) as u64 / 16;
+                    self.work += (to - lo) as u64 / 4;
                     pos = to;
                     if r.mode == Mode::Greedy && to > lo {
                         self.push(K::Greedy, at as u32, lo as u32, to as u32, 0);
@@ -873,15 +899,22 @@ impl<'p> Matcher<'p> {
                 }
                 Op::Jmp(t) => pc = t as usize,
                 Op::Push(t) => {
+                    self.work += 1;
+                    due!(at);
                     look!(at);
                     self.push(K::Alt, t, pos as u32, 0, 0);
                 }
                 Op::Branch(t, i) => {
+                    self.work += 1;
+                    due!(at);
+                    // (also where there is one way only: many places may come here, and each would go the whole way)
+                    look!(at);
                     let b = if pos < self.end { s[pos] as usize } else { 256 };
                     let x = prog.tables[i as usize][b];
                     if x == THIS | REST {
-                        look!(at);
                         self.push(K::Alt, t, pos as u32, 0, 0);
+                    } else if x == 0 {
+                        fail!()
                     } else if x & THIS == 0 {
                         pc = t as usize;
                     }
@@ -951,6 +984,8 @@ impl<'p> Matcher<'p> {
                     }
                 }
                 Op::RepInc(i) => {
+                    self.work += 1;
+                    due!(at);
                     let r = &prog.reps[i as usize];
                     let e = if r.search { self.find_rep(i) } else { self.regs[2 * ncap + i as usize] };
                     self.stk[e as usize].b += 1;
@@ -1188,7 +1223,7 @@ impl<'p> Matcher<'p> {
             }
             to = q;
         }
-        self.work += (to - lo) as u64 / 16;
+        self.work += (to - lo) as u64 / 4;
         *pos = to;
         if r.mode == Mode::Possessive {
             self.push(K::MemoRun, at as u32, if exact { to as u32 } else { lo as u32 }, to as u32, 0);
