@@ -54,7 +54,7 @@ design.md 3 の基本方針から:
 1. **走っているもの**: 割り込みの検査と trap（int-1）、refinement（ref-1、user 2026-12-24「あと refinement とかの対応かなあ」。使わないコードの道は変えない）、String ごとの encoding（enc-1）
 2. **束 1**: autoload・const_added・include の hook・Module のサブクラス・ruby2_keywords（中核、ref-1 の後）と、File / Dir / IO（並べてよい）
 3. **正規表現の本物**（束 3）: 中核と重ならず、いちばん大きいので早く始める
-4. **C 拡張の代わり**（束 4: OpenSSL・sqlite3・YAML・JSON）と、encoding の残り（束 2）、Pathname・date ほか（束 5）
+4. **C 拡張**（束 4: CRuby の C API の互換層。user 2026-12-24「B いきましょう　koruby と同じ感じでいいかな」。段 1 は仕組みと racc・json）と、encoding の残り（束 2）、Pathname（束 5）
 5. **Thread**（束 6、int-1 の後）: railsbench で要る本物の Thread は、接続プールの見回り 1 本だけ
 6. **つなぐ**（束 7）: 当て木を全部外し、bundler を通して、手を加えない railsbench を動かす
 
