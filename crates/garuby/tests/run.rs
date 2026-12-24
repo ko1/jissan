@@ -777,7 +777,8 @@ fn ruby_programs_under_interrupt_stress() {
     run_programs(&[JIT[0], JIT[1], ("GARUBY_INT_STRESS", "1"), ("GARUBY_JIT_CHECK", "1")]);
     run_programs(&[JIT[0], ("GARUBY_JIT_THRESHOLD", "3"), ("GARUBY_INT_STRESS", "3"), ("GARUBY_JIT_CHECK", "1")]);
     run_programs(&[JIT[0], ("GARUBY_INT_STRESS", "13"), ("GARUBY_JIT_CHECK", "1")]);
-    for n in ["2", "3", "5", "7", "11"] {
+    // (23: at the default threshold the only one of these that shows the fault int_block_self.rb is for)
+    for n in ["2", "3", "5", "7", "11", "23"] {
         for jit in [&[][..], &[JIT[0]], JIT] {
             run_programs_named(&[jit, &[("GARUBY_INT_STRESS", n)]].concat(), "int_");
         }

@@ -102,9 +102,11 @@ send, which has an effect for every pass already.
 
 ## 5. What it costs
 
-`~/ruby/src/trials/2026-12-24-garuby-interrupt-check/` has all numbers.  Without `--jit`: nothing for loops and calls; blocks +0.39 %,
-binary_trees +0.44 % (what Rust runs, and calls that are not simple: 2 to 3 instructions each).  With `--jit`: two instructions a turn of a
-loop, blocks +3.6 %, Optcarrot +0.6 %, fib and tak nothing.  One interrupt, from the arrival until machine code runs again: 9,000 to 108,000
+`~/ruby/src/trials/2026-12-24-garuby-interrupt-check/` has all numbers.  Without `--jit`: nothing for loops, calls and arithmetic; blocks +0.38 %
+(2 to 3 instructions for a frame that Rust runs).  With `--jit`: two instructions a turn of a loop (loop +17.6 %, gcd +11.5 %, yield +6.6 %,
+mandelbrot +6.3 %), blocks +3.6 % (the limit is written twice for each call of a block), Optcarrot +0.5 %, fib and tak nothing.
+In cycles (sp4, d2c008c, loops by the flag against no check): yield about 9 %, inline_getter 3 %, blocks 1 %, the other ten within 1 %.
+One interrupt, from the arrival until machine code runs again: 9,000 to 108,000
 instructions in six programs (a collection at every other one included).  At 100 a second that is at most 11M
 instructions a second, below 1 % of what a core does in one (an estimate from counts, not from times).
 

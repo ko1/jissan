@@ -209,6 +209,7 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 ## 計測
 
 - [ ] `[P2][M]` 要旨: 割り込みの残り（int-1 2026-12-24、docs/interrupts.md）。(a) 機械語の loop の検査（1 周 2 命令）を、loop の戻りの飛び先の書き換え（0 命令）に替えると、sp4 の時間で差が見えるのは yield（約 9 %）と inline_getter（約 3 %）だけ。数命令の loop でしか効かないので見送った。patch は trials `2026-12-24-garuby-interrupt-check/int1-jump.patch`（build も試験もしていない）。(b) インライン化した `times` / `each` / `map` は、割り込みで抜けた後、残りの周を Rust の loop で回す（元の機械語に戻らない）。Thread の切り替えに使うと、長い `n.times { }` が最初の切り替えの後ずっと遅くなる。(d) handler の中で作った Fiber の中で signal が来たときの順が CRuby と違う（review 12-24）。(e) `trap(sig, "文字列")` の文字列の SyntaxError の場所の書き方、`Signal.signame` の encoding（expected: ASCII-8BIT）。(c) Regexp の照合 1 回と、とても大きい Bignum の演算 1 回の途中では signal を見ない（CRuby は見る）。
+- [ ] `[P3][S]` 要旨: Rust から block の機械語を呼ぶたびの割り込みの費用（blocks `--jit` の命令数 +3.6 %、int-1 2026-12-24）。機械語の呼び出しの上限を 2 語に書いている（真の値と、signal が 0 にする値。docs/interrupts.md 2）。案: 組み込みの反復の間は上限を書いたままにして最後に戻す（途中で抜ける道の全部で戻す必要がある）、上限が同じなら書かない。
 - [ ] `[P2][S]` 要旨: `while true; puts "x"; end` を `| head -1` につなぐと終わらない（書き込みの EPIPE を捨てている。expected: Errno::EPIPE で終わる。review 12-24、前から）。
 - [ ] `[P3][S]` 要旨: backtrace に `<internal:…>` の行と `Kernel#__sleep` などの内部の名前が見える（review 12-24、前から）。
 - [ ] `[P3][S]` 要旨: `at_exit` の block の中の `$!` が nil（`exit 7` のとき expected: SystemExit。int-1 2026-12-24、前からの違い）。
