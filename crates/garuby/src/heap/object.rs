@@ -427,7 +427,8 @@ pub struct Config {
     /// Checking builds: a call from Rust into a method or a block collects first, so a
     /// reference kept across a call that happens not to allocate is stale too.
     pub stress_calls: bool,
-    /// Fill the space each collection leaves with `POISON`, where it stays readable
+    /// Fill the space each collection leaves with `POISON` (and the block an Array or a String
+    /// outgrew: that in a checking build always), where it stays readable
     /// (`Semispaces`, `Alloc`): a stale reference then reads no object, in a release build too.
     pub poison: bool,
 }
@@ -1127,6 +1128,10 @@ impl Heap {
         let cap = need.max(block_cap(p) * 2).max(4);
         let (b, large) = self.new_block(block, cap);
         copy_words(p, b, used);
+        // Nothing reads the old block again: a reader that still does sees it.
+        if CHECK || self.poison {
+            slice_mut::<u64>(p, used).fill(POISON);
+        }
         wr(a + INDEXED_PTR, b);
         let f = rd::<u8>(a + OFF_FLAGS) & !LARGE;
         // The old block, if large, is unmarked at the next collection and freed.

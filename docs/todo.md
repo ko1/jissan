@@ -131,6 +131,10 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 
 ### String・Regexp・Encoding
 
+- [ ] `[P1][S]` 要旨: 遅延読み込みのメソッドを alias して上書きすると無限に再帰する（str-1 の review 2026-12-24、864ffd9 でも同じ）。`class String; alias zz clone; def clone = zz; end; "a".clone` が actual SystemStackError / expected `"a"`（`Array#values_at`・`String#unpack` も）。`structs.rs` の `late_load` が自分の名前で送り直すため。再現 `~/ruby/src/trials/2026-12-22-garuby-jit-teams/handoff/rev-str/repro/late_alias.rb`。
+- [ ] `[P3][S]` 要旨: 遅延読み込みのメソッドを使う前に `class String; private :insert; end` が actual NameError / expected エラーなし（同 `late_private.rb`）。
+- [ ] `[P3][S]` 要旨: String の subclass（str-1 の review 12-24、同 `old_diffs.rb`）: `Sub#to_s`・`to_str` が actual Sub / expected String。`-sub`・凍結した `+sub` が actual String / expected Sub。Hash の key にした Sub の ivar が消える。
+- [ ] `[P3][S]` 要旨: String の残りの差（同上）: `replace(obj)`（`to_str` を持つ）が actual TypeError / expected 置き換わる。prelude の `[]=`・`insert`・`slice!` が利用者の再定義した `[]`・`+` を呼ぶ。`insert(-1, 整数)` を受け付ける（expected TypeError）。`Sub.new("a\xff")` が U+FFFD になる。
 - [ ] `[P3][S]` 要旨: `Range` / `Array` / `Hash` に自前の `initialize_copy` が無い（str-1 2026-12-24）。`class Object; def initialize_copy(o) = (p :called; super); end; (1..2).dup` が actual `:called` / expected 何も出ない（String は 12-24 に直した）。
 - [ ] `[P2][L]` 要旨: String ごとの encoding が無い（why.rb で約 130 本、いちばん大きい止まり）。全部 UTF-8 とみなす。非 ASCII の `b`・`force_encoding("ASCII-8BIT")`・`encode` は NotImplementedError、`pack` の結果や `p "a\xffb"` は U+FFFD になる（expected: `"a\xFFb"`）（確認 12-24）。`Body::String` の欄、互換性の検査、`Symbol#encoding`、`Encoding::Converter`、`Integer#chr` の他の encoding まで含む設計が要る（旧 L5・L8・L280・L317・L366 (3)・L409）。
 - [ ] `[P2][L]` 要旨: 間に合わせの Regexp に無いもの（確認 12-24）: 後読み、atomic、possessive、`\p{}`、`\G`、`\k<n>`・`\g<>`、`MatchData#regexp`、`start_with?(re)`。標準ライブラリの erb・uri・shellwords が `\G` と possessive で止まる。`(a*)*b` は step の上限で RegexpError。Optcarrot の `--opt` もここを通る。runtime は自前で持つ（user 2026-12-09）ので、本物を作るかは「後で決めること」（旧 L136・L146・L253・L372）。
