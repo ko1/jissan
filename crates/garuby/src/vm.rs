@@ -25,7 +25,7 @@
 //! being allocated.  Rust code reads a heap value again from its register or root after a GC
 //! point.
 
-use crate::code::{ClassDef, Code, CodeRef, Op, SendSite, SiteBlock, code_ref};
+use crate::code::{ClassDef, Code, CodeRef, Global, Op, SendSite, SiteBlock, code_ref};
 use crate::compile::{CompileState, FuncInfo, Unit};
 use crate::enc::{CR_ASCII, CR_UNKNOWN, CR_VALID, Enc, Str, Tag};
 use crate::shape::{ShapeId, Shapes};
@@ -5348,7 +5348,7 @@ impl<'p> Vm<'p> {
                 // table (2 instructions an op).
                 Op::OptLtlt(..) | Op::OptAset(..) | Op::OptNot(..) | Op::Send(..) | Op::DefineMethod(..) | Op::DefineSingletonMethod(..)
                 | Op::SingletonClass(..) | Op::SetMethodAlias(..) | Op::UndefMethod(..) | Op::Super(..) | Op::DefineClass(..)
-                | Op::GetConstant(..) | Op::SetConstant(..) | Op::GetConstantFrom(..) | Op::SetConstantIn(..) | Op::GetGlobal(..) | Op::GetRegexp(..) | Op::GetSpecial(..)
+                | Op::GetConstant(..) | Op::SetConstant(..) | Op::GetConstantFrom(..) | Op::SetConstantIn(..) | Op::GetGlobal(..)
                 | Op::SetGlobal(..) | Op::Raise(..) | Op::InvokeBlock(..) | Op::CheckMatch(..) | Op::OptBlockGiven(..) | Op::Defined(..)
                 | Op::NewEnv(..) | Op::BlockProc(..) | Op::NewLambda(..) | Op::NewString(..) | Op::NewArray(..) | Op::SplatArray(..)
                 | Op::NewHash(..) | Op::ConcatArray(..) | Op::ToArray(..) | Op::ArrayElement(..) | Op::ArrayRest(..) | Op::ArrayPost(..)
@@ -6208,13 +6208,13 @@ impl<'p> Vm<'p> {
                 self.set_constant(c, name, reg!(v), top)?;
                 return Ok(false);
             }
-            Op::GetRegexp(d, i) => {
+            Op::GetGlobal(d, Global::Regexp(i)) => {
                 let v = self.regexps[i as usize].3;
                 (d, if v != Value::NIL { v } else { self.regexp_literal(i as usize)? })
             }
-            Op::GetSpecial(d, k) => (d, crate::regexp::last_group(self, k as usize)),
-            Op::GetGlobal(d, name) if name == self.errinfo_sym => (d, self.ec.errinfo),
-            Op::GetGlobal(d, name) => match self.globals.get(&name) {
+            Op::GetGlobal(d, Global::Special(k)) => (d, crate::regexp::last_group(self, k as usize)),
+            Op::GetGlobal(d, Global::Name(name)) if name == self.errinfo_sym => (d, self.ec.errinfo),
+            Op::GetGlobal(d, Global::Name(name)) => match self.globals.get(&name) {
                 Some(&v) => (d, v),
                 None => (d, self.global_miss(name, top)?),
             },

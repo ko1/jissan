@@ -22,7 +22,7 @@ impl Vm<'_> {
             }
         };
         match op.unfused() {
-            Op::Lit(d, _) | Op::GetConstant(d, ..) | Op::GetGlobal(d, _) | Op::GetRegexp(d, _) | Op::GetSpecial(d, _) | Op::OuterEnv(d) | Op::BlockProc(d) | Op::NewString(d, _) | Op::GetInstanceVariable(d, ..) | Op::GetClassVariable(d, _) => Some(d),
+            Op::Lit(d, _) | Op::GetConstant(d, ..) | Op::GetGlobal(d, _) | Op::OuterEnv(d) | Op::BlockProc(d) | Op::NewString(d, _) | Op::GetInstanceVariable(d, ..) | Op::GetClassVariable(d, _) => Some(d),
             Op::OptPlus(d, a, b, _) | Op::OptMinus(d, a, b, _) | Op::OptMult(d, a, b, _) | Op::OptDiv(d, a, b, _) | Op::OptMod(d, a, b, _) | Op::OptLt(d, a, b, _) | Op::OptLe(d, a, b, _) | Op::OptGt(d, a, b, _) | Op::OptGe(d, a, b, _) | Op::OptEq(d, a, b, _) | Op::OptNeq(d, a, b, _) | Op::OptAref(d, a, b, _) | Op::OptLtlt(d, a, b, _) | Op::OptAnd(d, a, b, _) | Op::OptGtgt(d, a, b, _) | Op::OptEqq(d, a, b, _) | Op::OptOr(d, a, b, _) | Op::CheckMatch(d, a, b, _) | Op::ConcatArray(d, a, b) | Op::NewRange(d, a, b) | Op::NewRangeExclusive(d, a, b) => {
                 read(a);
                 read(b);
