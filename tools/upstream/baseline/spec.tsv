@@ -1002,7 +1002,7 @@ core/io/lineno_spec.rb	14	14	0	0
 core/io/new_spec.rb	58	116	0	0
 core/io/nonblock_spec.rb	0	2	0	0
 core/io/open_spec.rb	63	126	0	0
-core/io/output_spec.rb	4	4	0	0
+core/io/output_spec.rb	4	3	1	1
 core/io/path_spec.rb	4	4	0	0
 core/io/pid_spec.rb	3	3	0	0
 core/io/pipe_spec.rb	26	28	0	0
@@ -1786,7 +1786,7 @@ core/string/byteindex_spec.rb	36	39	0	0
 core/string/byterindex_spec.rb	33	34	0	0
 core/string/bytes_spec.rb	8	2	6	6
 core/string/bytesize_spec.rb	6	0	6	6
-core/string/byteslice_spec.rb	33	14	19	19
+core/string/byteslice_spec.rb	33	13	20	20
 core/string/bytesplice_spec.rb	40	40	0	0
 core/string/capitalize_spec.rb	34	10	24	24
 core/string/case_compare_spec.rb	1	0	1	1
@@ -1823,7 +1823,7 @@ core/string/encode_spec.rb	152	144	8	8
 core/string/encoding_spec.rb	25	22	3	3
 core/string/end_with_spec.rb	10	2	8	8
 core/string/eql_spec.rb	9	4	5	5
-core/string/equal_value_spec.rb	10	6	4	4
+core/string/equal_value_spec.rb	10	4	6	6
 core/string/force_encoding_spec.rb	11	7	4	4
 core/string/freeze_spec.rb	3	1	2	2
 core/string/getbyte_spec.rb	11	1	10	10
@@ -1861,7 +1861,7 @@ core/string/scan_spec.rb	18	3	15	15
 core/string/scrub_spec.rb	24	10	14	14
 core/string/setbyte_spec.rb	14	1	13	13
 core/string/size_spec.rb	1	0	1	1
-core/string/slice_spec.rb	44	8	36	36
+core/string/slice_spec.rb	44	7	37	37
 core/string/split_spec.rb	60	11	49	49
 core/string/squeeze_spec.rb	16	4	12	12
 core/string/start_with_spec.rb	13	2	11	11
@@ -1917,7 +1917,7 @@ core/string/upcase_spec.rb	32	10	22	22
 core/string/uplus_spec.rb	5	2	3	3
 core/string/upto_spec.rb	17	1	16	16
 core/string/valid_encoding/utf_8_spec.rb	28	0	28	28
-core/string/valid_encoding_spec.rb	8	6	2	2
+core/string/valid_encoding_spec.rb	8	4	4	4
 core/struct/clone_spec.rb	1	0	1	1
 core/struct/constants_spec.rb	2	0	2	2
 core/struct/deconstruct_keys_spec.rb	15	2	13	13
