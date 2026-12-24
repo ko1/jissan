@@ -23,16 +23,16 @@
 | 1D | File / Dir / IO、定数、小さい method | M | いいえ | | `repro/file1.rb`、logger・rack が読める |
 | 2 | encoding の残り: byte の IO と unpack、UTF-16LE / BE への変換、`encode(xml:)`、urandom | M | String | enc-1 | tzinfo の全時間帯が読める、mail・marcel |
 | 3 | 正規表現の本物（後読み・atomic・possessive・`\G`・`\k`・`\g`・`&&`・`\p{}`、step の上限なし） | L | いいえ | encoding の形 | `tables/regexps.txt` の 1,078 個が CRuby と同じ可否、uri・erubi・liquid |
-| 4A | OpenSSL（22 method）と Digest（5）、`cgi/escape`・`erb/escape` | M | いいえ | 2 | 暗号化 cookie を CRuby と相互に読める |
-| 4B | sqlite3（17 method。gem の C の 54 の残りも） | M | いいえ | 2 | ActiveRecord の 1 query |
-| 4C・D | psych（libyaml）、json の generator と parser | M | いいえ | 2 | psych-load・ruby-json |
-| 5 | Pathname、date・bigdecimal、nokogiri ほかの骨組み | M | いいえ | 1 | `require "rails"` |
+| 4a | C API の互換層、段 1: 仕組み（handle・pin・例外・`.kompat.so` の build と `require`）と、最初の拡張の racc（cparse）・json | L | はい（GC の root） | | 試験用の拡張が CRuby と同じ出力、ruby-json |
+| 4b | 段 2: sqlite3・bigdecimal・digest・psych・date・openssl・`cgi/escape`・`erb/escape` | L | いいえ | 4a、文字列の中身は 2、openssl は 1D の IO | ActiveRecord の 1 query、暗号化 cookie を CRuby と相互に読める |
+| 4c | 段 3: nokogiri・etc・zlib・io/console・io/nonblock・socket | M〜L | いいえ | 4b、1D | `require "rails"` が骨組みなしで通る |
+| 5 | Pathname（CRuby のものも大半が Ruby） | S | いいえ | 1D | `repro` に足す |
 | 6 | Thread（Fiber の上に 1 本ずつ）・Queue・thread variable・Fiber storage、WeakKeyMap と finalizer | L | はい | int-1 | concurrent-ruby、見回りの Thread が実際に回る |
 | 7 | つなぐ: 当て木を全部外す、rubygems / bundler、prism の gem、Marshal | M〜L | いいえ | 全部 | 手を加えない `benchmark.rb` |
 
-- 並べられるもの: 1D・3・4A〜4D・5 は互いに別の file。4 は 2 が入る前でも、ASCII の範囲で書き始められる
-- 中核（VM・GC・JIT）に触るのは 1A〜C・6 と、2 の String。同時に 1 本
-- 順番の考え: 1 が全部の入り口。**3 がいちばん大きい**ので早く始める。6 は最後の方でよい
+- 並べられるもの: 1D・3・4b の拡張どうし・5 は互いに別の file。4a は 2 が入る前でも、ASCII の範囲で始められる
+- 中核（VM・GC・JIT）に触るのは 1A〜C・4a・6 と、2 の String。同時に 1 本
+- 順番の考え: 1 が全部の入り口。**3 と 4 が大きい**ので早く始める。6 は最後の方でよい
 
 ## 途中の目標
 
@@ -43,14 +43,29 @@
 5. 全 102 route が CRuby と同じ応答（当て木なし、cookie と etag も中身を検査）
 6. 手を加えない railsbench を `run_benchmarks.rb` から
 
-## C 拡張（案。方式は user に確認中）
+## user の決定（2026-12-24）
 
-使う分だけ、Rust から C のライブラリを直接呼ぶ。理由:
-- 実際に呼ばれる拡張の method は約 70。C API の互換層にすると、読み込まれる 24 個の拡張が使う `rb_*` ほかの関数は合わせて 487
-- 互換層には handle と pin（参照がアドレスで、GC が動かすため）、可変長引数と longjmp の C の層が要る。koruby の互換層は C で 3,914 行 + ヘッダ 1,362 行
-- 重い仕事（SQL・暗号・YAML）は CRuby と同じ C のライブラリがするので、比べ方としても公平。sqlite3 は gem と同じ 3.50.3 を使う（system のものは 3.46.1）
-- `unsafe` は 100 前後増える見積もり（いまの出現は 99）。ライブラリごとに 1 module に閉じ込める
-- 失うもの: 任意の gem の拡張は動かない（ruby-bench では nokogiri・liquid-c・graphql-native・yajl など）。要るときに互換層を考える
+- **C 拡張は、CRuby の C API の互換層で動かす。** user「B いきましょう　koruby と同じ感じでいいかな」。この調査のおすすめ（使う分だけ Rust から C のライブラリを直接呼ぶ）は採らなかった
+- **`RUBY_ENGINE` は `"ruby"`**（koruby と同じ、と lead が受け取って user に伝えた）。`RUBY_DESCRIPTION` に garuby を残す。`"garuby"` のままだと concurrent-ruby が別の Map を選び、ActiveSupport の起動中に ThreadError になる。rails-1d が入れる
+
+## C 拡張: C API の互換層
+
+拡張の C を、garuby の `ruby.h` で build し直した `.kompat.so` を読む。拡張に渡す `VALUE` は動かない handle で、GC が中の参照を書き換える。
+手本は koruby（`~/ruby/astro/sample/koruby/docs/c_ext_api_design.md`、`builtins/cext.c` 3,914 行 + ヘッダ 1,362 行、C）。gem の C と、その先のライブラリは CRuby と同じものなので、同じ仕事を比べられる。
+
+railsbench が読む拡張は 24 個で、要る C API は合わせて 487 関数。次の順に足すと、増える数は（累計、`tables/capi-cumulative.tsv`）:
+cparse 41 → json 127 → sqlite3 157 → bigdecimal 204 → digest 216 → psych 223 → date 256 → openssl 304 → cgi・erb の escape 312 → nokogiri 334 → etc 342 → zlib 377 → io/console 402 → io/nonblock 403 → socket 454。
+数は import しているシンボルで、ヘッダの inline 関数とマクロ（`RSTRING_PTR` ほか）は入っていない。
+
+気をつけること:
+- **strscan を最初の拡張に選ばない。** Onigmo の構造体を直接使う（`onig_*` 9 個）ので、koruby でも build できず、代わりの Ruby を使っている。garuby は strscan・stringio・monitor を自前で持つので、この 3 つは互換層に載せない
+- 可変長引数の関数（`rb_raise`・`rb_funcall`・`rb_sprintf`）は安定版の Rust では定義できず、C の層が要る。例外の longjmp は Rust のフレームをまたがせない
+- Fiber の切り替えと Thread（束 6）では、拡張のフレームと jmp_buf の列も入れ替える（koruby の未解決の点）
+- openssl は IO（`rb_io_descriptor` ほか、1D の IO object）と `rb_thread_call_without_gvl` を使う
+- `unsafe` は互換層の module に閉じ込め、docs/unsafe.md に書く。数の見積もりは、段 1 の実績で出す
+- 使われる method は約 70（`tables/needs.tsv`）。gem の拡張は丸ごと build するので、確かめる範囲を決めるのに使う
+
+段 3 までの間は、nokogiri・zlib・socket・etc・io/console・io/nonblock を骨組み（クラスと定数だけ、呼ぶと例外）で置く。CRuby の実行では nokogiri が起動中に 2 method、etc が 1 回呼ばれるだけで、残りは呼ばれない。
 
 ## 関門の段の候補: shimgate
 
@@ -64,4 +79,4 @@
 ## ruby-bench のほかのプログラム
 
 79 本を 1 回ずつ流して（1 反復、結果の要約だけを比較）: 同じ 39、止まる 23、この機械で CRuby の側も動かせず比べられない 17。
-止まる理由は json（束 4）・date（5）・autoload（1A）・`File.open`（1D）・Marshal（7）・`Regexp.union`（1D）が大半。表は `tables/ruby-bench-ce1fe7c.tsv`。
+止まる理由は json（束 4a）・date（4b）・autoload（1A）・`File.open`（1D）・Marshal（7）・`Regexp.union`（1D）が大半。表は `tables/ruby-bench-ce1fe7c.tsv`。
