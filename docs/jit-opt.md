@@ -1058,3 +1058,18 @@ each allocates, may collect, and calls nothing of the program; `freeze` of a lit
 of a clone), run.rs `jit_shapes`, unit tests of the pass and the verifier in opt/mod.rs, jitfuzz `shapes` and `shapes_mix`.
 In all of them what changes the shape has run before without a change: a call that never ran is an exit in the machine code,
 and a test of one sees nothing.
+
+**Mutations** (gates/oc-6/, each built and run with the check on): 14 broken versions of the pass, the lowering and the splice.  11
+are found by tests/rb or by the unit tests (facts kept over effects, over calls, over `attr`, over a `begin`'s op, over a `finish`;
+a set taken for a read; the facts of two ways in joined with "or"; no test after a slow path; the wrong pc or a lost value after an
+op or a `finish`; any fact taken for the one needed, which the verifier refuses).  Three change no output and are not thought to be able
+to: `defined` (a definition ends the facts of its value: every way to the definition from the entry has none), `says` and `noclass` (the class of a value is compared
+by an `attr_*` in a clone only, and a class that changes there comes with a patch point of the method).  With one op at a time
+left out of the classification (28 kinds of instruction), 13 of them change what the tests print or make the check panic: all
+that in-line code, sends, blocks, `super`, constants, `to_s`, a splat and definitions of methods come from.  For the others
+(`Not`, `ToArray`, `CheckMatch`, `NewHash`, `NewRange`, `Defined`, class variables, globals and the like) no program here shows it; `Not` and
+`ToArray` were seen by an earlier choice of forms.  They are ops with an effect today.
+
+**What the fuzzer found besides** (seed 1900169, on master too): the literal of `255 < y.to_f` was no value anything read once
+its double stood for it, so an exit before the comparison did not store it, and the interpreter compared what was in the
+register.  `int_to_float` of a constant is made under a snapshot of the comparison now (jit/build.rs; tests/rb/jit_mixed_literal_exit.rb).

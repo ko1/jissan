@@ -447,6 +447,19 @@ mod tests {
         for (first, turn, want) in [("G", "G", "T c "), ("", "G", " i "), ("G", "GI", "i ii "), ("G", "GK", "T cig "), ("G", "GIG", "T ciT "), ("G", "IGG", "i iTc ")] {
             assert_eq!(looped(first, turn), want, "{first} / {turn}");
         }
+        // b0: <first>, and an op in a `begin`, whose handler (b2) does not come back; b1: `@a`
+        let tried = |plain: bool| {
+            let (mut t, mut n) = (T::default(), 3);
+            let (a, b) = (line(&mut t, &mut n, "G"), line(&mut t, &mut n, "G"));
+            let uses = t.list(&[1]);
+            let inst = Kassan::Interp { dst: None, inst: plain as u32, uses };
+            let (on, handler) = (t.edge(1, &[]), t.edge(2, &[]));
+            t.block(&[0, 1], a, Term::Try { inst, to: [on, handler] });
+            t.block(&[], b, Term::Return(v(0)));
+            t.block(&[2], vec![], Term::Return(v(0)));
+            done(t, n).0
+        };
+        assert_eq!((tried(false).as_str(), tried(true).as_str()), ("i i ", "T c "));
         // The verifier: an op or a guard that relies on a test not made.
         let bad = |checked: &[usize], what: &str| {
             let (mut t, mut n) = (T::default(), 2);
