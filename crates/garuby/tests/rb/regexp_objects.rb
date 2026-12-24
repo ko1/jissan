@@ -1,5 +1,5 @@
 # (re-1) Regexp objects: errors, warnings, to_s, union, encodings, options
-$stderr = $stdout
+def Warning.warn(m, category: nil) = print(m.sub(/\A.*?:(?=\d+: )/, ''))
 def tr = (yield rescue "#{$!.class}: #{$!.message}")
 $VERBOSE = nil
 E = ["(", ")", "[", "[]", "[a", "a**", "*", "+", "?", "a{2,1}", "a{100001}", "\\", "(?", "(?<", "(?<>a)", "(?<1>a)", "(?<a", "(?<a>", "(?<a-b>x)", "\\k<a>", "\\k<1>", "(a)\\k<2>", "\\k<-1>", "(a)\\k<-1>", "\\g<a>", "\\g<1>", "(?<a>a)\\1", "(?<a>a)(b)\\k<a>",

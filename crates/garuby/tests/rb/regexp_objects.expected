@@ -624,17 +624,17 @@
 172 "(?-mix:a)(b)" 7 [/(?-mix:a)(b)/mix, "(?mix:(?-mix:a)(b))", "(?-mix:a)(b)", 7, #<Encoding:US-ASCII>, false, [], {}, true, true, true, true, false]
 172 lit /(?-mix:a)(b)/
 172 n /(?-mix:a)(b)/n /(?-mix:a)(b)/ UTF-8
-regexp_objects.rb:16: warning: regular expression has ']' without escape: /a]/
-regexp_objects.rb:16: warning: regular expression has ']' without escape: /[a]]/
-regexp_objects.rb:16: warning: character class has ']' without escape: /[]a]/
-regexp_objects.rb:16: warning: character class has '-' without escape: /[a-c-e]/
-regexp_objects.rb:16: warning: character class has duplicated range: /[aa]/
-regexp_objects.rb:16: warning: character class has '-' without escape: /[a--z]/
-regexp_objects.rb:16: warning: regular expression has redundant nested repeat operator '*': /(?:a*)*/
-regexp_objects.rb:16: warning: nested repeat operator '+' and '?' was replaced with '*' in regular expression: /(?:a+)?/
-regexp_objects.rb:16: warning: Unknown escape \q is ignored: /\q/
-regexp_objects.rb:16: warning: character class has '-' without escape: /[a&&-b]/
-(eval at regexp_objects.rb:17):1: warning: character class has duplicated range: /[bb]/
+16: warning: regular expression has ']' without escape: /a]/
+16: warning: regular expression has ']' without escape: /[a]]/
+16: warning: character class has ']' without escape: /[]a]/
+16: warning: character class has '-' without escape: /[a-c-e]/
+16: warning: character class has duplicated range: /[aa]/
+16: warning: character class has '-' without escape: /[a--z]/
+16: warning: regular expression has redundant nested repeat operator '*': /(?:a*)*/
+16: warning: nested repeat operator '+' and '?' was replaced with '*' in regular expression: /(?:a+)?/
+16: warning: Unknown escape \q is ignored: /\q/
+16: warning: character class has '-' without escape: /[a&&-b]/
+1: warning: character class has duplicated range: /[bb]/
 (?-mix:(?!))
 /a\.b|(?i-mx:c)/
 /a/
@@ -647,7 +647,7 @@ TypeError: no implicit conversion of Symbol into String
 a\.b\*c\n\t\ é\#\-\[\]\{\}\(\)\|\^\$\\\?\+\ \v\f\r
 a\ b
 TypeError: no implicit conversion of Integer into String
-regexp_objects.rb:21: warning: flags ignored
+21: warning: flags ignored
 /a/mix
 ArgumentError: unknown regexp option: q
 /a/i
