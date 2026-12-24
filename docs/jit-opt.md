@@ -1059,7 +1059,7 @@ of a clone), run.rs `jit_shapes`, unit tests of the pass and the verifier in opt
 In all of them what changes the shape has run before without a change: a call that never ran is an exit in the machine code,
 and a test of one sees nothing.
 
-**Mutations** (gates/oc-6/, each built and run with the check on): 14 broken versions of the pass, the lowering and the splice.  11
+**Mutations** (gates/oc-6/, each built and run with the check on): 16 broken versions of the pass, the lowering and the splice.  13
 are found by tests/rb or by the unit tests (facts kept over effects, over calls, over `attr`, over a `begin`'s op, over a `finish`;
 a set taken for a read; the facts of two ways in joined with "or"; no test after a slow path; the wrong pc or a lost value after an
 op or a `finish`; any fact taken for the one needed, which the verifier refuses).  Three change no output and are not thought to be able
