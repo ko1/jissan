@@ -623,7 +623,9 @@ impl Build<'_> {
                     2 => Some(arg),
                     _ => None,
                 };
-                let convert = int.is_some_and(|x| self.consts[x.index()].is_none());
+                // (a constant too: `int_to_float` reads it, so that the exits before, after which the
+                // interpreter does this op, store it)
+                let convert = int.is_some();
                 let (mut recv, mut arg, mut done) = (recv, arg, false);
                 let mut floats = |s: &mut Self, state: Option<Value>, out: &mut Vec<Kassan>| {
                     if let Some(x) = int && !std::mem::replace(&mut done, true) {

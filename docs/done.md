@@ -5,6 +5,7 @@
 ## 2026-12-24 oc-6（shape の検査の使い回し）
 
 - [x] `[P1][M]` 要旨: 同じ object の検査と読みの使い回し（O5 の後半、docs/jit.md 5.14「Not done」）。いまは op ごとに shape / class を検査して、外れたら helper に行くので、後ろのコードが検査の結果に頼れない。検査を KASSAN の guard にして `jit/opt/` の事実にする。docs/jit-opt.md 12。block の body と `Jit::poly` の関数の `self` も、最初の 1 回の後は検査しない。
+- [x] `[P1]` `--jit` で、Integer の literal と Float の比較の literal が exit で失われる（jitfuzz seed 1900169、master 864ffd9 にもあった）。`[12 < x.to_f, 255 < y.to_f]` で `y` が Integer でないとき、actual `NoMethodError: undefined method '<' for nil` / expected 比較の値。比較に guard が要らないと、literal が flonum の定数に置き換わったまま誰も読まない値になり、前の exit の snapshot から落ちていた（jit/build.rs、tests/rb/jit_mixed_literal_exit.rb）
 - [x] Optcarrot ⑦ `render_pixel` の inline 化: clone の上限を 48 / 480 から 56 / 800 命令に（docs/jit-inline.md 7）
 ## 2026-12-24 sem-2（言語の意味、照合先 CRuby master）
 
