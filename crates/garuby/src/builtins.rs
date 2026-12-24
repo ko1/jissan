@@ -1806,13 +1806,20 @@ fn string_aref(vm: &mut Vm, a: Args) -> Result {
 /// String#ljust / rjust / center: pad on the left, the right or both to `width` characters.
 fn pad(vm: &mut Vm, a: &Args, left: bool, right: bool) -> Result {
     Vm::check_args(a, 1, 2)?;
-    let width = int_at(vm, a, 0)?;
+    // (a Bignum within a long is a width too: a negative one pads nothing)
+    let width = match vm.bignum_of(vm.arg(a, 0)).and_then(|b| b.to_i64()) {
+        Some(w) => w,
+        None => int_at(vm, a, 0)?,
+    };
     let fill: Vec<char> = if a.argc > 1 { str_at(vm, a, 1)?.chars().collect() } else { vec![' '] };
     if fill.is_empty() {
         return err(ClassId::ARGUMENT_ERROR, "zero width padding");
     }
     let s = String::from_utf8_lossy(vm.string_bytes(vm.recv(a)).unwrap()).into_owned();
     let total = width.saturating_sub(s.chars().count() as i64).max(0) as usize;
+    if total > 1 << 32 {
+        return err(ClassId::ARGUMENT_ERROR, "argument too big");
+    }
     let (l, r) = match (left, right) {
         (true, true) => (total / 2, total - total / 2),
         (true, false) => (total, 0),
