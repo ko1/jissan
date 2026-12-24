@@ -20,16 +20,16 @@ design.md 3 の基本方針から:
 
 「fable team 使っていいので JIT 進めましょう。」「最高速の Ruby 処理系作りましょう。」「ZJIT 超えたいね」「unsafe は最小限でいきましょう。ただ、要るのもわかるので、躊躇しないでいいです。」下の順位の 3 と 4 の間では、当面こちらを先にする。
 
-いまの位置（sp4、2026-12-24 08:31 JST、ea1eb91、`~/ruby/src/trials/2026-12-24-garuby-jit-blocks-sp4/`。13 本の表は README の「Speed」）:
+いまの位置（sp4、2026-12-24 19:06 JST、ce1fe7c、`~/ruby/src/trials/2026-12-24-garuby-string-builtins/sp4/`。13 本の表は README の「Speed」）:
 
-- `--jit` は 13 本中 12 本で YJIT と ZJIT の両方より速い（Optcarrot 670.2 fps 対 305.5 / 348.6）。負けは alloc_small（0.487 秒 対 0.396 / 0.321）
-- monoruby には Optcarrot（1334.5 fps）・alloc_small（0.308）で負けている
-- `--jit` 無しは、CRuby のインタプリタより binary_trees と alloc_small で遅い
+- `--jit` は 13 本すべてで YJIT と ZJIT の両方より速い（Optcarrot 809.7 fps 対 304.6 / 348.8、alloc_small 0.183 秒 対 0.387 / 0.317）
+- monoruby には Optcarrot（1346.2 fps）で負けている
+- `--jit` 無しは、CRuby のインタプリタより binary_trees で遅い
 
 次にすること（詳しい順番は docs/jit-opt.md 5 章、個別の件は todo）:
 
-1. Optcarrot の定常フレームの残り（trials `2026-12-24-garuby-optcarrot-gap` の ⑥ から）: `self` の形の検査の使い回し
-2. alloc_small の残り（文字列の組み込みの側）
+1. Optcarrot の定常フレームの残り（trials `2026-12-24-garuby-optcarrot-gap` の ⑧ から）: ivar の型
+2. 文字列の `size`・`<<`・`+`・式展開を機械語の側でも（encoding の段 1 の後）
 3. インライン化を広げる（ブロックの中に呼び出しが残る形、`inject`、再帰の 1 段）、読みの使い回し、割り当ての除去、残った検査の整理
 4. 13 本以外のプログラムで測る（いまの数字は、目標にしてきたベンチのもの）
 
