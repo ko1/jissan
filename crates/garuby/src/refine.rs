@@ -781,9 +781,15 @@ fn respond_to(vm: &mut Vm, a: Args) -> Result {
         let all = a.argc == 2 && vm.arg(&a, 1).truthy();
         if let Some((_, vis, owner)) = vm.lookup_here(vm.class_of(vm.recv(&a)), name)
             && vm.refined_class(owner).is_some()
-            && (all || vis == Visibility::Public)
         {
-            return Ok(Value::TRUE);
+            if all || vis == Visibility::Public {
+                return Ok(Value::TRUE);
+            }
+            // (a refined method that is not visible hides the class's)
+            return match vm.lookup(vm.class_of(vm.recv(&a)), intern("respond_to_missing?")) {
+                Some(m) => Ok(Value::bool(vm.call(m, vm.recv(&a), &[Value::symbol(name), Value::bool(all)], NO_BLOCK, a.top())?.truthy())),
+                None => Ok(Value::FALSE),
+            };
         }
     }
     plain(vm, a, ClassId::KERNEL, "respond_to?")

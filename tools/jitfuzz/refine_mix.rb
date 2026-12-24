@@ -76,6 +76,7 @@ module JitFuzz
         "i.m0(1)", '[3].m0(i)', "\"xy\".m1(i)", "#{o}.z#{@r.rand(3)}(i)", '[[1, 2].map { |y| y + 1 }, i]', "#{o}.instance_eval { #{m}(i) }", "[1, 2].inject(:+)", '(i.zero? ? 1 : 2)', "#{o}.class.instance_method(:#{m}).bind(#{o}).call(i)",
         "#{o}.dup.#{m}(#{x})", "Module.used_modules.size", "(a = i; a += 1; a)", "(i - 1)", "#{o}.singleton_methods.size", "#{o}.#{m}",
       ]
+      e.reject! { |x| x.match?(/send|method\(|method\)|respond_to/) } if @thin
       d < 2 && pct(25) ? "[#{expr(d + 1)}, #{expr(d + 1)}]" : pk(*e)
     end
 
@@ -95,6 +96,7 @@ module JitFuzz
     end
 
     def change
+      return "module R0; refine(#{pk('K0', 'K1')}) { #{meth(pk(*MS), :R)} }; end" if @thin
       k = pk('K0', 'K1', 'K2', 'X0', 'X1')
       m = pk(*MS)
       r = "R#{@r.rand(@nr)}"
@@ -115,8 +117,12 @@ module JitFuzz
       %w[X0 X1].each { |x| emit "module #{x}", *MS.shuffle(random: @r).map { |m| meth(m, :K) }, 'end' }
       emit 'module Imp', "def m1(x) = [:imp, m2(x), \"\#{self.class}\"]", "def z2(x = 0) = [1, x].map { |y| m3(y) }", 'end'
       emit 'class K0', 'attr_accessor :v', 'def initialize(v) = @v = v', *MS.map { |m| "def #{m}(x) = #{pk("[:k0, x]", "[:k0#{uid}, @v]", 'x')}" }, *Array.new(@r.rand(0..2)) { op(:K) }, 'end'
-      emit 'class K1 < K0', *("include X#{@r.rand(2)}" if pct(60)), *("prepend X#{@r.rand(2)}" if pct(30)), *Array.new(@r.rand(0..3)) { meth(pk(*MS), :K) }, 'end'
-      emit 'class K2', 'attr_accessor :v', 'def initialize(v) = @v = v', *("include X#{@r.rand(2)}" if pct(50)), *MS.sample(@r.rand(2..4), random: @r).map { |m| "def #{m}(x) = [:k2, x]" }, 'end'
+      # A class refined for a method it only inherits: CRuby's `send`, `method`, `respond_to?` and `private` are
+      # wrong about it outside of the refinement too (docs/refinements.md 6), so `thin` programs do not ask.
+      @thin = pct(30)
+      own = @thin ? MS.sample(@r.rand(0..3), random: @r) : MS.shuffle(random: @r)
+      emit 'class K1 < K0', *("include X#{@r.rand(2)}" if pct(60)), *("prepend X#{@r.rand(2)}" if pct(30)), *own.map { |m| meth(m, :K) }, 'end'
+      emit 'class K2', 'attr_accessor :v', 'def initialize(v) = @v = v', *("include X#{@r.rand(2)}" if pct(50)), *MS.shuffle(random: @r).map { |m| "def #{m}(x) = [:k2, x]" }, 'end'
       emit 'OS = [K0.new(1), K1.new(2), K2.new(3), K1.new(nil)]'
       emit "FS = []", 'def drive(n, from = 0)', 'i = from', 'while i < from + n', 'j = 0', 'while j < FS.size', 'f = FS[j]',
            'o = OS[(i % 7 == 6 ? i + j : j) % 4]; q = OS[i % 3]',
