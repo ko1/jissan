@@ -36,6 +36,8 @@ use std::io::Write;
 
 #[path = "sclass_gc.rs"]
 mod sclass_gc;
+#[path = "refine.rs"]
+pub(crate) mod refine;
 // The JIT's runtime: it is the interpreter's code for one op, so it lives in this module.
 #[path = "jit/rt.rs"]
 mod jit_rt;
@@ -714,6 +716,11 @@ pub struct Vm<'p> {
     /// class body's, but with a default visibility of their own.
     string_scopes: HashMap<Cref, StringScope>,
     string_index: HashMap<(ClassId, Cref, bool), Cref>,
+    /// The refinements in force by scope; None: the program has no `refine` or `using`
+    /// (docs/refinements.md).
+    refine: Option<Box<refine::Refine>>,
+    /// The class Refinement, once made.
+    refinement: Option<ClassId>,
     /// The code of each `eval` compiled (docs/eval.md 3.5): no heap values in it, so it runs again.
     pub(crate) eval_cache: HashMap<crate::binding::EvalKey, (&'static Unit, u32)>,
     globals: HashMap<Sym, Value>,
@@ -834,6 +841,8 @@ impl<'p> Vm<'p> {
             cref_index: HashMap::new(),
             eval_scopes: HashMap::new(),
             eval_index: HashMap::new(),
+            refine: None,
+            refinement: None,
             string_scopes: HashMap::new(),
             string_index: HashMap::new(),
             eval_cache: HashMap::new(),
@@ -969,6 +978,9 @@ impl<'p> Vm<'p> {
         assert!(u.first_ivc as usize == self.ivcs.len(), "a unit out of order");
         self.ivcs.resize(self.ivcs.len() + u.nivcs as usize, IvarCache { shape: crate::shape::NO_SHAPE, next: crate::shape::NO_SHAPE, index: 0 });
         self.const_caches.resize(self.ivcs.len(), ConstCache { serial: 0, cref: 0, value: Value::NIL });
+        if !u.refined.is_empty() {
+            self.add_refined_funcs(&u.refined);
+        }
     }
 
     /// Runs the top level `main` of a unit with its frame at register `base`: `self` is main,
@@ -981,7 +993,8 @@ impl<'p> Vm<'p> {
         self.ec.regs[base] = self.main;
         let since = self.frame_serial;
         let home = self.next_frame();
-        self.push_frame(Frame { func: main, base: base as u32, pc: 0, dst: 0, blk: NO_BLOCK, own: NO_BLOCK, cref: 0, flags: ENTRY | IS_HOME, method: (NO_CLASS, Sym(0)), home })?;
+        let cref = if self.refine.is_some() { self.toplevel_scope(main) } else { 0 };
+        self.push_frame(Frame { func: main, base: base as u32, pc: 0, dst: 0, blk: NO_BLOCK, own: NO_BLOCK, cref, flags: ENTRY | IS_HOME, method: (NO_CLASS, Sym(0)), home })?;
         self.default_visibility.push((home, DefaultVisibility::Of(Visibility::Private), self.fibers.current()));
         let r = self.run();
         self.end_default_visibility(since);
@@ -1329,7 +1342,7 @@ impl<'p> Vm<'p> {
         let k = &self.classes[owner.0 as usize];
         match k.attached {
             Some(a) => format!("{}.{}", self.class_name(a), mid.name()),
-            None if k.is_singleton => mid.name(),
+            None if k.is_singleton || k.name.is_empty() && self.refined_class(owner).is_some() => mid.name(),
             None => format!("{}#{}", k.name, mid.name()),
         }
     }
@@ -1489,6 +1502,7 @@ impl<'p> Vm<'p> {
     /// `c` as an error message names it: its name, or `#<Class:0x...>` while it has none.
     pub(crate) fn class_display(&self, c: ClassId) -> String {
         match self.find_anon_name(c).unwrap_or_else(|| self.class_name(c).to_string()).as_str() {
+            "" if self.refined_class(c).is_some() => self.refinement_inspect(c).unwrap_or_default(),
             "" => format!("#<{}:0x{:016x}>", if self.classes[c.0 as usize].is_module { "Module" } else { "Class" }, 0x1000 + 8 * c.0 as u64),
             n => n.to_string(),
         }
@@ -1633,6 +1647,7 @@ impl<'p> Vm<'p> {
     /// `instance_eval` (`c` the receiver's singleton class, or its class if it has none:
     /// `def` raises) in `lexical` (docs/eval.md 4.2).  `nest` is what `Module.nesting` shows.
     pub(crate) fn string_eval_scope(&mut self, c: ClassId, lexical: Cref, instance: bool, nest: ClassId, no_def: bool) -> Cref {
+        let lexical = if self.refine.is_some() { self.snapshot(lexical) } else { lexical };
         if let Some(&r) = self.string_index.get(&(c, lexical, instance)) {
             return r;
         }
@@ -1640,6 +1655,9 @@ impl<'p> Vm<'p> {
         let r = self.crefs.len() as Cref - 1;
         self.string_index.insert((c, lexical, instance), r);
         self.string_scopes.insert(r, StringScope { nest, no_def });
+        if self.refine.is_some() {
+            self.string_scope_refined(r, lexical);
+        }
         r
     }
 
@@ -1753,6 +1771,10 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     pub(crate) fn lazy_names(&mut self, name: Sym) -> bool {
+        if self.refinement.is_none() && name.name() == "Refinement" {
+            self.refinement_class();
+            return true;
+        }
         if self.lazy_made || !matches!(name.name().as_str(), "Time" | "Dir" | "Random" | "Rational" | "Complex" | "Encoding" | "EncodingError") {
             return false;
         }
@@ -2490,9 +2512,9 @@ impl<'p> Vm<'p> {
         let mut v = Vec::new();
         // An `eval` scope (`class_eval { }`) copies the lexical one it runs in: nesting is that one's.
         while self.eval_scopes.contains_key(&r) {
-            r = self.eval_index.iter().find(|&(_, &e)| e == r).map_or(0, |(&(_, lexical), _)| lexical);
+            r = self.eval_scope_lexical(r).unwrap_or_else(|| self.eval_index.iter().find(|&(_, &e)| e == r).map_or(0, |(&(_, lexical), _)| lexical));
         }
-        while r != 0 {
+        while !self.is_top_scope(r) {
             let (c, outer) = self.crefs[r as usize];
             v.push(self.string_scopes.get(&r).map_or(c, |s| s.nest));
             r = outer;
@@ -2527,7 +2549,7 @@ impl<'p> Vm<'p> {
         if self.lookup_entry(c, mid).is_none() && (!is_module || self.lookup_entry(ClassId::OBJECT, mid).is_none()) {
             self.load_ext_for(mid, top)?;
         }
-        let Some((_, old, _)) = self.lookup_entry(c, mid).or_else(|| if is_module { self.lookup_entry(ClassId::OBJECT, mid) } else { None }) else {
+        let Some((_, old, _)) = self.lookup_from(c, mid) else {
             let what = if is_module { "module" } else { "class" };
             return err(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", mid.name(), self.class_name(c)));
         };
@@ -2561,10 +2583,13 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     fn send_miss(&mut self, class: ClassId, site: u32, base: usize) -> Method {
         let s = self.sites[site as usize];
+        if s.form.refined() {
+            return self.send_miss_refined(class, s, base);
+        }
         if self.jit.opts.on {
             self.jit_saw_class(site, class);
         }
-        let Some((m, vis, owner)) = self.lookup_entry(class, s.mid) else { return Method::Missing(s.mid, if s.vcall { Missing::Vcall } else { Missing::NoEntry }) };
+        let Some((m, vis, owner)) = self.lookup_entry(class, s.mid) else { return Method::Missing(s.mid, if s.form.vcall() { Missing::Vcall } else { Missing::NoEntry }) };
         match vis {
             Visibility::Private if !s.fcall => return Method::Missing(s.mid, Missing::Private),
             Visibility::Protected if !s.fcall => {
@@ -2712,7 +2737,7 @@ impl<'p> Vm<'p> {
         if self.lookup_entry(c, old).is_none() && (!is_module || self.lookup_entry(ClassId::OBJECT, old).is_none()) {
             self.load_ext_for(old, top)?;
         }
-        let Some((m, vis, _)) = self.lookup_entry(c, old).or_else(|| if is_module { self.lookup_entry(ClassId::OBJECT, old) } else { None }) else {
+        let Some((m, vis, _)) = self.lookup_from(c, old) else {
             let what = if is_module { "module" } else { "class" };
             return err_named(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", old.name(), self.class_name(c)), old, Value::class(c));
         };
@@ -2729,7 +2754,7 @@ impl<'p> Vm<'p> {
         if self.lookup(c, mid).is_none() {
             self.load_ext_for(mid, top)?;
         }
-        if self.lookup(c, mid).is_none() {
+        if self.lookup(c, mid).is_none() && self.refined_class(c).is_none_or(|k| self.lookup(k, mid).is_none()) {
             let what = if self.classes[c.0 as usize].is_module { "module" } else { "class" };
             return err_named(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", mid.name(), self.class_name(c)), mid, Value::class(c));
         }
@@ -2842,6 +2867,9 @@ impl<'p> Vm<'p> {
     /// which occurrence of its owner the method found is.
     fn find_super(&self, recv: Value, method: Option<(ClassId, Sym)>, skip: u32) -> Result<(Method, u32)> {
         let Some((owner, mid)) = method else { return err(ClassId::RUNTIME_ERROR, "super called outside of method") };
+        if self.refine.is_some() && let Some(found) = self.find_super_refined(recv, owner, mid, skip) {
+            return Ok(found);
+        }
         let ancestors = self.ancestors(self.class_of(recv));
         let mut at = ancestors.iter().enumerate().filter(|&(_, &c)| c == owner).map(|(i, _)| i);
         let first = at.next();
@@ -2946,11 +2974,11 @@ impl<'p> Vm<'p> {
                 }
                 _ => false,
             },
-            DefinedType::Func => self.lookup(self.class_of(recv), name).is_some() || self.responds_missing(recv, name, true),
+            DefinedType::Func => self.lookup_here(self.class_of(recv), name).is_some() || self.responds_missing(recv, name, true),
             // With a receiver (`self` too): public, or protected and asked from its class.
-            DefinedType::Method => match self.lookup_entry(self.class_of(recv), name) {
+            DefinedType::Method => match self.lookup_here(self.class_of(recv), name) {
                 Some((_, Visibility::Public, _)) => true,
-                Some((_, Visibility::Protected, owner)) => self.subclass_of(self.class_of(self_v), owner),
+                Some((_, Visibility::Protected, owner)) => self.subclass_of(self.class_of(self_v), self.refined_class(owner).unwrap_or(owner)),
                 Some(_) => false,
                 None => self.responds_missing(recv, name, false),
             },
@@ -3211,7 +3239,7 @@ impl<'p> Vm<'p> {
         while cref != 0 && self.classes[self.crefs[cref as usize].0.0 as usize].is_singleton {
             cref = self.crefs[cref as usize].1;
         }
-        if cref == 0 {
+        if self.is_top_scope(cref) {
             return err(ClassId::RUNTIME_ERROR, "class variable access from toplevel");
         }
         Ok(self.crefs[cref as usize].0)
@@ -3946,6 +3974,9 @@ impl<'p> Vm<'p> {
         if let Some(name) = br.sym {
             let Some((&recv, rest)) = args.split_first() else { return err(ClassId::ARGUMENT_ERROR, "no receiver given") };
             let rest = rest.to_vec();
+            if br.cref != 0 {
+                return self.call_refined_sym(br.cref, recv, name, &rest, kw, top).map(Some);
+            }
             return self.send_kw(recv, name, &rest, NO_BLOCK, kw, top).map(Some);
         }
         let code = self.code(br.func);
@@ -4110,7 +4141,8 @@ impl<'p> Vm<'p> {
             Some(p) => self.push_proc(&p),
             None => NO_BLOCK,
         };
-        let br = BlockRef { func, self_v: d.self_v, env, outer, home: d.home, method: d.method, cref: d.cref, lambda: false, sym: None, brk: NO_BLOCK };
+        let cref = if self.refine.is_some() && implicit { self.eval_unit_scope(d.cref, func, None) } else { d.cref };
+        let br = BlockRef { func, self_v: d.self_v, env, outer, home: d.home, method: d.method, cref, lambda: false, sym: None, brk: NO_BLOCK };
         let h = self.ec.blocks.len() as Blk;
         self.ec.push_block(br);
         let v = self.invoke_block(h, &[], false, NO_BLOCK, a.top());
@@ -4131,7 +4163,7 @@ impl<'p> Vm<'p> {
         let mut br = self.ec.blocks[a.blk as usize];
         if br.sym.is_none() {
             br.self_v = self_v;
-            br.cref = self.eval_scope(c, br.cref);
+            br.cref = if self.refine.is_some() { self.eval_scope_refined(c, br.cref, br.func) } else { self.eval_scope(c, br.cref) };
         }
         let h = self.ec.blocks.len() as Blk;
         self.ec.push_block(br);
@@ -4199,8 +4231,14 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     fn push_to_proc(&mut self, v: Value, recv: Value, top: usize) -> Result<(Blk, Value)> {
+        let m = self.lookup(self.class_of(v), intern("to_proc"));
+        self.push_to_proc_by(m, v, recv, top)
+    }
+
+    /// `push_to_proc` by the method `m`.
+    fn push_to_proc_by(&mut self, m: Option<Method>, v: Value, recv: Value, top: usize) -> Result<(Blk, Value)> {
         let class = self.class_name(self.real_class(self.class_of(v))).to_string();
-        let Some(m) = self.lookup(self.class_of(v), intern("to_proc")) else {
+        let Some(m) = m else {
             return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {class} into Proc"));
         };
         self.push_root(recv);
@@ -4271,6 +4309,11 @@ impl<'p> Vm<'p> {
                     }
                     h => h,
                 };
+                (h, h != NO_BLOCK)
+            }
+            SiteBlock::PassRefined(r) => {
+                let (h, r) = self.push_refined_pass(self.ec.regs[base + r as usize], recv, top)?;
+                recv = r;
                 (h, h != NO_BLOCK)
             }
             SiteBlock::None => (pass, false),
@@ -4484,7 +4527,12 @@ impl<'p> Vm<'p> {
                         self.ec.errinfo = old;
                         return Err(e);
                     }
-                    self.send(e, intern("==="), &[self.ec.regs[target]], top)?.truthy()
+                    let x = self.ec.regs[target];
+                    match self.lookup_here(self.class_of(e), BinaryOp::Eqq.sym()) {
+                        Some((m, ..)) => self.call(m, e, &[x], NO_BLOCK, top)?,
+                        None => self.method_missing(e, BinaryOp::Eqq.sym(), &[x], NO_BLOCK, false, top, Missing::NoEntry)?,
+                    }
+                    .truthy()
                 }
             };
             if hit {
@@ -5389,7 +5437,8 @@ impl<'p> Vm<'p> {
                     Op::DefineSingletonMethod(obj, ..) => self.singleton_class(reg!(obj))?,
                     _ => self.definee(self.cur().cref)?,
                 };
-                self.define_method(c, mid, Method::Func(func, c, mid, self.cur().cref), matches!(op, Op::DefineSingletonMethod(..)), top)?;
+                let cref = if self.refine.is_some() { self.snapshot(self.cur().cref) } else { self.cur().cref };
+                self.define_method(c, mid, Method::Func(func, c, mid, cref), matches!(op, Op::DefineSingletonMethod(..)), top)?;
                 return Ok(false);
             }
             Op::DefineClass(d, superclass, def) => {
@@ -5405,7 +5454,7 @@ impl<'p> Vm<'p> {
                     None => self.crefs[self.cur().cref as usize].0,
                 };
                 let c = if def.module { self.open_module(under, def.name, top)? } else { self.open_class(under, def.name, reg!(superclass), top)? };
-                let cref = self.cref_in(c, self.cur().cref);
+                let cref = self.body_scope(c, self.cur().cref, def.body);
                 let since = self.frame_serial;
                 let v = self.call(Method::Func(def.body, NO_CLASS, def.name, cref), Value::class(c), &[], NO_BLOCK, top);
                 self.end_default_visibility(since);
@@ -5446,7 +5495,7 @@ impl<'p> Vm<'p> {
             }
             Op::SingletonClass(d, target, body) => {
                 let c = self.singleton_class(reg!(target))?;
-                let cref = self.cref_in(c, self.cur().cref);
+                let cref = self.body_scope(c, self.cur().cref, body);
                 let since = self.frame_serial;
                 let v = self.call(Method::Func(body, NO_CLASS, Sym(0), cref), Value::class(c), &[], NO_BLOCK, top);
                 self.end_default_visibility(since);

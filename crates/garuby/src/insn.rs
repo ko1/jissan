@@ -93,6 +93,9 @@ pub enum BlockArg {
     /// `f(...)` in a `def m(...)`: the method's block, as `Pass`.  Its own variant because CRuby
     /// has no block argument there, so its `new` is an `opt_new` (`Vm::is_opt_new`).
     Forward(Value),
+    /// `Pass` in a scope with refinements (docs/refinements.md): `&:name` calls the refined
+    /// method, and `to_proc` may be one.
+    PassRefined(Value),
 }
 
 /// `!`, interned after the operators of `BinaryOp::ALL`.
@@ -298,7 +301,9 @@ pub enum Insn {
     /// method.  `block` is the function of a block literal.
     /// `splat`: the only argument is an Array whose elements are the arguments (`f(*a)`).
     /// `kw`: the last argument is the Hash of keyword arguments (`f(a, k: 1)`).
-    Send { dst: Value, recv: Value, mid: Sym, args: ArgList, cache: u32, vcall: bool, fcall: bool, block: BlockArg, splat: bool, kw: bool },
+    /// `refined`: the method is looked up with the refinements of the lexical scope, and the
+    /// inline cache is never filled (docs/refinements.md).
+    Send { dst: Value, recv: Value, mid: Sym, args: ArgList, cache: u32, vcall: bool, fcall: bool, block: BlockArg, splat: bool, kw: bool, refined: bool },
     /// A new Array of the values in the list.
     NewArray(Value, ArgList),
     /// `*v` in a list: a new Array of the elements of `v` (an Array), `[]` for nil, else `[v]`.
@@ -460,11 +465,11 @@ impl Inst for Insn {
             }
             Send { recv, block, .. } => {
                 f(recv);
-                if let BlockArg::Literal(_, v) | BlockArg::Pass(v) | BlockArg::Forward(v) = block {
+                if let BlockArg::Literal(_, v) | BlockArg::Pass(v) | BlockArg::Forward(v) | BlockArg::PassRefined(v) = block {
                     f(v);
                 }
             }
-            Super { block: BlockArg::Literal(_, v) | BlockArg::Pass(v) | BlockArg::Forward(v), .. } => f(v),
+            Super { block: BlockArg::Literal(_, v) | BlockArg::Pass(v) | BlockArg::Forward(v) | BlockArg::PassRefined(v), .. } => f(v),
             GetLocal(_, env, ..) | NewEnv(_, env, _) | NewLambda(_, _, env) => f(env),
             SetLocal(env, _, _, v) => {
                 f(env);
@@ -507,9 +512,12 @@ impl Inst for Insn {
             Binary { op, dst, recv, arg, fcall, .. } => write!(f, "{dst} = {} {recv}, {arg}{}", op.name(), if fcall { " fcall" } else { "" }),
             Aset { recv, idx, val, fcall, .. } => write!(f, "opt_aset {recv}, {idx}, {val}{}", if fcall { " fcall" } else { "" }),
             Not { dst, recv, fcall, .. } => write!(f, "{dst} = opt_not {recv}{}", if fcall { " fcall" } else { "" }),
-            Send { dst, recv, mid, args, vcall, fcall, block, splat, kw, .. } => {
+            Send { dst, recv, mid, args, vcall, fcall, block, splat, kw, refined, .. } => {
                 write!(f, "{dst} = send :{}, {recv}, {}{:?}{}", mid.name(), if splat { "*" } else { "" }, args.get(pool), if kw { " keywords" } else { "" })?;
                 print_block(f, block)?;
+                if refined {
+                    f.write_str(" refined")?;
+                }
                 if vcall {
                     f.write_str(" vcall")
                 } else if fcall {
@@ -579,6 +587,7 @@ fn print_block(f: &mut fmt::Formatter<'_>, b: BlockArg) -> fmt::Result {
         BlockArg::Literal(func, env) => write!(f, " block func{}, {env}", func.0),
         BlockArg::Pass(v) => write!(f, " &{v}"),
         BlockArg::Forward(v) => write!(f, " &{v} forward"),
+        BlockArg::PassRefined(v) => write!(f, " &{v} refined"),
     }
 }
 

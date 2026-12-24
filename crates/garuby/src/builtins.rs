@@ -18,6 +18,7 @@ pub fn define(vm: &mut Vm) {
     crate::proc::define(vm);
     crate::fiber::define(vm);
     crate::method::define(vm);
+    crate::vm::refine::define(vm);
     crate::structs::define(vm);
     crate::structs::define_data(vm);
     crate::structs::define_set(vm);
@@ -831,6 +832,9 @@ fn classes(vm: &mut Vm) {
     // A class with no name yet (`Struct.new(...)` before `X = `) shows as `#<Class:0x...>`.
     let to_s: Builtin = |vm, a| {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        if let Some(s) = vm.refinement_inspect(c) {
+            return Ok(vm.new_string(s.into_bytes()));
+        }
         vm.resolve_anon_name(c);
         if vm.class_name(c).is_empty() {
             let kind = if vm.classes[c.0 as usize].is_module { "Module" } else { "Class" };
@@ -1040,6 +1044,9 @@ enum Mix {
 /// `include` (`prepend`, `extend`) the modules that are the arguments into `c`, each followed by
 /// its hook (`included(c)`, `prepended(c)`, `extended(obj)`) as CRuby's.
 fn include_modules(vm: &mut Vm, a: &Args, c: ClassId, mix: Mix) -> Result<()> {
+    if mix != Mix::Extend && vm.refined_class(c).is_some() {
+        return err(ClassId::TYPE_ERROR, format!("Refinement#{} has been removed", if mix == Mix::Prepend { "prepend" } else { "include" }));
+    }
     if a.argc == 0 {
         return err(ClassId::ARGUMENT_ERROR, "wrong number of arguments (given 0, expected 1+)");
     }
@@ -1047,6 +1054,13 @@ fn include_modules(vm: &mut Vm, a: &Args, c: ClassId, mix: Mix) -> Result<()> {
         let m = vm.arg(a, i);
         if !matches!(m.kind(), Kind::Class(k) if vm.classes[k.0 as usize].is_module) {
             return err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected Module)", operand_name(vm, m)));
+        }
+        if matches!(m.kind(), Kind::Class(k) if vm.refined_class(k).is_some()) {
+            return err(ClassId::TYPE_ERROR, match mix {
+                Mix::Include => "Cannot include refinement",
+                Mix::Prepend => "Cannot prepend refinement",
+                Mix::Extend => "Cannot extend object with refinement",
+            });
         }
     }
     // The last first, so that the first comes first in the ancestors (as CRuby).
@@ -2929,7 +2943,11 @@ fn instance_methods(vm: &mut Vm, a: &Args, vis: &[Visibility]) -> Result {
     vm.load_ext_all(a.top())?;
     let Kind::Class(c) = vm.recv(a).kind() else { unreachable!() };
     let inherit = a.argc == 0 || vm.arg(a, 0).truthy();
-    let owners = if inherit { vm.ancestor_list(c) } else { vec![c] };
+    let mut owners = if inherit { vm.ancestor_list(c) } else { vec![c] };
+    // (a refinement's superclass is the class it refines)
+    if inherit && let Some(k) = vm.refined_class(c) {
+        owners.extend(vm.ancestor_list(k));
+    }
     Ok(method_list(vm, &owners, vis))
 }
 

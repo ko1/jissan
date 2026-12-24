@@ -128,6 +128,7 @@ impl Vm<'_> {
         // copied by `define_method` / `alias_method` keeps its owner and lexical scope).
         marker.object(&mut marks, class, pending.class_refs());
         marker.ctx(&mut marks, &self.ec);
+        self.refined_targets().for_each(|k| mark(&mut marks, k));
         for ec in self.fibers.contexts() {
             marker.ctx(&mut marks, ec);
         }

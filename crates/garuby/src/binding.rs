@@ -107,6 +107,15 @@ fn eval(vm: &mut Vm, a: &Args, src: Vec<u8>, w: Where, file_at: usize, under: Op
     let at = if w == Where::Caller { Some(d) } else { vm.caller_binding() };
     let path = file.unwrap_or_else(|| at.map_or_else(|| "(eval)".to_string(), |at| format!("(eval at {}:{})", vm.files[at.file as usize], at.line)));
     let (unit, size) = compile_in(vm, &d, &src, &path, line, Vec::new())?;
+    if w != Where::Caller && !unit.refined.is_empty() {
+        let b = if let Where::Arg(i) = w { vm.arg(a, i) } else { vm.recv(a) };
+        vm.eval_unit_scope(d.cref, unit.main, Some(b));
+        // (`d` is read again: nothing was allocated)
+        let d = binding_at(vm, a, w, under).expect("eval is called from Ruby code");
+        if size == 0 {
+            return vm.run_eval(a, unit.main, &d, d.env, false);
+        }
+    }
     if size == 0 {
         return vm.run_eval(a, unit.main, &d, d.env, w == Where::Caller);
     }
@@ -129,13 +138,14 @@ fn eval(vm: &mut Vm, a: &Args, src: Vec<u8>, w: Where, file_at: usize, under: Op
 
 /// The key of `Vm::eval_cache`: the source, file name and line, the function of the Binding (the
 /// names around: `ScopeInfo` does not change) and the names the top level has already.
-pub(crate) type EvalKey = (Vec<u8>, String, i64, u32, Vec<Vec<u8>>);
+pub(crate) type EvalKey = (Vec<u8>, String, i64, u32, Vec<Vec<u8>>, bool);
 
 /// Compiles `src` in the scope of `d` (`own`: names its top level has already, as
 /// `local_variable_set`'s), once for each key (docs/eval.md 3.5); also returns the size of the
 /// top level's environment.
 fn compile_in(vm: &mut Vm, d: &BindingData, src: &[u8], path: &str, line: i64, own: Vec<Vec<u8>>) -> Result<(&'static crate::compile::Unit, u32)> {
-    let key = (src.to_vec(), path.to_string(), line, d.func.0, own.clone());
+    let refined = vm.scope_refined(d.cref);
+    let key = (src.to_vec(), path.to_string(), line, d.func.0, own.clone(), refined);
     if let Some(&hit) = vm.eval_cache.get(&key) {
         return Ok(hit);
     }
@@ -166,7 +176,7 @@ fn compile_in(vm: &mut Vm, d: &BindingData, src: &[u8], path: &str, line: i64, o
         return err(ClassId::SYNTAX_ERROR, String::from_utf8_lossy(&msg).into_owned());
     }
     let code = &vm.codes[d.func.0 as usize];
-    let outer = EvalOuter { layers, parent: d.func, name: code.name.clone(), block_level: code.block_level as u32, label: vm.func_label(d.func, d.method), zsuper };
+    let outer = EvalOuter { layers, parent: d.func, name: code.name.clone(), block_level: code.block_level as u32, label: vm.func_label(d.func, d.method), zsuper, refined };
     let file_index = vm.files.len() as u32;
     vm.compile.native_floor = vm.native_floor();
     let (unit, size) = match compile_eval(&mut vm.compile, &pr, file_index, path, &outer) {

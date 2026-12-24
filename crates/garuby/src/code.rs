@@ -209,12 +209,36 @@ impl Site {
 pub struct SendSite {
     pub mid: Sym,
     pub args: ArgList,
-    pub vcall: bool,
+    pub form: SiteForm,
     /// The call may call a private method (`Insn::Send`'s `fcall`).
     pub fcall: bool,
     pub block: SiteBlock,
     pub splat: bool,
     pub kw: bool,
+}
+
+/// What a call site is besides a plain call.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SiteForm {
+    Call,
+    /// A bare name (`Insn::Send`'s `vcall`).
+    Vcall,
+    /// `Insn::Send`'s `refined` (docs/refinements.md): `Vm::send_miss` never fills its cache.
+    Refined,
+    RefinedVcall,
+}
+
+impl SiteForm {
+    fn of(vcall: bool, refined: bool) -> Self {
+        match (vcall, refined) {
+            (false, false) => SiteForm::Call,
+            (true, false) => SiteForm::Vcall,
+            (false, true) => SiteForm::Refined,
+            (true, true) => SiteForm::RefinedVcall,
+        }
+    }
+    pub fn vcall(self) -> bool { matches!(self, SiteForm::Vcall | SiteForm::RefinedVcall) }
+    pub fn refined(self) -> bool { matches!(self, SiteForm::Refined | SiteForm::RefinedVcall) }
 }
 
 /// `class name` / `module name`: its body, and the register of `under` in `class under::name`.
@@ -236,6 +260,8 @@ pub enum SiteBlock {
     Pass(u32),
     /// `f(...)`: as `Pass` (`BlockArg::Forward`).
     Forward(u32),
+    /// `BlockArg::PassRefined`.
+    PassRefined(u32),
 }
 
 impl SiteBlock {
@@ -245,6 +271,7 @@ impl SiteBlock {
             BlockArg::Literal(f, env) => SiteBlock::Literal(f, env.0),
             BlockArg::Pass(v) => SiteBlock::Pass(v.0),
             BlockArg::Forward(v) => SiteBlock::Forward(v.0),
+            BlockArg::PassRefined(v) => SiteBlock::PassRefined(v.0),
         }
     }
 }
@@ -473,7 +500,7 @@ fn fuse_branches(ops: &mut [Op]) {
 
 impl SendSite {
     /// The site of an `opt_*` op: `argc` arguments in its registers, no block.
-    fn opt(mid: Sym, argc: u32, fcall: bool) -> Self { SendSite { mid, args: ArgList { start: 0, len: argc }, vcall: false, fcall, block: SiteBlock::None, splat: false, kw: false } }
+    fn opt(mid: Sym, argc: u32, fcall: bool) -> Self { SendSite { mid, args: ArgList { start: 0, len: argc }, form: SiteForm::Call, fcall, block: SiteBlock::None, splat: false, kw: false } }
 }
 
 impl Code {
@@ -1194,7 +1221,7 @@ fn lone_splats(f: &Func<Insn>) -> Vec<bool> {
             f.inst_uses(inst, &mut count);
             // Not with `&b`: its `to_proc` runs before the call and may change the Array.
             if let Insn::Send { args, splat: true, kw: false, block, .. } = inst
-                && !matches!(block, BlockArg::Pass(_) | BlockArg::Forward(_))
+                && !matches!(block, BlockArg::Pass(_) | BlockArg::Forward(_) | BlockArg::PassRefined(_))
                 && let [a] = args.get(&f.pool)
             {
                 lone[a.0 as usize] = true;
@@ -1527,14 +1554,14 @@ fn op_of(inst: &Insn, tables: &mut Tables, imm: Option<i32>) -> Op {
             tables.site(cache, SendSite::opt(NOT, 0, fcall));
             Op::OptNot(dst.0, recv.0, cache)
         }
-        Insn::Send { dst, recv, mid, args, cache, vcall, fcall, block, splat, kw } => {
-            tables.site(cache, SendSite { mid, args, vcall, fcall, block: SiteBlock::of(block), splat, kw });
+        Insn::Send { dst, recv, mid, args, cache, vcall, fcall, block, splat, kw, refined } => {
+            tables.site(cache, SendSite { mid, args, form: SiteForm::of(vcall, refined), fcall, block: SiteBlock::of(block), splat, kw });
             Op::Send(dst.0, recv.0, cache)
         }
         Insn::DefineMethod { mid, func } => Op::DefineMethod(mid, func),
         Insn::DefineSingletonMethod { obj, mid, func } => Op::DefineSingletonMethod(obj.0, mid, func),
         Insn::Super { dst, args, cache, block, splat, kw } => {
-            tables.site(cache, SendSite { mid: Sym(0), args, vcall: false, fcall: true, block: SiteBlock::of(block), splat, kw });
+            tables.site(cache, SendSite { mid: Sym(0), args, form: SiteForm::Call, fcall: true, block: SiteBlock::of(block), splat, kw });
             Op::Super(dst.0, cache)
         }
         Insn::DefineClass { dst, name, superclass, body, module, under } => {
