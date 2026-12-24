@@ -54,7 +54,7 @@
 ## インタプリタ
 
 - [ ] `[P2][L]` 要旨: binary_trees と alloc_small が CRuby のインタプリタより遅い（sp4: 0.377 対 0.262 秒、0.554 対 0.502）。`Class#new` が主で、`N.new(1, 2)` 1 回が約 1,170 命令（確認 12-24、開発機、1 回。2026-12-22 は 2,167、CRuby は当時 806）。builtin の `new` から `initialize` を `send_kw` で呼び直している。案: `initialize` の inline cache を site に持つ（旧 L196・L411）。
-- [ ] `[P2][S]` 要旨: `code::allocate` に長い eval で時間がかかる。20 万行の本体で時間の 90 % 超（perf）。`cstack_overflow_1206.rb` は 7.1 秒（確認 12-24、CRuby 0.3 秒）で、`make test` の 15 秒の上限に負荷しだいで掛かる。2 乗になっていないかを見る（旧 L43・L515）。
+- [ ] `[P2][S]` 要旨: `code::allocate` に長い eval で時間がかかる。20 万行の本体で時間の 90 % 超（perf）。`cstack_overflow_1206.rb` は 7.1 秒（確認 12-24、CRuby 0.3 秒）で、`make test` の 15 秒の上限に負荷しだいで掛かる。2 乗になっていないかを見る（旧 L43・L515）。関数の置き場所だけでも cycles が約 20 % 動く（str-1 12-24: 命令数 71.9G と機械語は同じ、先頭の番地 mod 64 が 0x30 → 0x10 で 1.93e10 → 2.35e10、3 回とも）。`GARUBY_NO_OPT=1`（108.0G 命令、11〜12 秒）は関門で上限を越えた。
 - [ ] `[P2][M]` 要旨: 起動の命令数（`-e 'p 1'` 17.27M、確認 12-24）。prelude.rb（13.5 KB）を毎回 parse・compile する。案: build 時にコンパイルして埋め込む（docs/require.md）、メソッドの compile を最初の呼び出しまで遅らせる。それまでは Rust で書くか ext.rb / late.rb に置く。ext.rb に移せなかったものと理由は旧 L458（旧 L117・L123・L147・L427）。
 - [ ] `[P2][M]` 要旨: ホットな経路の費用（2026-12-10 の profile。その後のコードでは取り直していない）: `send_op` の prologue、`return` と `reload!` 1 回約 40 命令、`enter_block` 約 170、ivar の hit 約 33、1 命令の重さ（YARV の約 1.4 倍）、レジスタの境界検査、演算子ごとの再定義の検査。JIT を優先し、起こす前に profile を取り直す。候補と採らなかった案は旧 L206〜L217・L464〜L490 と trials `2026-12-10-garuby-*` にある。
 - [ ] `[P2][S]` 要旨: 上限（main 16,777,216・Fiber 2,097,152 レジスタ）より多い要素の splat が SystemStackError（確認 12-24、1,700 万個。CRuby は通る）。Array のまま渡す経路が要る（旧 L74）。
