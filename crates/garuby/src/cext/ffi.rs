@@ -20,7 +20,7 @@ unsafe extern "C" {
 }
 
 thread_local! {
-    /// The VM whose extension code ran last.
+    /// The VM whose extension code ran last; null while a `dmark` or `dfree` runs.
     static VM: Cell<*mut c_void> = const { Cell::new(std::ptr::null_mut()) };
     /// The collection whose `dmark` runs.
     static TRACER: Cell<*mut c_void> = const { Cell::new(std::ptr::null_mut()) };
@@ -45,18 +45,26 @@ pub(super) fn enter(vm: &mut Vm, f: usize, arity: i32, argv: &[Word], this: Word
 }
 
 /// The VM, for the function that C calls.
+#[inline(always)]
 pub(super) fn vm<'a>() -> &'a mut Vm<'static> {
     let p = VM.get();
-    if p.is_null() || during_gc() {
-        eprintln!("garuby: a function of the C API was called {}", if p.is_null() { "before any extension was" } else { "by a mark or free function" });
-        std::process::abort();
+    if p.is_null() {
+        no_vm();
     }
     // unsafe 4: `enter`'s argument, whose Rust frame waits for C to return: the only reference
     // to the VM in use is this one, until the function C called returns.
     unsafe { &mut *p.cast() }
 }
 
-pub(super) fn during_gc() -> bool { !TRACER.get().is_null() }
+#[cold]
+#[inline(never)]
+fn no_vm() -> ! {
+    eprintln!("garuby: a function of the C API was called by a mark or free function, or in a thread of the extension's own");
+    std::process::abort();
+}
+
+#[inline(always)]
+pub(super) fn during_gc() -> bool { VM.get().is_null() }
 
 /// What C passes as (pointer, length).
 pub(super) fn words<'a>(p: *const Word, n: i64) -> &'a [Word] {
@@ -109,10 +117,12 @@ pub(super) fn mark_running_stack(c: &mut Collector, hi: usize) {
 
 /// Runs a `dmark` in the collection `c`.
 pub(super) fn trace(c: &mut Collector, dmark: usize, data: usize) {
+    let vm = VM.replace(std::ptr::null_mut());
     TRACER.set((c as *mut Collector).cast());
     // unsafe 10: both are of one `rb_data_type_t` of the extension.
     unsafe { gcx_mark(dmark, data) };
     TRACER.set(std::ptr::null_mut());
+    VM.set(vm);
 }
 
 /// `rb_gc_mark`: nothing outside of a `dmark`, as CRuby's.
@@ -126,8 +136,10 @@ pub(super) fn mark(w: Word) {
 
 /// Frees the struct of `d`, whose object is dead, as its `dfree` says.
 pub(super) fn free(d: &super::CData) {
+    let vm = VM.replace(std::ptr::null_mut());
     // unsafe 15: `d` is dropped by this, once.
-    unsafe { gcx_free(d) }
+    unsafe { gcx_free(d) };
+    VM.set(vm);
 }
 
 /// `dlopen` and the address of the function `init`, or what is wrong.

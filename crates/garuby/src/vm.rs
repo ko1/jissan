@@ -3852,8 +3852,9 @@ impl<'p> Vm<'p> {
         self.call_kw(m, recv, args, blk, kw, top)
     }
 
-    /// The builtin running: its owner and name.
-    pub(crate) fn running_builtin(&self) -> Option<(ClassId, Sym)> { self.ec.frames.last().filter(|f| f.flags & BUILTIN != 0).and_then(|f| f.method()) }
+    pub(crate) fn frame_depth(&self) -> u32 { self.ec.frames.len() as u32 }
+    /// The method of the frame `depth` counts to (None: 0).
+    pub(crate) fn method_at(&self, depth: u32) -> Option<(ClassId, Sym)> { self.ec.frames.get((depth as usize).wrapping_sub(1)).and_then(|f| f.method()) }
 
     /// Runs `f` as a builtin that was called with nil and no arguments at `top`.
     pub(crate) fn with_no_args(&mut self, top: usize, blk: Blk, f: impl FnOnce(&mut Self, Args) -> Result) -> Result {

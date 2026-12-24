@@ -19,9 +19,10 @@ pub(super) const HANDLE_BYTES: usize = size_of::<Entry>();
 struct Entry {
     /// The object; `Value::UNDEF` in a free cell.
     value: Value,
+    /// The handle: the cell's number and its generation, which counts the objects the cell has
+    /// had, so that a handle of an earlier one is told apart.
+    word: u64,
     identity: Cell<Identity>,
-    /// Counts the objects the cell has had, so that a handle of an earlier one is told apart.
-    generation: u32,
     /// Reached in the collection running.
     marked: bool,
 }
@@ -33,10 +34,6 @@ pub struct Handles {
     /// Handles that are roots for ever (`rb_gc_register_mark_object`).
     permanent: Vec<u64>,
 }
-
-/// The bits a handle has, and no immediate.
-#[inline(always)]
-pub fn is_handle(h: u64) -> bool { h & 7 == 0 && h >> GEN_SHIFT != 0 }
 
 impl Handles {
     /// Handles in use.
@@ -56,24 +53,25 @@ impl Handles {
         }
         let i = self.cells.len() as u32;
         assert!(i & HANDLE == 0, "garuby: too many handles");
-        self.cells.push(Entry { value: v, identity: Cell::new(identity), generation: 1, marked: false });
+        self.cells.push(Entry { value: v, word: 1 << GEN_SHIFT | (i as u64 + 1) << INDEX_SHIFT, identity: Cell::new(identity), marked: false });
         i
     }
 
-    #[inline]
-    pub(super) fn word(&self, i: u32) -> u64 { (self.cells[i as usize].generation as u64) << GEN_SHIFT | (i as u64 + 1) << INDEX_SHIFT }
+    #[inline(always)]
+    pub(super) fn word(&self, i: u32) -> u64 { self.cells[i as usize].word }
 
     pub(super) fn identity(&self, i: u32) -> &Cell<Identity> { &self.cells[i as usize].identity }
 
-    #[inline]
+    #[inline(always)]
     fn find(&self, h: u64) -> Option<usize> {
         let i = ((h >> INDEX_SHIFT) as u32).wrapping_sub(1) as usize;
-        self.cells.get(i).filter(|e| is_handle(h) && e.generation as u64 == h >> GEN_SHIFT && e.value != Value::UNDEF).map(|_| i)
+        // (a free cell has the word of its next object already: nobody has got it)
+        self.cells.get(i).filter(|e| e.word == h).map(|_| i)
     }
 
     /// The object of the handle `h`; None for a word that is no handle, or one whose object died.
-    #[inline]
-    pub fn get(&self, h: u64) -> Option<Value> { self.find(h).map(|i| self.cells[i].value) }
+    #[inline(always)]
+    pub fn get(&self, h: u64) -> Option<Value> { self.cells.get(((h >> INDEX_SHIFT) as u32).wrapping_sub(1) as usize).filter(|e| e.word == h).map(|e| e.value) }
 
     pub fn keep(&mut self, h: u64) {
         if self.find(h).is_some() && !self.permanent.contains(&h) {
@@ -85,6 +83,10 @@ impl Handles {
     pub(super) fn mark(&mut self, h: u64) -> Option<(usize, Value)> {
         let i = self.find(h)?;
         let e = &mut self.cells[i];
+        if e.value == Value::UNDEF {
+            // (a word of a C stack that looks like the next handle of a free cell)
+            return None;
+        }
         (!std::mem::replace(&mut e.marked, true)).then_some((i, e.value))
     }
 
@@ -99,7 +101,9 @@ impl Handles {
             }
             e.value = moved(e.value).unwrap_or(Value::UNDEF);
             if e.value == Value::UNDEF {
-                e.generation = if e.generation == GEN_MAX { 1 } else { e.generation + 1 };
+                let generation = (e.word >> GEN_SHIFT) as u32;
+                let next = if generation == GEN_MAX { 1 } else { generation + 1 };
+                e.word = (next as u64) << GEN_SHIFT | e.word & ((1 << GEN_SHIFT) - 1);
                 self.free.push(i as u32);
             }
         }

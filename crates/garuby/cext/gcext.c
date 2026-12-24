@@ -154,29 +154,28 @@ static const char op_chars[] = "+-*/%<>!~^&|`";
 static void
 init_globals(void)
 {
-    static const struct { VALUE *var; const char *name; } g[] = {
-        { &rb_mKernel, "Kernel" }, { &rb_mComparable, "Comparable" }, { &rb_mEnumerable, "Enumerable" }, { &rb_mMath, "Math" },
-        { &rb_mProcess, "Process" }, { &rb_mGC, "GC" }, { &rb_cBasicObject, "BasicObject" }, { &rb_cObject, "Object" },
-        { &rb_cModule, "Module" }, { &rb_cClass, "Class" }, { &rb_cString, "String" }, { &rb_cSymbol, "Symbol" },
-        { &rb_cArray, "Array" }, { &rb_cHash, "Hash" }, { &rb_cInteger, "Integer" }, { &rb_cFloat, "Float" },
-        { &rb_cNumeric, "Numeric" }, { &rb_cNilClass, "NilClass" }, { &rb_cTrueClass, "TrueClass" }, { &rb_cFalseClass, "FalseClass" },
-        { &rb_cProc, "Proc" }, { &rb_cMethod, "Method" }, { &rb_cRange, "Range" }, { &rb_cIO, "IO" }, { &rb_cFile, "File" },
-        { &rb_cTime, "Time" }, { &rb_cStruct, "Struct" }, { &rb_cRational, "Rational" }, { &rb_cComplex, "Complex" },
-        { &rb_cRegexp, "Regexp" }, { &rb_cMatch, "MatchData" }, { &rb_cEncoding, "Encoding" }, { &rb_cThread, "Thread" },
-        { &rb_cRandom, "Random" }, { &rb_eException, "Exception" }, { &rb_eStandardError, "StandardError" },
-        { &rb_eRuntimeError, "RuntimeError" }, { &rb_eArgError, "ArgumentError" }, { &rb_eTypeError, "TypeError" },
-        { &rb_eNameError, "NameError" }, { &rb_eNoMethodError, "NoMethodError" }, { &rb_eIndexError, "IndexError" },
-        { &rb_eKeyError, "KeyError" }, { &rb_eRangeError, "RangeError" }, { &rb_eIOError, "IOError" }, { &rb_eEOFError, "EOFError" },
-        { &rb_eLoadError, "LoadError" }, { &rb_eNotImpError, "NotImplementedError" }, { &rb_eFrozenError, "FrozenError" },
-        { &rb_eZeroDivError, "ZeroDivisionError" }, { &rb_eFloatDomainError, "FloatDomainError" }, { &rb_eStopIteration, "StopIteration" },
-        { &rb_eSecurityError, "SecurityError" }, { &rb_eSystemCallError, "SystemCallError" }, { &rb_eNoMemError, "NoMemoryError" },
-        { &rb_eScriptError, "ScriptError" }, { &rb_eSyntaxError, "SyntaxError" }, { &rb_eEncodingError, "EncodingError" },
-        { &rb_eEncCompatError, "Encoding::CompatibilityError" }, { &rb_eInterrupt, "Interrupt" }, { &rb_eSignal, "SignalException" },
-        { &rb_eFatal, "Exception" }, { &rb_eSystemExit, "SystemExit" }, { &rb_eLocalJumpError, "LocalJumpError" },
-        { &rb_eMathDomainError, "Math::DomainError" }, { &rb_eThreadError, "ThreadError" }, { &rb_eSysStackError, "SystemStackError" },
-        { &rb_eIOTimeoutError, "IO::TimeoutError" }, { &rb_mWaitReadable, "IO::WaitReadable" }, { &rb_mWaitWritable, "IO::WaitWritable" },
-    };
-    for (size_t i = 0; i < sizeof g / sizeof *g; i++) *g[i].var = ck(api->constant_or_nil(g[i].name, (long)strlen(g[i].name)));
+    /* (statements, not a table: its addresses would be relocated at every start) */
+#define INIT(var, name) var = ck(api->constant_or_nil(name, (long)sizeof(name) - 1))
+    INIT(rb_mKernel, "Kernel"); INIT(rb_mComparable, "Comparable"); INIT(rb_mEnumerable, "Enumerable"); INIT(rb_mMath, "Math");
+    INIT(rb_mProcess, "Process"); INIT(rb_mGC, "GC"); INIT(rb_cBasicObject, "BasicObject"); INIT(rb_cObject, "Object"); INIT(rb_cModule, "Module");
+    INIT(rb_cClass, "Class"); INIT(rb_cString, "String"); INIT(rb_cSymbol, "Symbol"); INIT(rb_cArray, "Array"); INIT(rb_cHash, "Hash");
+    INIT(rb_cInteger, "Integer"); INIT(rb_cFloat, "Float"); INIT(rb_cNumeric, "Numeric"); INIT(rb_cNilClass, "NilClass");
+    INIT(rb_cTrueClass, "TrueClass"); INIT(rb_cFalseClass, "FalseClass"); INIT(rb_cProc, "Proc"); INIT(rb_cMethod, "Method");
+    INIT(rb_cRange, "Range"); INIT(rb_cIO, "IO"); INIT(rb_cFile, "File"); INIT(rb_cTime, "Time"); INIT(rb_cStruct, "Struct");
+    INIT(rb_cRational, "Rational"); INIT(rb_cComplex, "Complex"); INIT(rb_cRegexp, "Regexp"); INIT(rb_cMatch, "MatchData");
+    INIT(rb_cEncoding, "Encoding"); INIT(rb_cThread, "Thread"); INIT(rb_cRandom, "Random"); INIT(rb_eException, "Exception");
+    INIT(rb_eStandardError, "StandardError"); INIT(rb_eRuntimeError, "RuntimeError"); INIT(rb_eArgError, "ArgumentError");
+    INIT(rb_eTypeError, "TypeError"); INIT(rb_eNameError, "NameError"); INIT(rb_eNoMethodError, "NoMethodError"); INIT(rb_eIndexError, "IndexError");
+    INIT(rb_eKeyError, "KeyError"); INIT(rb_eRangeError, "RangeError"); INIT(rb_eIOError, "IOError"); INIT(rb_eEOFError, "EOFError");
+    INIT(rb_eLoadError, "LoadError"); INIT(rb_eNotImpError, "NotImplementedError"); INIT(rb_eFrozenError, "FrozenError");
+    INIT(rb_eZeroDivError, "ZeroDivisionError"); INIT(rb_eFloatDomainError, "FloatDomainError"); INIT(rb_eStopIteration, "StopIteration");
+    INIT(rb_eSecurityError, "SecurityError"); INIT(rb_eSystemCallError, "SystemCallError"); INIT(rb_eNoMemError, "NoMemoryError");
+    INIT(rb_eScriptError, "ScriptError"); INIT(rb_eSyntaxError, "SyntaxError"); INIT(rb_eEncodingError, "EncodingError");
+    INIT(rb_eEncCompatError, "Encoding::CompatibilityError"); INIT(rb_eInterrupt, "Interrupt"); INIT(rb_eSignal, "SignalException");
+    INIT(rb_eFatal, "Exception"); INIT(rb_eSystemExit, "SystemExit"); INIT(rb_eLocalJumpError, "LocalJumpError");
+    INIT(rb_eMathDomainError, "Math::DomainError"); INIT(rb_eThreadError, "ThreadError"); INIT(rb_eSysStackError, "SystemStackError");
+    INIT(rb_eIOTimeoutError, "IO::TimeoutError"); INIT(rb_mWaitReadable, "IO::WaitReadable"); INIT(rb_mWaitWritable, "IO::WaitWritable");
+#undef INIT
     for (const char *p = op_chars; *p; p++) op_ids[(int)*p] = api->intern_name(p, 1);
 }
 
@@ -1152,7 +1151,7 @@ API VALUE rb_ary_new_from_args(long n, ...) { VARARGS(a, n, n) return rb_ary_new
 API VALUE rb_assoc_new(VALUE a, VALUE b) { const VALUE v[2] = { a, b }; return rb_ary_new_from_values(2, v); }
 API long rb_array_len(VALUE a) { return api->ary_len(a); }
 API const VALUE *rb_array_const_ptr(VALUE a) { return api->ary_ptr(a); }
-API VALUE rb_ary_entry(VALUE a, long i) { return api->during_gc() ? Qnil : api->ary_entry(a, i); }   /* (a dmark that goes over an Array: the Array marks its own) */
+API VALUE rb_ary_entry(VALUE a, long i) { return api->ary_entry(a, i); }
 API VALUE rb_ary_push(VALUE a, VALUE x) { return ck(api->ary_push(a, x)); }
 API VALUE rb_ary_cat(VALUE a, const VALUE *p, long n) { for (long i = 0; i < n; i++) rb_ary_push(a, p[i]); return a; }
 API void rb_ary_store(VALUE a, long i, VALUE x) { if (!api->ary_store(a, i, x)) SEND2(a, "[]=", LONG2NUM(i), x); }

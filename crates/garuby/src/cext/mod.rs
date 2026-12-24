@@ -47,14 +47,15 @@ pub(crate) struct CextVm {
 /// A call of an extension's function that runs.
 struct CFrame {
     a: Args,
-    /// The method, for `rb_call_super` (None: an allocator, `Init_x`).
-    method: Option<(ClassId, Sym)>,
+    /// The method's frame in `Ctx::frames` (its place + 1), for `rb_call_super`; 0: an allocator, `Init_x`.
+    method: u32,
     /// `rb_keyword_given_p`.
     kw: bool,
     /// What `rb_iter_break` throws to, in the block of `rb_block_call`'s `catch` (0: none).
     break_tag: Word,
     /// Buffers C got that go with the frame: `RARRAY_CONST_PTR`'s, `ALLOCV`'s.
-    buffers: Vec<Box<[Word]>>,
+    #[allow(clippy::box_collection)] // (most calls have none: one word to write)
+    buffers: Option<Box<Vec<Box<[Word]>>>>,
 }
 
 /// The calls of extensions in an execution context.
@@ -75,7 +76,7 @@ impl CtxExt {
             Some(sp) => ffi::mark_stack(c, sp, self.base),
             None => ffi::mark_running_stack(c, self.base),
         }
-        for w in self.frames.iter().flat_map(|f| &f.buffers).flat_map(|b| b.iter()) {
+        for w in self.frames.iter().flat_map(|f| f.buffers.iter()).flat_map(|b| b.iter()).flat_map(|b| b.iter()) {
             c.mark_word(*w);
         }
     }
@@ -142,18 +143,24 @@ pub(crate) fn trace_data(c: &mut Collector, d: &CData) {
 // --- values
 
 /// `v` as C sees it.  Not a GC point.
+#[inline(always)]
 fn word(vm: &mut Vm, v: Value) -> Word { if v.is_object() { vm.heap.handle(v) } else { v.raw() } }
 
 /// The value of C's word.
+#[inline(always)]
 fn value(vm: &Vm, w: Word) -> Value {
     if w & 7 != 0 || w == 0 {
         return Value::from_raw(w);
     }
     match vm.heap.handles.get(w) {
         Some(v) => v,
-        None => panic!("garuby: a C extension used the dead VALUE {w:#x}: its object was collected (not marked, or no VALUE)"),
+        None => dead(w),
     }
 }
+
+#[cold]
+#[inline(never)]
+fn dead(w: Word) -> ! { panic!("garuby: a C extension used the dead VALUE {w:#x}: its object was collected (not marked, or no VALUE)") }
 
 // --- calls of C
 
@@ -163,25 +170,42 @@ const METHODS: usize = 4096;
 /// The builtin of C method `N`: a builtin is not told which method it is.
 fn tramp<const N: usize>(vm: &mut Vm, a: Args) -> Result { call(vm, a, N) }
 
-macro_rules! tramps {
-    (1, $n:expr) => { tramp::<{ $n }> as Builtin };
-    (16, $n:expr) => { tramps!(@ 1, 1, $n) };
-    (256, $n:expr) => { tramps!(@ 16, 16, $n) };
-    (4096, $n:expr) => { tramps!(@ 256, 256, $n) };
-    (@ $k:tt, $s:expr, $n:expr) => {
-        [tramps!($k, $n), tramps!($k, $n + $s), tramps!($k, $n + 2 * $s), tramps!($k, $n + 3 * $s),
-         tramps!($k, $n + 4 * $s), tramps!($k, $n + 5 * $s), tramps!($k, $n + 6 * $s), tramps!($k, $n + 7 * $s),
-         tramps!($k, $n + 8 * $s), tramps!($k, $n + 9 * $s), tramps!($k, $n + 10 * $s), tramps!($k, $n + 11 * $s),
-         tramps!($k, $n + 12 * $s), tramps!($k, $n + 13 * $s), tramps!($k, $n + 14 * $s), tramps!($k, $n + 15 * $s)]
+macro_rules! pick {
+    ($i:expr, $k:tt, $s:expr, $n:expr) => {
+        match $i / $s % 16 {
+            0 => pick!(@ $i, $k, $n),
+            1 => pick!(@ $i, $k, $n + $s),
+            2 => pick!(@ $i, $k, $n + 2 * $s),
+            3 => pick!(@ $i, $k, $n + 3 * $s),
+            4 => pick!(@ $i, $k, $n + 4 * $s),
+            5 => pick!(@ $i, $k, $n + 5 * $s),
+            6 => pick!(@ $i, $k, $n + 6 * $s),
+            7 => pick!(@ $i, $k, $n + 7 * $s),
+            8 => pick!(@ $i, $k, $n + 8 * $s),
+            9 => pick!(@ $i, $k, $n + 9 * $s),
+            10 => pick!(@ $i, $k, $n + 10 * $s),
+            11 => pick!(@ $i, $k, $n + 11 * $s),
+            12 => pick!(@ $i, $k, $n + 12 * $s),
+            13 => pick!(@ $i, $k, $n + 13 * $s),
+            14 => pick!(@ $i, $k, $n + 14 * $s),
+            _ => pick!(@ $i, $k, $n + 15 * $s),
+        }
     };
+    (@ $i:expr, one, $n:expr) => { std::hint::black_box(tramp::<{ $n }> as Builtin) };
+    (@ $i:expr, sixteen, $n:expr) => { pick!($i, one, 1, $n) };
+    (@ $i:expr, all, $n:expr) => { pick!($i, sixteen, 16, $n) };
 }
-static TRAMPS: [[[Builtin; 16]; 16]; 16] = tramps!(4096, 0);
+
+/// `tramp::<n>`.  A `match` whose arms compute the address: a table of
+/// addresses (what the compiler makes of a plain `match` too) is relocated at every start.
+#[inline(never)]
+fn tramp_at(n: usize) -> Builtin { pick!(n, all, 256, 0) }
 
 #[inline(never)]
 fn call(vm: &mut Vm, a: Args, n: usize) -> Result {
     let m = vm.cext.methods[n];
     let this = word(vm, vm.recv(&a));
-    let method = vm.running_builtin();
+    let method = vm.frame_depth();
     if m.arity == -2 {
         let args = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
         let args = vm.new_array(args);
@@ -204,7 +228,7 @@ fn call(vm: &mut Vm, a: Args, n: usize) -> Result {
 
 /// Enters C.  The objects of `argv` and `this` are rooted by the caller.
 #[inline(always)]
-fn run(vm: &mut Vm, a: Args, method: Option<(ClassId, Sym)>, m: CMethod, argv: &[Word], this: Word) -> Result {
+fn run(vm: &mut Vm, a: Args, method: u32, m: CMethod, argv: &[Word], this: Word) -> Result {
     vm.check_native_stack()?;
     if vm.ec.cext.frames.is_empty() {
         vm.ec.cext.base = native_sp();
@@ -214,7 +238,7 @@ fn run(vm: &mut Vm, a: Args, method: Option<(ClassId, Sym)>, m: CMethod, argv: &
     if errinfo != Value::NIL {
         vm.push_root(errinfo);
     }
-    vm.ec.cext.frames.push(CFrame { a, method, kw: a.kw, break_tag: 0, buffers: Vec::new() });
+    vm.ec.cext.frames.push(CFrame { a, method, kw: a.kw, break_tag: 0, buffers: None });
     let r = ffi::enter(vm, m.f, m.arity, argv, this);
     vm.ec.cext.frames.pop();
     let errinfo = if errinfo != Value::NIL { vm.pop_root() } else { Value::NIL };
@@ -240,7 +264,7 @@ fn builtin_of(vm: &mut Vm, f: usize, arity: i32) -> Result<Builtin> {
             n
         }
     };
-    Ok(TRAMPS[n >> 8][n >> 4 & 15][n & 15])
+    Ok(tramp_at(n))
 }
 
 // --- allocators
@@ -250,7 +274,8 @@ pub(crate) fn alloc_func(vm: &Vm, c: ClassId) -> Option<usize> {
     if vm.cext.allocs.is_empty() {
         return None;
     }
-    let mut k = Some(c);
+    // (`X.dup` of such a class is made like X: `builtins::alloc_kind`)
+    let mut k = Some(crate::builtins::alloc_base(vm, c));
     while let Some(x) = k {
         if let Some(&f) = vm.cext.allocs.get(&x) {
             return Some(f);
@@ -265,7 +290,7 @@ pub(crate) fn alloc_func(vm: &Vm, c: ClassId) -> Option<usize> {
 #[inline(never)]
 pub(crate) fn allocate(vm: &mut Vm, c: ClassId, top: usize) -> Result {
     let f = alloc_func(vm, c).expect("a class without an allocator");
-    with_frame(vm, top, |vm, a| run(vm, a, None, CMethod { f, arity: 0 }, &[], Value::class(c).raw()))
+    with_frame(vm, top, |vm, a| run(vm, a, 0, CMethod { f, arity: 0 }, &[], Value::class(c).raw()))
 }
 
 /// `rb_obj_alloc`: an instance of `c` without `initialize`, whatever its `allocate` is.
@@ -306,7 +331,7 @@ pub(crate) fn load(vm: &mut Vm, path: &str, top: usize) -> Result {
     vm.cext.libs.push((path.to_string(), lib));
     // Arity -3: gcx_enter calls a function without arguments and value (first: `rb_cObject` ... too).
     let arity = if first { -4 } else { -3 };
-    with_frame(vm, top, |vm, a| run(vm, a, None, CMethod { f, arity }, &[], Value::NIL.raw()))
+    with_frame(vm, top, |vm, a| run(vm, a, 0, CMethod { f, arity }, &[], Value::NIL.raw()))
 }
 
 /// Puts `m` in the class `c`, as `rb_define_method` does.

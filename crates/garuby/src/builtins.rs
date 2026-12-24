@@ -1014,14 +1014,10 @@ pub(crate) fn class_new(vm: &mut Vm, a: Args) -> Result {
     }
     let kind = match class_alloc_kind(vm, c) {
         Some(k) => k,
-        None => return err(ClassId::NO_METHOD_ERROR, format!("undefined method 'new' for class {}", vm.class_display(c))),
+        None => return new_data(vm, c, a),
     };
     // A plain object in line, the other kinds a call (binary_trees: +0.5 % instructions with all in line).
-    let obj = match kind {
-        HeapKind::Plain => vm.new_object(c),
-        HeapKind::Data => crate::cext::allocate(vm, c, a.top())?,
-        _ => new_of_kind(vm, c, kind),
-    };
+    let obj = if kind == HeapKind::Plain { vm.new_object(c) } else { new_of_kind(vm, c, kind) };
     // The arguments, without a `Vec` for a few (a `malloc` and a `free` a `new`).
     let mut few = [Value::NIL; 6];
     let many: Vec<Value>;
@@ -1052,27 +1048,27 @@ pub(crate) fn class_alloc_kind(vm: &mut Vm, c: ClassId) -> Option<HeapKind> {
     k
 }
 
-/// The kind of a new instance of `c` (`Class#new`, `Class#allocate`); `None` for the classes that have no instances to make.
-fn alloc_kind(vm: &Vm, c: ClassId) -> Option<HeapKind> {
-    // `String.dup` is not a subclass of String: `dup_class` left the class it copied in a hidden ivar.
-    fn alloc_base(vm: &Vm, c: ClassId) -> ClassId {
-        let key = crate::insn::ALLOC_LIKE;
-        let mut k = Some(c);
-        while let Some(x) = k {
-            if let Some((_, v)) = vm.classes[x.0 as usize].ivars.iter().find(|(n, _)| *n == key) {
-                if let Kind::Class(b) = v.kind() {
-                    return b;
-                }
+/// The class whose instances an instance of `c` is made like.  `String.dup` is not a subclass of String: `dup_class` left the class it copied in a hidden ivar.
+pub(crate) fn alloc_base(vm: &Vm, c: ClassId) -> ClassId {
+    let key = crate::insn::ALLOC_LIKE;
+    let mut k = Some(c);
+    while let Some(x) = k {
+        if let Some((_, v)) = vm.classes[x.0 as usize].ivars.iter().find(|(n, _)| *n == key) {
+            if let Kind::Class(b) = v.kind() {
+                return b;
             }
-            k = vm.classes[x.0 as usize].superclass;
         }
-        c
+        k = vm.classes[x.0 as usize].superclass;
     }
+    c
+}
+
+/// The kind of a new instance of `c` (`Class#new`, `Class#allocate`); `None` for the classes that have no instances to make,
+/// and for those with a C extension's allocator (`cext::alloc_func`).
+fn alloc_kind(vm: &Vm, c: ClassId) -> Option<HeapKind> {
     let b = alloc_base(vm, c);
-    match crate::cext::alloc_func(vm, b) {
-        Some(0) => return None,
-        Some(_) => return Some(HeapKind::Data),
-        None => {}
+    if crate::cext::alloc_func(vm, b).is_some() {
+        return None;
     }
     Some(if vm.subclass_of(b, ClassId::EXCEPTION) {
         HeapKind::Exception
@@ -1087,6 +1083,21 @@ fn alloc_kind(vm: &Vm, c: ClassId) -> Option<HeapKind> {
     } else {
         HeapKind::Plain
     })
+}
+
+/// `Class#new` of a class with a C extension's allocator, or with no instances to make.
+#[cold]
+#[inline(never)]
+fn new_data(vm: &mut Vm, c: ClassId, a: Args) -> Result {
+    if crate::cext::alloc_func(vm, c).is_none_or(|f| f == 0) {
+        return err(ClassId::NO_METHOD_ERROR, format!("undefined method 'new' for class {}", vm.class_display(c)));
+    }
+    let obj = crate::cext::allocate(vm, c, a.top())?;
+    let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
+    vm.push_root(obj);
+    let r = vm.send_passing(obj, crate::insn::INITIALIZE, &args, &a);
+    let obj = vm.pop_root();
+    r.map(|_| obj)
 }
 
 /// An empty instance of `c` of `kind` (from `alloc_kind`).
@@ -1111,6 +1122,9 @@ pub(crate) fn class_allocate(vm: &mut Vm, a: Args) -> Result {
     if vm.classes[c.0 as usize].is_singleton {
         return err(ClassId::TYPE_ERROR, "can't create instance of singleton class");
     }
+    if crate::cext::alloc_func(vm, c).is_some_and(|f| f != 0) {
+        return crate::cext::allocate(vm, c, a.top());
+    }
     // These have an allocator in CRuby, but need a payload that garuby does not make without arguments.
     if [ClassId::CLASS, ClassId::MODULE, ClassId::RANGE, ClassId::REGEXP, ClassId::FIBER].iter().any(|&b| vm.subclass_of(c, b)) {
         return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("{}.allocate is not implemented", vm.class_name(c)));
@@ -1120,9 +1134,6 @@ pub(crate) fn class_allocate(vm: &mut Vm, a: Args) -> Result {
     let Some(kind) = class_alloc_kind(vm, c).filter(|_| !vm.subclass_of(c, ClassId::PROC) && !binding) else {
         return err(ClassId::TYPE_ERROR, format!("allocator undefined for {}", vm.class_name(c)));
     };
-    if kind == HeapKind::Data {
-        return crate::cext::allocate(vm, c, a.top());
-    }
     Ok(new_of_kind(vm, c, kind))
 }
 
@@ -1439,7 +1450,7 @@ fn dup_with(vm: &mut Vm, a: Args, hook: Option<Sym>) -> Result {
             let d = *vm.heap.binding(r).unwrap();
             vm.new_binding(class, d)
         }
-        HeapKind::Data if class_alloc_kind(vm, class) == Some(HeapKind::Data) => crate::cext::allocate(vm, class, a.top())?,
+        HeapKind::Data if crate::cext::alloc_func(vm, class).is_some_and(|f| f != 0) => crate::cext::allocate(vm, class, a.top())?,
         _ => return err(ClassId::TYPE_ERROR, format!("can't dup {}", vm.class_name(class))),
     };
     vm.heap.copy_slots(vm.recv(&a), copy);

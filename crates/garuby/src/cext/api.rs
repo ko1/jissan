@@ -61,11 +61,22 @@ fn string(vm: &Vm, w: Word) -> Value {
     v
 }
 
-fn array(vm: &Vm, w: Word) -> Value {
-    let v = value(vm, w);
-    assert!(vm.array(v).is_some(), "garuby: a C extension used {w:#x}, which is no Array, as one");
-    v
+#[inline(always)]
+fn elements<'a>(vm: &'a Vm, w: Word) -> &'a [Value] {
+    match vm.array(value(vm, w)) {
+        Some(e) => e,
+        None => not_an("Array", w),
+    }
 }
+
+fn array(vm: &Vm, w: Word) -> Value {
+    elements(vm, w);
+    value(vm, w)
+}
+
+#[cold]
+#[inline(never)]
+fn not_an(what: &str, w: Word) -> ! { panic!("garuby: a C extension used {w:#x} as an {what}, which it is not") }
 
 api! {
     // --- calls
@@ -91,7 +102,7 @@ api! {
     }
     fn call_super(argc: i64, argv: Words, kw: i32) -> Word {
         may_raise(|vm, a| {
-            let method = vm.ec.cext.frames.last().unwrap().method;
+            let method = vm.method_at(vm.ec.cext.frames.last().unwrap().method);
             let args = values(vm, argv, argc);
             vm.super_of(vm.recv(a), method, &args, a.blk, kw != 0, a.top())
         })
@@ -108,7 +119,7 @@ api! {
                 let r = vm.recv(&f.a);
                 word(vm, r)
             }
-            _ => f.method.map_or(0, |m| Value::symbol(m.1).raw()),
+            _ => vm.method_at(f.method).map_or(0, |m| Value::symbol(m.1).raw()),
         }
     }
     fn set_keywords(kw: i32) { ffi::vm().ec.cext.frames.last_mut().unwrap().kw = kw != 0 }
@@ -211,13 +222,18 @@ api! {
     }
     fn ary_len(w: Word) -> i64 {
         let vm = ffi::vm();
-        vm.array(array(vm, w)).unwrap().len() as i64
+        elements(vm, w).len() as i64
     }
     fn ary_entry(w: Word, i: i64) -> Word {
+        if ffi::during_gc() {
+            // A `dmark` that goes over the elements of an Array: the Array marks its own.
+            return Value::NIL.raw();
+        }
         let vm = ffi::vm();
-        let e = vm.array(array(vm, w)).unwrap();
+        let e = elements(vm, w);
         let i = if i < 0 { i + e.len() as i64 } else { i };
-        let v = usize::try_from(i).ok().and_then(|i| e.get(i).copied()).unwrap_or(Value::NIL);
+        // (a negative index is past any end)
+        let v = e.get(i as usize).copied().unwrap_or(Value::NIL);
         word(vm, v)
     }
     fn ary_push(w: Word, x: Word) -> Word {
@@ -244,10 +260,10 @@ api! {
     // The VALUEs of the elements now, until the method returns.
     fn ary_ptr(w: Word) -> Words {
         let vm = ffi::vm();
-        let elems = vm.array(array(vm, w)).unwrap().to_vec();
+        let elems = elements(vm, w).to_vec();
         let b: Box<[Word]> = elems.into_iter().map(|v| word(vm, v)).collect();
         let p = b.as_ptr();
-        vm.ec.cext.frames.last_mut().unwrap().buffers.push(b);
+        vm.ec.cext.frames.last_mut().unwrap().buffers.get_or_insert_default().push(b);
         p
     }
 
@@ -419,13 +435,13 @@ api! {
     fn buffer_new(n: i64) -> Words {
         let b = vec![0; (n.max(1) as usize).div_ceil(8)].into_boxed_slice();
         let p = b.as_ptr();
-        ffi::vm().ec.cext.frames.last_mut().unwrap().buffers.push(b);
+        ffi::vm().ec.cext.frames.last_mut().unwrap().buffers.get_or_insert_default().push(b);
         p
     }
     fn buffer_free(p: Words) {
-        for f in ffi::vm().ec.cext.frames.iter_mut().rev() {
-            if let Some(i) = f.buffers.iter().rposition(|b| b.as_ptr() == p) {
-                f.buffers.swap_remove(i);
+        for buffers in ffi::vm().ec.cext.frames.iter_mut().rev().filter_map(|f| f.buffers.as_mut()) {
+            if let Some(i) = buffers.iter().rposition(|b| b.as_ptr() == p) {
+                buffers.swap_remove(i);
                 return;
             }
         }

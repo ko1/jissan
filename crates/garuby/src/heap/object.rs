@@ -904,15 +904,20 @@ impl Heap {
     }
 
     /// The handle of the object `v`, made at the first call (docs/cext.md 1).  Not a GC point.
-    #[inline]
+    #[inline(always)]
     pub fn handle(&mut self, v: Value) -> u64 {
         let a = self.obj(v);
         let id: Identity = rd(a + OFF_IDENTITY);
         if id & HANDLE != 0 {
             return self.handles.word(id & !HANDLE);
         }
+        self.new_handle(v, id)
+    }
+
+    #[inline(never)]
+    fn new_handle(&mut self, v: Value, id: Identity) -> u64 {
         let i = self.handles.add(v, id);
-        wr(a + OFF_IDENTITY, i | HANDLE);
+        wr(v.addr() + OFF_IDENTITY, i | HANDLE);
         self.charge(HANDLE_BYTES);
         self.handles.word(i)
     }
