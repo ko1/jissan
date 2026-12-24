@@ -202,3 +202,4 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 - user 2026-11-30「11-26 はインチキしていたのを是正したんだね」: ブロック・移動する GC・例外の `Result` の無い版の数字は目標にしない（旧 L85）。
 
 - [ ] `[P3][S]` 要旨: `("a".."c")` の literal が range_init の `<=>` を呼ばない（`NewRange` の `range_ends_ok` の近道、sem-2 12-24）。`class String; def <=>(o) = (puts :cmp; super); end; a = "a"; (a.."c")` #=> 何も出ない (expected: `cmp`)。`Range.new` は呼ぶ。
+- [ ] `[P3][S]` 要旨: jitfuzz の seed 1..200 の `interp` の差 3 件（sem-2 12-24、92ad734 の binary でも同じ、つまり今回の変更とは無関係）: seed 58（Integer を Hash と比べる）、113（Hash に `<`）、156（`KN can't be coerced into Integer`）、と timeout 2 件（105・145）。`ruby tools/jitfuzz/one.rb --garuby <binary> <seed>` で見る。
