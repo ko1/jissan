@@ -100,8 +100,8 @@ registers, so the collector looks at one place and needs no stack maps.  [docs/g
 
 ## What runs
 
-Checked by [rubyharness](docs/coverage.md) (differential tests against CRuby master): 440,072
-output lines match and 485,924 do not (2026-12-23, 3,357 files, no crash, 3 timeouts).  A file
+Checked by [rubyharness](docs/coverage.md) (differential tests against CRuby master): 471,255
+output lines match and 472,472 do not (2026-12-24, 3,485 files, no crash, no timeout).  A file
 that stops at something missing loses all its later lines, so the second number is mostly what
 is listed below.
 
