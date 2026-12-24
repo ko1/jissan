@@ -2877,9 +2877,12 @@ impl<'p> Vm<'p> {
         let ancestors = self.ancestors(self.class_of(recv));
         let mut at = ancestors.iter().enumerate().filter(|&(_, &c)| c == owner).map(|(i, _)| i);
         let first = at.next();
-        // (a module's method bound to an object without the module: the object's own)
-        let without = if self.classes[owner.0 as usize].is_module { 0 } else { ancestors.len() };
-        let after = at.nth((skip as usize).wrapping_sub(1)).or(first).map_or(without, |i| i + 1);
+        let after = match at.nth((skip as usize).wrapping_sub(1)).or(first) {
+            Some(i) => i + 1,
+            // (a module's method bound to an object without the module: the object's own)
+            None if self.classes[owner.0 as usize].is_module => 0,
+            None => ancestors.len(),
+        };
         for (j, &c) in ancestors.iter().enumerate().skip(after) {
             match self.methods.get(&(c, mid)) {
                 Some(Method::Undef) => break,
@@ -2892,8 +2895,17 @@ impl<'p> Vm<'p> {
 
     /// Which occurrence of its owner in the ancestors the method of the frame running is (its
     /// method frame's, in a block): `super` resumes after that one, as CRuby's per-iclass.
+    #[inline]
     fn super_skip(&self) -> u32 {
         let f = self.cur();
+        // (a method's own frame)
+        if f.own == NO_BLOCK { f.flags >> SUPER_SKIP_SHIFT } else { self.block_super_skip(f) }
+    }
+
+    /// `super_skip` in the block of the frame `f`.
+    #[cold]
+    #[inline(never)]
+    fn block_super_skip(&self, f: &Frame) -> u32 {
         let home = self.ec.frames.iter().rev().find(|g| g.flags & IS_HOME != 0 && g.home == f.home);
         match home {
             // A lambda's: that of the method it is in, if that runs.
@@ -2920,7 +2932,7 @@ impl<'p> Vm<'p> {
             }
         }
         let n = self.ec.frames.len();
-        if let Method::Proc(..) = m {
+        if skip > 0 && let Method::Proc(..) = m {
             self.bmethod_skip = skip;
         }
         let v = self.call_site(m, r, args, s.block, self.real_blk(self.cur()), base, top, dst, s.splat, s.kw);
