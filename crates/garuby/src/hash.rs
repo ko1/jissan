@@ -45,6 +45,9 @@ impl RHash {
 
     pub fn len(&self) -> usize { self.live }
     pub fn is_empty(&self) -> bool { self.live == 0 }
+    /// Entry `i` in order: None past the end, `Some(None)` a deleted one.
+    pub(crate) fn entry_at(&self, i: usize) -> Option<Option<(Value, Value)>> { (i < self.entries.len()).then(|| self.entry(i)) }
+    pub(crate) fn add_iteration(&mut self, by: i32) { self.iter_lev.0 = self.iter_lev.0.wrapping_add_signed(by as _); }
     pub fn iterating(&self) -> bool { self.iter_lev.0 > 0 }
 
     /// The live entries, in order.

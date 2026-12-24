@@ -635,6 +635,8 @@ pub(crate) struct Ctx {
     pub(crate) walking: std::cell::RefCell<Vec<(crate::builtins::Rec, u64, u64)>>,
     /// A `hash` walk met a recursion (for its outermost call).
     pub(crate) hash_recursed: std::cell::Cell<bool>,
+    /// The calls of C extensions running (docs/cext.md).
+    pub(crate) cext: crate::cext::CtxExt,
 }
 
 impl Ctx {
@@ -807,6 +809,7 @@ pub struct Vm<'p> {
     /// A `get_constant` cache was filled with a heap object since the last collection.
     const_cache_objects: bool,
     pub(crate) math: crate::math::MathState,
+    pub(crate) cext: crate::cext::CextVm,
 }
 
 impl<'p> Vm<'p> {
@@ -889,6 +892,7 @@ impl<'p> Vm<'p> {
             any_deprecated_consts: false,
             const_cache_objects: false,
             math: crate::math::MathState::new(),
+            cext: Default::default(),
         };
         for (i, &(name, superclass)) in BUILTIN_CLASSES.iter().enumerate() {
             let is_module = BUILTIN_MODULES.contains(&ClassId(i as u32));
@@ -1177,6 +1181,16 @@ impl<'p> Vm<'p> {
         }
     }
 
+    /// `GC.start`: with a C extension it collects at once (a `dfree` is to be seen after it), else
+    /// in the next allocation.
+    pub(crate) fn start_collection(&mut self) {
+        if self.cext.used() {
+            self.collect(ClassId::OBJECT, &mut ());
+        } else {
+            self.heap.request_collection();
+        }
+    }
+
     /// `GARUBY_GC_STRESS_CALLS` (the macro `gc_point!`, a checking build): a collection where a
     /// function may reach one on a path it is not taking (a call whose callee allocates
     /// nothing, a conversion of what needs none), so that what its callers keep in Rust
@@ -1282,6 +1296,10 @@ impl<'p> Vm<'p> {
             }
         }
         c.forward(&mut self.main);
+        if self.cext.used() {
+            self.cext.trace(&mut c);
+            self.ec.cext.trace(&mut c, None);
+        }
         let mut dead_matches = if self.matches.is_empty() { Vec::new() } else { self.trace_matches(&mut c, sweep) };
         // Last: a fiber that does not run is traced once its Fiber object is reached.
         let freed = if sweep {
@@ -1478,7 +1496,8 @@ impl<'p> Vm<'p> {
     /// The name of a class made without one: the first constant found that holds it (CRuby
     /// names it at the assignment; looking here keeps that out of the constant-set path).
     pub(crate) fn resolve_anon_name(&mut self, c: ClassId) {
-        if let Some(full) = self.find_anon_name(c) {
+        // (a module around it without a name: the name is not the last one yet)
+        if let Some(full) = self.find_anon_name(c, 0).filter(|n| !n.starts_with('#')) {
             if let Some(m) = self.classes[c.0 as usize].meta {
                 self.classes[m.0 as usize].name = format!("#<Class:{full}>");
             }
@@ -1488,14 +1507,15 @@ impl<'p> Vm<'p> {
 
     /// `c` as an error message names it: its name, or `#<Class:0x...>` while it has none.
     pub(crate) fn class_display(&self, c: ClassId) -> String {
-        match self.find_anon_name(c).unwrap_or_else(|| self.class_name(c).to_string()).as_str() {
+        match self.find_anon_name(c, 0).unwrap_or_else(|| self.class_name(c).to_string()).as_str() {
             "" => format!("#<{}:0x{:016x}>", if self.classes[c.0 as usize].is_module { "Module" } else { "Class" }, 0x1000 + 8 * c.0 as u64),
             n => n.to_string(),
         }
     }
 
-    /// The constant path holding `c`, when `c` has no name yet.
-    fn find_anon_name(&self, c: ClassId) -> Option<String> {
+    /// The constant path holding `c`, when `c` has no name yet.  `depth`: modules without a name
+    /// may hold each other.
+    fn find_anon_name(&self, c: ClassId, depth: u32) -> Option<String> {
         if !self.classes[c.0 as usize].name.is_empty() {
             return None;
         }
@@ -1506,8 +1526,17 @@ impl<'p> Vm<'p> {
             if k.is_singleton {
                 return None;
             }
-            k.constants.names().iter().find(|n| k.constants.get(n) == Some(&me)).map(|n| if u == ClassId::OBJECT.0 as usize { n.name() } else { format!("{}::{}", k.name, n.name()) })
+            k.constants.names().iter().find(|n| k.constants.get(n) == Some(&me)).map(|n| if u == ClassId::OBJECT.0 as usize { n.name() } else { format!("{}::{}", self.outer_name(ClassId(u as u32), depth), n.name()) })
         })
+    }
+
+    fn outer_name(&self, c: ClassId, depth: u32) -> String {
+        let k = &self.classes[c.0 as usize];
+        if !k.name.is_empty() {
+            return k.name.clone();
+        }
+        let found = if depth < 16 { self.find_anon_name(c, depth + 1) } else { None };
+        found.unwrap_or_else(|| format!("#<{}:0x{:016x}>", if k.is_module { "Module" } else { "Class" }, 0x1000 + 8 * c.0 as u64))
     }
 
     /// A new class or module, the constant `name` of `under`.
@@ -3300,6 +3329,15 @@ impl<'p> Vm<'p> {
 
     /// `$!`: the exception of the innermost `rescue` clause running, or nil.
     pub(crate) fn errinfo(&self) -> Value { self.ec.errinfo }
+    pub(crate) fn set_errinfo(&mut self, v: Value) { self.ec.errinfo = v; }
+
+    /// `e`, on its way out of a call, as an object; `error_from` makes it `e` again.
+    pub(crate) fn error_value(&mut self, mut e: Box<RubyError>) -> Value {
+        if e.jump.is_none() && e.backtrace.is_empty() {
+            self.fill_backtrace(&mut e, false);
+        }
+        self.exception_value(*e)
+    }
 
     /// `$~` of the method running (of the caller, for a builtin).
     pub(crate) fn last_match(&self) -> Value { self.matches.get(&self.match_home()).copied().unwrap_or(Value::NIL) }
@@ -3563,6 +3601,19 @@ impl<'p> Vm<'p> {
     }
 
     /// `$name` is an alias: the name of its entry.
+    /// A global variable by its name (`rb_gv_get`), as the program's `$x`.
+    pub(crate) fn gvar_get(&mut self, name: Sym, top: usize) -> Result {
+        let name = self.global_entry(name);
+        match self.globals.get(&name) {
+            Some(&v) => Ok(v),
+            None => self.global_miss(name, top),
+        }
+    }
+    pub(crate) fn gvar_set(&mut self, name: Sym, v: Value, top: usize) -> Result<()> {
+        let name = self.global_entry(name);
+        self.set_global_checked(name, v, top)
+    }
+
     fn global_entry(&self, name: Sym) -> Sym { self.global_aliases.get(&name).copied().unwrap_or(name) }
 
     /// What `raise v` raises: an exception object.
@@ -3779,6 +3830,40 @@ impl<'p> Vm<'p> {
             Some(m) => self.call_kw(m, recv, args, blk, kw, top),
             None => self.method_missing(recv, mid, args, blk, kw, top, Missing::NoEntry),
         }
+    }
+
+    /// `send_kw` with the block `p` (a Proc, a Symbol, nil), as `recv.mid(*args, &p)`.
+    pub(crate) fn send_with_proc(&mut self, recv: Value, mid: Sym, args: &[Value], p: Value, kw: bool, top: usize) -> Result {
+        let h = self.push_passed_block(p)?;
+        if h == TO_PROC {
+            let class = self.class_name(self.real_class(self.class_of(p)));
+            return err(ClassId::TYPE_ERROR, format!("wrong argument type {class} (expected Proc)"));
+        }
+        let r = self.send_kw(recv, mid, args, h, kw, top);
+        if h == NO_BLOCK { r } else { self.after_block_call(r, h) }
+    }
+
+    /// `yield_block` with the last argument as keywords.
+    pub(crate) fn yield_block_kw(&mut self, a: &Args, args: &[Value], kw: bool) -> Result { self.invoke_block(a.blk, args, kw, NO_BLOCK, a.top()) }
+
+    /// `super` from a builtin that is `method` (its owner and name).
+    pub(crate) fn super_of(&mut self, recv: Value, method: Option<(ClassId, Sym)>, args: &[Value], blk: Blk, kw: bool, top: usize) -> Result {
+        let (m, _) = self.find_super(recv, method, 0)?;
+        self.call_kw(m, recv, args, blk, kw, top)
+    }
+
+    /// The builtin running: its owner and name.
+    pub(crate) fn running_builtin(&self) -> Option<(ClassId, Sym)> { self.ec.frames.last().filter(|f| f.flags & BUILTIN != 0).and_then(|f| f.method()) }
+
+    /// Runs `f` as a builtin that was called with nil and no arguments at `top`.
+    pub(crate) fn with_no_args(&mut self, top: usize, blk: Blk, f: impl FnOnce(&mut Self, Args) -> Result) -> Result {
+        let a = Args { at: top, argc: 0, blk, kw: false };
+        self.reserve(a.top())?;
+        self.ec.regs[top] = Value::NIL;
+        let outer = std::mem::replace(&mut self.ec.sp, a.top());
+        let r = f(self, a);
+        self.ec.sp = outer;
+        r
     }
 
     /// Puts the positional arguments `given` (as many as the parameters of `id` take) in the

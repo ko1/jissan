@@ -1012,7 +1012,11 @@ pub(crate) fn class_new(vm: &mut Vm, a: Args) -> Result {
         None => return err(ClassId::NO_METHOD_ERROR, format!("undefined method 'new' for class {}", vm.class_display(c))),
     };
     // A plain object in line, the other kinds a call (binary_trees: +0.5 % instructions with all in line).
-    let obj = if kind == HeapKind::Plain { vm.new_object(c) } else { new_of_kind(vm, c, kind) };
+    let obj = match kind {
+        HeapKind::Plain => vm.new_object(c),
+        HeapKind::Data => crate::cext::allocate(vm, c, a.top())?,
+        _ => new_of_kind(vm, c, kind),
+    };
     // The arguments, without a `Vec` for a few (a `malloc` and a `free` a `new`).
     let mut few = [Value::NIL; 6];
     let many: Vec<Value>;
@@ -1060,6 +1064,11 @@ fn alloc_kind(vm: &Vm, c: ClassId) -> Option<HeapKind> {
         c
     }
     let b = alloc_base(vm, c);
+    match crate::cext::alloc_func(vm, b) {
+        Some(0) => return None,
+        Some(_) => return Some(HeapKind::Data),
+        None => {}
+    }
     Some(if vm.subclass_of(b, ClassId::EXCEPTION) {
         HeapKind::Exception
     } else if vm.subclass_of(b, ClassId::STRING) {
@@ -1092,7 +1101,7 @@ fn new_of_kind(vm: &mut Vm, c: ClassId, kind: HeapKind) -> Value {
 }
 
 /// `Class#allocate`: an instance without `initialize`; the classes with no allocator are TypeErrors as CRuby's.
-fn class_allocate(vm: &mut Vm, a: Args) -> Result {
+pub(crate) fn class_allocate(vm: &mut Vm, a: Args) -> Result {
     let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
     if vm.classes[c.0 as usize].is_singleton {
         return err(ClassId::TYPE_ERROR, "can't create instance of singleton class");
@@ -1106,6 +1115,9 @@ fn class_allocate(vm: &mut Vm, a: Args) -> Result {
     let Some(kind) = class_alloc_kind(vm, c).filter(|_| !vm.subclass_of(c, ClassId::PROC) && !binding) else {
         return err(ClassId::TYPE_ERROR, format!("allocator undefined for {}", vm.class_name(c)));
     };
+    if kind == HeapKind::Data {
+        return crate::cext::allocate(vm, c, a.top());
+    }
     Ok(new_of_kind(vm, c, kind))
 }
 
@@ -1422,6 +1434,7 @@ fn dup_with(vm: &mut Vm, a: Args, hook: Option<Sym>) -> Result {
             let d = *vm.heap.binding(r).unwrap();
             vm.new_binding(class, d)
         }
+        HeapKind::Data if class_alloc_kind(vm, class) == Some(HeapKind::Data) => crate::cext::allocate(vm, class, a.top())?,
         _ => return err(ClassId::TYPE_ERROR, format!("can't dup {}", vm.class_name(class))),
     };
     vm.heap.copy_slots(vm.recv(&a), copy);
@@ -4152,9 +4165,8 @@ pub(crate) fn warning_cat_warn(vm: &mut Vm, text: Vec<u8>, cat: Option<usize>, t
 fn gc_module(vm: &mut Vm) {
     let gc = vm.new_class(ClassId::OBJECT, intern("GC"), None, true);
     let meta = vm.classes[gc.0 as usize].meta.expect("GC's singleton class");
-    // The collection runs in the next allocation (collections happen only there, docs/gc.md).
     vm.def(meta, "start", -1, |vm, _| {
-        vm.heap.request_collection();
+        vm.start_collection();
         Ok(Value::NIL)
     });
     vm.def(meta, "count", 0, |vm, _| Ok(Value::fixnum(vm.heap.stats().collections as i64).unwrap()));

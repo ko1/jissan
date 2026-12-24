@@ -1,0 +1,496 @@
+//! What gcext.c calls: `Api` is a table of functions, in the order of `GCX_API` there.  Words are
+//! VALUEs; an `id` is a Symbol's word.  A function that may raise returns `RAISED` and leaves the
+//! error in `CextVm::pending`; C jumps with it.
+
+use super::{CData, RAISED, Word, class_arg, constant, define, ffi, value, word};
+use crate::bigint::BigInt;
+use crate::heap::Kind as HeapKind;
+use crate::insn::{Sym, intern};
+use crate::value::{ClassId, Kind, Value};
+use crate::vm::{Args, Method, NO_BLOCK, Result, Visibility, Vm, err};
+use std::ffi::{CStr, CString};
+
+type Bytes = *const u8;
+type Words = *const Word;
+
+macro_rules! api {
+    ($(fn $name:ident($($arg:ident: $t:ty),*) $(-> $r:ty)? $body:block)*) => {
+        $(extern "C" fn $name($($arg: $t),*) $(-> $r)? $body)*
+        #[repr(C)]
+        pub struct Api { $($name: extern "C" fn($($t),*) $(-> $r)?),* }
+        pub(super) static API: Api = Api { $($name),* };
+        /// The names in order, which gcext.c compares with its own.
+        pub(super) const NAMES: &CStr = match CStr::from_bytes_with_nul(concat!($(stringify!($name), " "),*, "\0").as_bytes()) {
+            Ok(s) => s,
+            Err(_) => panic!("a NUL in a name"),
+        };
+    };
+}
+
+/// The innermost call of an extension: `a.top()` is the first free register.
+fn args(vm: &Vm) -> Args { vm.ec.cext.frames.last().expect("a frame of an extension").a }
+
+/// Runs `f`; its value, or `RAISED`.
+#[inline(always)]
+fn may_raise(f: impl FnOnce(&mut Vm<'static>, &Args) -> Result) -> Word {
+    let vm = ffi::vm();
+    let a = args(vm);
+    match f(vm, &a) {
+        Ok(v) => word(vm, v),
+        Err(e) => {
+            vm.cext.pending = Some(e);
+            RAISED
+        }
+    }
+}
+
+fn sym(id: Word) -> Sym {
+    match Value::from_raw(id).kind() {
+        Kind::Symbol(s) => s,
+        _ => panic!("garuby: a C extension used {id:#x} as an ID"),
+    }
+}
+
+fn values(vm: &Vm, p: Words, n: i64) -> Vec<Value> { ffi::words(p, n).iter().map(|&w| value(vm, w)).collect() }
+
+fn text(p: Bytes, n: i64) -> String { String::from_utf8_lossy(ffi::bytes(p, n)).into_owned() }
+
+fn string(vm: &Vm, w: Word) -> Value {
+    let v = value(vm, w);
+    assert!(vm.string_bytes(v).is_some(), "garuby: a C extension used {w:#x}, which is no String, as one");
+    v
+}
+
+fn array(vm: &Vm, w: Word) -> Value {
+    let v = value(vm, w);
+    assert!(vm.array(v).is_some(), "garuby: a C extension used {w:#x}, which is no Array, as one");
+    v
+}
+
+api! {
+    // --- calls
+    // `blk`: 0 none, 1 the block of the method running, else a Proc.
+    fn send(recv: Word, id: Word, argc: i64, argv: Words, blk: Word, kw: i32) -> Word {
+        may_raise(|vm, a| {
+            let (recv, args) = (value(vm, recv), values(vm, argv, argc));
+            match blk {
+                0 => vm.send_kw(recv, sym(id), &args, NO_BLOCK, kw != 0, a.top()),
+                1 => vm.send_kw(recv, sym(id), &args, a.blk, kw != 0, a.top()),
+                p => vm.send_with_proc(recv, sym(id), &args, value(vm, p), kw != 0, a.top()),
+            }
+        })
+    }
+    fn yield_values(argc: i64, argv: Words, kw: i32) -> Word {
+        may_raise(|vm, a| {
+            if a.blk == NO_BLOCK {
+                return err(ClassId::LOCAL_JUMP_ERROR, "no block given");
+            }
+            let args = values(vm, argv, argc);
+            vm.yield_block_kw(a, &args, kw != 0)
+        })
+    }
+    fn call_super(argc: i64, argv: Words, kw: i32) -> Word {
+        may_raise(|vm, a| {
+            let method = vm.ec.cext.frames.last().unwrap().method;
+            let args = values(vm, argv, argc);
+            vm.super_of(vm.recv(a), method, &args, a.blk, kw != 0, a.top())
+        })
+    }
+    fn block_proc() -> Word { may_raise(|vm, a| Ok(vm.block_to_proc(a.blk))) }
+    // 0: is a block given, 1: are keywords, 2: self, 3: the name of the method.
+    fn frame(what: i32) -> Word {
+        let vm = ffi::vm();
+        let Some(f) = vm.ec.cext.frames.last() else { return 0 };
+        match what {
+            0 => (f.a.blk != NO_BLOCK) as Word,
+            1 => f.kw as Word,
+            2 => {
+                let r = vm.recv(&f.a);
+                word(vm, r)
+            }
+            _ => f.method.map_or(0, |m| Value::symbol(m.1).raw()),
+        }
+    }
+    fn set_keywords(kw: i32) { ffi::vm().ec.cext.frames.last_mut().unwrap().kw = kw != 0 }
+
+    // --- names
+    fn intern_name(p: Bytes, n: i64) -> Word { Value::symbol(intern(&text(p, n))).raw() }
+    // 0: there is no Symbol of that name.
+    fn find_name(p: Bytes, n: i64) -> Word { crate::insn::find_sym(&text(p, n)).map_or(0, |s| Value::symbol(s).raw()) }
+    fn id_name(id: Word) -> Bytes {
+        let s = sym(id);
+        let c = ffi::vm().cext.names.entry(s).or_insert_with(|| CString::new(s.name().replace('\0', "")).unwrap());
+        c.as_ptr().cast()
+    }
+
+    // --- types and classes (the numbers of `enum ruby_value_type`)
+    fn type_of(w: Word) -> i32 {
+        let vm = ffi::vm();
+        let v = value(vm, w);
+        match v.kind() {
+            Kind::Nil => 0x11,
+            Kind::True => 0x12,
+            Kind::False => 0x13,
+            Kind::Symbol(_) => 0x14,
+            Kind::Fixnum => 0x15,
+            Kind::Undef => 0x16,
+            Kind::Flonum => 0x04,
+            Kind::Class(c) => if vm.classes[c.0 as usize].is_module { 0x03 } else { 0x02 },
+            Kind::Object => match vm.heap.kind(v) {
+                HeapKind::Float => 0x04,
+                HeapKind::String => 0x05,
+                HeapKind::Regexp => 0x06,
+                HeapKind::Array => 0x07,
+                HeapKind::Hash => 0x08,
+                HeapKind::Range => 0x09,
+                HeapKind::Bignum => 0x0a,
+                HeapKind::MatchData => 0x0d,
+                HeapKind::Data | HeapKind::Proc | HeapKind::Method | HeapKind::Binding | HeapKind::Fiber => 0x0c,
+                _ => plain_type(vm, v),
+            },
+        }
+    }
+    fn class_of(w: Word, real: i32) -> Word {
+        let vm = ffi::vm();
+        let v = value(vm, w);
+        let c = vm.class_of(v);
+        let c = if real == 0 { c } else if let Kind::Class(k) = v.kind() { if vm.classes[k.0 as usize].is_module { ClassId::MODULE } else { ClassId::CLASS } } else { vm.real_class(c) };
+        Value::class(c).raw()
+    }
+    fn is_a(w: Word, c: Word) -> Word {
+        may_raise(|vm, _| {
+            let c = class_arg(vm, c)?;
+            Ok(Value::bool(vm.subclass_of(vm.class_of(value(vm, w)), c)))
+        })
+    }
+    // A class or module by its path; nil if garuby has none.
+    fn constant_or_nil(p: Bytes, n: i64) -> Word { may_raise(|vm, a| Ok(constant(vm, &text(p, n), a.top()))) }
+
+    // --- Strings
+    // `p` NULL: `n` zero bytes.
+    fn str_new(p: Bytes, n: i64) -> Word { may_raise(|vm, _| Ok(if p.is_null() { vm.new_string(vec![0; n as usize]) } else { vm.new_string_from(ClassId::STRING, ffi::bytes(p, n)) })) }
+    // The bytes, with room for `need` and a NUL after the String's; they do not move.
+    fn str_ptr(w: Word, need: i64) -> usize {
+        let vm = ffi::vm();
+        let v = string(vm, w);
+        vm.heap.string_pinned(v, need as usize)
+    }
+    // -1: no String.
+    fn str_len(w: Word) -> i64 {
+        let vm = ffi::vm();
+        vm.string_bytes(value(vm, w)).map_or(-1, |b| b.len() as i64)
+    }
+    fn str_set_len(w: Word, n: i64) {
+        let vm = ffi::vm();
+        let v = string(vm, w);
+        vm.heap.string_set_len(v, n as usize);
+        vm.heap.string_pinned(v, 0);
+    }
+    fn str_capacity(w: Word) -> i64 {
+        let vm = ffi::vm();
+        vm.heap.string_capacity(string(vm, w)) as i64
+    }
+    fn str_cat(w: Word, p: Bytes, n: i64) -> Word {
+        may_raise(|vm, _| {
+            let v = string(vm, w);
+            vm.check_frozen(v)?;
+            let v = string(vm, w);
+            let (own, b) = (vm.string_bytes(v).unwrap().as_ptr_range(), ffi::bytes(p, n));
+            // A part of the String itself: the growth moves it.
+            if own.contains(&p) { vm.heap.string_extend(v, &b.to_vec()) } else { vm.heap.string_extend(v, b) }
+            Ok(v)
+        })
+    }
+
+    // --- Arrays
+    fn ary_new(n: i64, p: Words) -> Word {
+        may_raise(|vm, _| {
+            let elems = values(vm, p, n);
+            Ok(vm.new_array(elems))
+        })
+    }
+    fn ary_len(w: Word) -> i64 {
+        let vm = ffi::vm();
+        vm.array(array(vm, w)).unwrap().len() as i64
+    }
+    fn ary_entry(w: Word, i: i64) -> Word {
+        let vm = ffi::vm();
+        let e = vm.array(array(vm, w)).unwrap();
+        let i = if i < 0 { i + e.len() as i64 } else { i };
+        let v = usize::try_from(i).ok().and_then(|i| e.get(i).copied()).unwrap_or(Value::NIL);
+        word(vm, v)
+    }
+    fn ary_push(w: Word, x: Word) -> Word {
+        may_raise(|vm, _| {
+            vm.check_frozen(array(vm, w))?;
+            let (v, x) = (array(vm, w), value(vm, x));
+            vm.heap.array_push(v, x);
+            Ok(v)
+        })
+    }
+    // 0: not in range (the caller sends `[]=`).
+    fn ary_store(w: Word, i: i64, x: Word) -> i32 {
+        let vm = ffi::vm();
+        let (v, x) = (array(vm, w), value(vm, x));
+        if vm.is_frozen(v) {
+            return 0;
+        }
+        match usize::try_from(i).ok().and_then(|i| vm.heap.array_mut(v).unwrap().get_mut(i)) {
+            Some(e) => *e = x,
+            None => return 0,
+        }
+        1
+    }
+    // The VALUEs of the elements now, until the method returns.
+    fn ary_ptr(w: Word) -> Words {
+        let vm = ffi::vm();
+        let elems = vm.array(array(vm, w)).unwrap().to_vec();
+        let b: Box<[Word]> = elems.into_iter().map(|v| word(vm, v)).collect();
+        let p = b.as_ptr();
+        vm.ec.cext.frames.last_mut().unwrap().buffers.push(b);
+        p
+    }
+
+    // --- Hashes
+    fn hash_new() -> Word { may_raise(|vm, _| Ok(vm.new_hash())) }
+    fn hash_len(w: Word) -> i64 {
+        let vm = ffi::vm();
+        vm.hash(value(vm, w)).expect("garuby: a C extension used what is no Hash as one").len() as i64
+    }
+    // Entry `i` in order: its key (`what` 0) or value (1); undef for a deleted one, RAISED past the end.
+    fn hash_entry(w: Word, i: i64, what: i32) -> Word {
+        let vm = ffi::vm();
+        let h = vm.hash(value(vm, w)).expect("garuby: a C extension used what is no Hash as one");
+        match h.entry_at(i as usize) {
+            None => RAISED,
+            Some(None) => Value::UNDEF.raw(),
+            Some(Some((k, v))) => word(vm, if what == 0 { k } else { v }),
+        }
+    }
+    // An iteration starts (1) or ends (-1): a new key is refused meanwhile.
+    fn hash_iterating(w: Word, by: i32) {
+        let vm = ffi::vm();
+        let v = value(vm, w);
+        vm.hash_mut(v).add_iteration(by);
+    }
+
+    // --- numbers
+    fn float_new(d: f64) -> Word { may_raise(|vm, _| Ok(vm.new_float(d))) }
+    fn float_value(w: Word) -> f64 {
+        let vm = ffi::vm();
+        let v = value(vm, w);
+        match v.kind() {
+            Kind::Flonum => v.as_flonum(),
+            Kind::Fixnum => v.as_fixnum() as f64,
+            _ => vm.heap.float(v).or_else(|| vm.bignum_of(v).map(BigInt::to_f64)).unwrap_or(0.0),
+        }
+    }
+    fn int_new(n: i64) -> Word { may_raise(|vm, _| Ok(vm.new_integer_i128(n as i128))) }
+    fn uint_new(n: u64) -> Word { may_raise(|vm, _| Ok(vm.new_integer_i128(n as i128))) }
+    // An Integer in a long (1), in an unsigned long only (2), in neither (0).
+    fn int_fits(w: Word) -> i32 {
+        let vm = ffi::vm();
+        let v = value(vm, w);
+        let Some(b) = vm.bignum_of(v) else { return 1 };
+        if b.to_i64().is_some() { 1 } else if !b.neg && b.bits() <= 64 { 2 } else { 0 }
+    }
+    fn int_value(w: Word) -> i64 {
+        let vm = ffi::vm();
+        let v = value(vm, w);
+        match vm.bignum_of(v) {
+            None => v.as_fixnum(),
+            Some(b) => {
+                let low = b.mag.iter().take(2).rev().fold(0u64, |n, &d| n << 32 | d as u64) as i64;
+                if b.neg { low.wrapping_neg() } else { low }
+            }
+        }
+    }
+
+    // --- instance variables, constants of the VM
+    // undef: not set.
+    fn ivar_get(w: Word, id: Word) -> Word {
+        let vm = ffi::vm();
+        let (v, id) = (value(vm, w), sym(id));
+        if !vm.has_ivar(v, id) {
+            return Value::UNDEF.raw();
+        }
+        let x = vm.get_ivar(v, id);
+        word(vm, x)
+    }
+    fn ivar_set(w: Word, id: Word, x: Word) -> Word {
+        may_raise(|vm, _| {
+            let v = value(vm, w);
+            let name = sym(id);
+            // (a name without `@` is the extension's own: a frozen object takes it, as CRuby's caches do not)
+            vm.check_frozen(v)?;
+            let (v, x) = (value(vm, w), value(vm, x));
+            vm.set_ivar_unchecked(v, name, x)?;
+            Ok(x)
+        })
+    }
+    fn gvar_get(id: Word) -> Word { may_raise(|vm, a| vm.gvar_get(sym(id), a.top())) }
+    fn gvar_set(id: Word, x: Word) -> Word {
+        may_raise(|vm, a| {
+            let x = value(vm, x);
+            vm.gvar_set(sym(id), x, a.top())?;
+            Ok(Value::NIL)
+        })
+    }
+    fn backref() -> Word {
+        let vm = ffi::vm();
+        let m = vm.last_match();
+        word(vm, m)
+    }
+    fn set_backref(w: Word) {
+        let vm = ffi::vm();
+        let m = value(vm, w);
+        vm.set_last_match(m)
+    }
+    fn freeze(w: Word) {
+        let vm = ffi::vm();
+        let v = value(vm, w);
+        vm.freeze(v)
+    }
+    fn frozen(w: Word) -> i32 {
+        let vm = ffi::vm();
+        vm.is_frozen(value(vm, w)) as i32
+    }
+
+    // --- definitions
+    // `vis`: 0 public, 1 private, 2 protected.
+    fn def_method(c: Word, id: Word, f: usize, arity: i32, vis: i32) -> Word {
+        may_raise(|vm, a| {
+            let c = class_arg(vm, c)?;
+            let mid = sym(id);
+            let own = ["initialize", "initialize_copy", "initialize_clone", "initialize_dup", "respond_to_missing?"].contains(&mid.name().as_str());
+            let vis = if vis == 1 || own { Visibility::Private } else if vis == 2 { Visibility::Protected } else { Visibility::Public };
+            define(vm, c, mid, f, arity, vis, a.top())?;
+            Ok(Value::NIL)
+        })
+    }
+    fn undef_method(c: Word, id: Word) -> Word {
+        may_raise(|vm, _| {
+            let c = class_arg(vm, c)?;
+            vm.set_method(c, sym(id), Method::Undef, Visibility::Public);
+            Ok(Value::NIL)
+        })
+    }
+    // `f` 0: undefined.
+    fn def_alloc(c: Word, f: usize) -> Word {
+        may_raise(|vm, _| {
+            let c = class_arg(vm, c)?;
+            vm.cext.allocs.insert(c, f);
+            vm.reset_alloc();
+            vm.methods_changed(None);
+            Ok(Value::NIL)
+        })
+    }
+    fn allocate(c: Word) -> Word {
+        may_raise(|vm, a| {
+            let c = class_arg(vm, c)?;
+            super::instance_of(vm, c, a.top())
+        })
+    }
+    fn data_new(c: Word, ty: usize, data: usize, dmark: usize, dfree: usize) -> Word {
+        may_raise(|vm, _| {
+            let c = if c == 0 { ClassId::OBJECT } else { class_arg(vm, c)? };
+            Ok(vm.new_external(c, CData { ty, data, dmark, dfree, flags: 0 }))
+        })
+    }
+    // The `struct gcx_data` of a T_DATA, which does not move; NULL if it is none.
+    fn data(w: Word) -> *const CData {
+        let vm = ffi::vm();
+        let v = value(vm, w);
+        vm.heap.external_mut::<CData>(v).map_or(std::ptr::null(), |d| std::ptr::from_mut(d).cast_const())
+    }
+
+    // --- GC
+    fn gc_mark(w: Word) { ffi::mark(w) }
+    fn during_gc() -> i32 { ffi::during_gc() as i32 }
+    fn gc_address(at: usize, add: i32) {
+        let list = &mut ffi::vm().cext.addresses;
+        list.retain(|&x| x != at);
+        if add != 0 {
+            list.push(at);
+        }
+    }
+    fn gc_keep(w: Word) { ffi::vm().heap.handles.keep(w) }
+    // Zeroed bytes that go with the frame at the latest, and whose words are looked at as a stack's.
+    fn buffer_new(n: i64) -> Words {
+        let b = vec![0; (n.max(1) as usize).div_ceil(8)].into_boxed_slice();
+        let p = b.as_ptr();
+        ffi::vm().ec.cext.frames.last_mut().unwrap().buffers.push(b);
+        p
+    }
+    fn buffer_free(p: Words) {
+        for f in ffi::vm().ec.cext.frames.iter_mut().rev() {
+            if let Some(i) = f.buffers.iter().rposition(|b| b.as_ptr() == p) {
+                f.buffers.swap_remove(i);
+                return;
+            }
+        }
+    }
+
+    // --- errors
+    // The pending error as an exception object (a `break`, `throw`, ... too): it is taken.
+    fn take_error() -> Word {
+        let vm = ffi::vm();
+        let e = vm.cext.pending.take().expect("no error is pending");
+        let v = vm.error_value(e);
+        word(vm, v)
+    }
+    // What `take_error` gave is pending again, as it was.
+    fn again(w: Word) -> Word {
+        let vm = ffi::vm();
+        let e = vm.error_from(value(vm, w));
+        vm.cext.pending = Some(e);
+        RAISED
+    }
+    // Is it an exception, and no `break` ... on its way?
+    fn is_exception(w: Word) -> i32 {
+        let vm = ffi::vm();
+        vm.error_from(value(vm, w)).jump.is_none() as i32
+    }
+    fn errinfo() -> Word {
+        let vm = ffi::vm();
+        let v = vm.errinfo();
+        word(vm, v)
+    }
+    fn set_errinfo(w: Word) {
+        let vm = ffi::vm();
+        let v = value(vm, w);
+        vm.set_errinfo(v)
+    }
+
+    // The tag of `rb_block_call`'s catch: sets the frame's, or (0) gives the innermost one, 0 if none.
+    fn break_tag(w: Word) -> Word {
+        let frames = &mut ffi::vm().ec.cext.frames;
+        if w != 0 {
+            frames.last_mut().unwrap().break_tag = w;
+        }
+        frames.iter().rev().map(|f| f.break_tag).find(|&t| t != 0).unwrap_or(0)
+    }
+
+    // --- loading
+    fn require(p: Bytes, n: i64) -> Word { may_raise(|vm, a| crate::require::require(vm, &text(p, n), None, a.top())) }
+    // The address of `symbol` in the extension that was loaded as `feature`, or 0.
+    fn resolve(feature: Bytes, n: i64, symbol: *const u8, len: i64) -> usize {
+        let vm = ffi::vm();
+        let f = text(feature, n);
+        let f = f.strip_suffix(super::EXT).or_else(|| f.strip_suffix(".so")).unwrap_or(&f);
+        let end = format!("/{f}{}", super::EXT);
+        let Ok(name) = CString::new(text(symbol, len)) else { return 0 };
+        vm.cext.libs.iter().find(|l| l.0.ends_with(&end)).map_or(0, |l| ffi::symbol(l.1, &name))
+    }
+}
+
+/// The type of an object that is a T_OBJECT, T_STRUCT, T_FILE, ... by its class.
+fn plain_type(vm: &Vm, v: Value) -> i32 {
+    let c = vm.class_of(v);
+    let is = |name: &str| match vm.classes[ClassId::OBJECT.0 as usize].constants.get(&intern(name)).map(|k| k.kind()) {
+        Some(Kind::Class(k)) => vm.subclass_of(c, k),
+        _ => false,
+    };
+    let types = [("Struct", 0x09), ("Data", 0x09), ("IO", 0x0b), ("Rational", 0x0f), ("Complex", 0x0e), ("Time", 0x0c), ("Encoding", 0x0c), ("Thread", 0x0c)];
+    types.iter().find(|t| is(t.0)).map_or(0x01, |t| t.1)
+}

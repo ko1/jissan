@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# run.sh GARUBY OUTDIR [RUBY]: the tests of the layer for C extensions (docs/cext.md).  Every program is built for CRuby
+# and for garuby and must print the same under both, also with GC stress; `known-diff.txt` has the lines of api_test.rb
+# that differ for another reason than the layer.  Prints one line for each run; exit 0: all as wanted.
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+g=$(realpath "${1:?garuby}"); mkdir -p "${2:?outdir}"; out=$(realpath "$2"); ruby=${3:-$HOME/ruby/install/master/bin/ruby}
+build=$here/../build.sh; bad=0
+ulimit -c 0
+cap() { local s=$1; shift; systemd-run --user --scope -q -p MemoryMax=4G -p MemorySwapMax=0 timeout -s KILL "$s" "$@"; }
+fail() { echo "cext: $*"; bad=1; }
+norm() { sed -E 's/0x[0-9a-f]{8,16}/0xXXXX/g' "$1"; }
+names() { cut -d: -f1 | sort -u; }
+
+for r in "RUBY=$ruby" ""; do
+  d=$out/${r:+cruby}; [ -n "$r" ] || d=$out/garuby
+  env $r "$build" "$d" cext_api_test "$here/api_test.c" > /dev/null || fail "api_test.c does not build"
+  env $r "$build" "$d" cext_gc_test "$here/gc_test.c" > /dev/null || fail "gc_test.c does not build"
+done
+cap 60 "$ruby" "$here/api_test.rb" "$out/cruby" > "$out/api.cruby" 2>&1
+cap 60 "$ruby" "$here/gc_test.rb" "$out/cruby" > "$out/gc.cruby" 2>&1
+[ "$(tail -1 "$out/gc.cruby")" = done ] || fail "gc_test.rb stops under CRuby"
+
+# run NAME ENV...: both programs
+run() {
+  local n=$1 t d; shift
+  for t in api gc; do
+    cap "${LIMIT:-300}" env GARUBY_GC_QUIET=1 "$@" "$g" "$here/${t}_test.rb" "$out/garuby" > "$out/$t.$n" 2>&1 || fail "$t $n: exit $?: $(tail -1 "$out/$t.$n")"
+  done
+  d=$(diff <(norm "$out/api.cruby") <(norm "$out/api.$n") | grep '^>' | cut -c3- | names | comm -13 <(grep -v '^#' "$here/known-diff.txt" | names) -)
+  [ -z "$d" ] || fail "api $n differs in: $(echo $d)"
+  diff <(norm "$out/gc.cruby") <(norm "$out/gc.$n") > "$out/gc.$n.diff" || fail "gc $n differs: $(head -3 "$out/gc.$n.diff" | tr '\n' ' ')"
+  echo "cext $n: api $(grep -c ': ' "$out/api.$n") lines ($(diff <(norm "$out/api.cruby") <(norm "$out/api.$n") | grep -c '^>') known differences), gc $(wc -l < "$out/gc.$n") lines"
+}
+run plain
+run jit GARUBY_JIT=1 GARUBY_JIT_THRESHOLD=1
+run stress GARUBY_GC_STRESS=1
+run stress-ranges GARUBY_GC_STRESS=1 GARUBY_GC_BACKING=fresh-ranges
+run small-poison GARUBY_GC_THRESHOLD_MIN=4096 GARUBY_GC_POISON=1
+run jit-stress GARUBY_JIT=1 GARUBY_JIT_THRESHOLD=1 GARUBY_GC_STRESS=1
+[ -z "${CHECKING:-}" ] || run calls GARUBY_GC_STRESS=1 GARUBY_GC_STRESS_CALLS=1 GARUBY_GC_BACKING=fresh-ranges
+
+# CRuby's own .so is no extension of garuby: not by its name, and not when it is misnamed
+mkdir -p "$out/misnamed" && cp "$out/cruby/cext_api_test.so" "$out/misnamed/cext_api_test.garuby.so"
+for d in cruby misnamed; do
+  m=$(cap 20 "$g" -I "$out/$d" -e 'begin; require "cext_api_test"; puts "LOADED"; rescue LoadError => e; puts "refused"; end' 2>&1)
+  [ "$m" = refused ] || fail "the .so of $d was not refused: $m"
+done
+# a dmark that makes an object must stop the program with a message
+"$build" "$out/garuby" cext_bad_dmark "$here/bad_dmark.c" > /dev/null || fail "bad_dmark.c does not build"
+m=$(ulimit -c 0; cap 60 "$g" -I "$out/garuby" -e 'require "cext_bad_dmark"; o = CextBadDmark.new; CextBadDmark.churn(3_000_000); p o' 2>&1 | grep -c 'called by a mark or free function')
+[ "$m" = 1 ] || fail "a dmark that allocates was not caught"
+[ $bad = 0 ] && echo "cext: ok" || echo "cext: FAILED"
+exit $bad

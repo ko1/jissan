@@ -74,6 +74,9 @@ pub fn intern(name: &str) -> Sym {
     Sym(i)
 }
 
+/// The Symbol of that name, if there is one.
+pub fn find_sym(name: &str) -> Option<Sym> { SYMS.lock().unwrap().ids.get(name).map(|&i| Sym(i)) }
+
 impl Sym {
     pub fn name(self) -> String { SYMS.lock().unwrap().names[self.0 as usize].clone() }
 }

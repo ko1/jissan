@@ -1,0 +1,13 @@
+# Lines of api_test.rb whose difference from CRuby is garuby's own lack, not the layer's (label: why).
+types: File.open (rails-1d)
+str_encodings: no encoding of a String yet (enc-1)
+asciicompat: enc-1
+enc_chars_bad: enc-1
+enc_chars_euc: enc-1
+enc_chars_sjis: enc-1
+enc_misc: enc-1
+enc_check_bad: enc-1
+enc_conv: enc-1
+protect_yield_raise: Errno::EPIPE is not there
+nogvl_read: IO.pipe and Thread (rails-1d, bundle 6)
+nogvl_read_alone: IO.pipe (rails-1d)

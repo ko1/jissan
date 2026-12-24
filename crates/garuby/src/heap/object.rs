@@ -9,6 +9,7 @@
 use super::buf::{ArrayBuf, Buf, StrBuf};
 use super::data::{BindingData, Inline, MethodData, ProcData};
 use super::gc::Collector;
+use super::handles::{HANDLE, HANDLE_BYTES, Handles};
 use super::mem::{self, Backing, Space};
 use crate::insn::FxMap;
 use crate::value::{ClassId, Value};
@@ -173,13 +174,15 @@ pub enum Kind {
     Regexp,
     MatchData,
     Exception,
+    /// A C extension's struct (docs/cext.md).
+    Data,
     // Blocks.
     Elems,
     Bytes,
     Slots,
 }
 
-const KINDS: [Kind; 18] = [
+const KINDS: [Kind; 19] = [
     Kind::Plain,
     Kind::Array,
     Kind::String,
@@ -195,11 +198,12 @@ const KINDS: [Kind; 18] = [
     Kind::Regexp,
     Kind::MatchData,
     Kind::Exception,
+    Kind::Data,
     Kind::Elems,
     Kind::Bytes,
     Kind::Slots,
 ];
-pub(super) const EXTERNAL_KINDS: usize = 5;
+pub(super) const EXTERNAL_KINDS: usize = 6;
 
 impl Kind {
     /// How many Values an object of an in-line kind starts with (the collector traces them;
@@ -223,10 +227,10 @@ pub(super) const fn external_index(kind: u8) -> Option<usize> {
 }
 
 /// `inline_values` by kind, 0 for the others.
-pub(super) const INLINE_VALUES: [u8; 18] = {
-    let mut t = [0; 18];
+pub(super) const INLINE_VALUES: [u8; 19] = {
+    let mut t = [0; 19];
     let mut i = 0;
-    while i < 18 {
+    while i < 19 {
         if let Some(n) = KINDS[i].inline_values() {
             t[i] = n as u8;
         }
@@ -451,6 +455,8 @@ impl Default for Config {
 
 #[repr(C)]
 pub struct Heap {
+    /// The handles of the objects a C extension has seen.
+    pub handles: Handles,
     /// The next allocation's address.
     top: usize,
     /// An allocation that would pass it takes the slow path (`due`).  Under stress it is the
@@ -489,6 +495,7 @@ impl Heap {
         let base = space.base();
         let soft_limit = (base + cfg.threshold_min).min(space.end());
         Heap {
+            handles: Handles::default(),
             top: base,
             limit: if cfg.stress > 0 { base } else { soft_limit },
             soft_limit,
@@ -614,6 +621,34 @@ impl Heap {
 
     pub const fn plain_header(class: ClassId, cap: usize) -> [u64; 2] { Self::header_words(class, crate::shape::ROOT, Kind::Plain, 0, HEADER_WORDS + cap) }
 
+    /// Where the bytes of String `v` are, for C code (docs/cext.md 3): in a block that does not
+    /// move, with room for `need` bytes and the NUL that is after the String's own.
+    pub fn string_pinned(&mut self, v: Value, need: usize) -> usize {
+        let a = self.expect(v, Kind::String);
+        let (p, len): (usize, usize) = (rd(a + INDEXED_PTR), Self::len_at(a));
+        let flags = rd::<u8>(a + OFF_FLAGS);
+        let room = need.max(len).checked_add(1).expect("a String too large").div_ceil(8);
+        let p = if flags & LARGE != 0 && room <= block_cap(p) {
+            p
+        } else {
+            let b = self.new_large(Kind::Bytes, room.max(if need > len { block_cap(p) } else { 0 }));
+            copy_words(p, b, len.div_ceil(8));
+            wr(a + INDEXED_PTR, b);
+            wr(a + OFF_FLAGS, flags | LARGE);
+            b
+        };
+        wr(p + len, 0u8);
+        p
+    }
+
+    /// The length of String `v` is `n`, within its capacity (C code wrote the bytes).
+    pub fn string_set_len(&mut self, v: Value, n: usize) {
+        let a = self.expect(v, Kind::String);
+        let p: usize = rd(a + INDEXED_PTR);
+        assert!(n < block_cap(p) * 8 || n <= Self::len_at(a), "a String of {n} bytes in a buffer of {}", block_cap(p) * 8);
+        wr(a + INDEXED_LEN, Value::from_len(n));
+    }
+
     /// A block of `cap` words in the space, or on the large list: (its payload, large?).
     fn new_block(&mut self, kind: Kind, cap: usize) -> (usize, bool) {
         if cap < LARGE_BYTES / 8 || kind == Kind::Slots {
@@ -621,16 +656,21 @@ impl Heap {
             wr(b, BlockHeader::new(kind, 1 + cap));
             (b + BLOCK_BYTES, false)
         } else {
-            // (compared in words: `cap * 8` of a length near usize::MAX wraps)
-            let bytes = cap.checked_mul(8).and_then(|n| n.checked_add(LARGE_PREFIX)).expect("a heap block too large");
-            let ptr = mem::raw_alloc(bytes, 8);
-            let a = ptr.addr();
-            wr(a, cap);
-            wr(a + 8, BlockHeader::new(kind, 0));
-            self.larges.push(ptr.wrapping_add(LARGE_PREFIX));
-            self.charge(bytes);
-            (a + LARGE_PREFIX, true)
+            (self.new_large(kind, cap), true)
         }
+    }
+
+    /// A block of `cap` words outside the spaces: it does not move.
+    fn new_large(&mut self, kind: Kind, cap: usize) -> usize {
+        // (compared in words: `cap * 8` of a length near usize::MAX wraps)
+        let bytes = cap.checked_mul(8).and_then(|n| n.checked_add(LARGE_PREFIX)).expect("a heap block too large");
+        let ptr = mem::raw_alloc(bytes, 8);
+        let a = ptr.addr();
+        wr(a, cap);
+        wr(a + 8, BlockHeader::new(kind, 0));
+        self.larges.push(ptr.wrapping_add(LARGE_PREFIX));
+        self.charge(bytes);
+        a + LARGE_PREFIX
     }
 
     pub(super) fn free_large(p: *mut u8) { mem::raw_free(p.wrapping_sub(LARGE_PREFIX), LARGE_PREFIX + block_cap(p.addr()) * 8, 8) }
@@ -839,12 +879,42 @@ impl Heap {
         let a = self.obj(v);
         let id: Identity = rd(a + OFF_IDENTITY);
         if id != 0 {
-            return id;
+            return if id & HANDLE == 0 { id } else { self.handle_identity(id) };
         }
-        let id = self.next_identity.get();
-        self.next_identity.set(id.checked_add(1).expect("garuby: too many objects were given an identity (object_id, identity hash)"));
+        let id = self.take_identity();
         wr(a + OFF_IDENTITY, id);
         id
+    }
+
+    fn take_identity(&self) -> Identity {
+        let id = self.next_identity.get();
+        self.next_identity.set(id.checked_add(1).filter(|n| n & HANDLE == 0).expect("garuby: too many objects were given an identity (object_id, identity hash)"));
+        id
+    }
+
+    /// The identity of an object with a handle: its cell has it.
+    #[cold]
+    #[inline(never)]
+    fn handle_identity(&self, word: Identity) -> Identity {
+        let id = self.handles.identity(word & !HANDLE);
+        if id.get() == 0 {
+            id.set(self.take_identity());
+        }
+        id.get()
+    }
+
+    /// The handle of the object `v`, made at the first call (docs/cext.md 1).  Not a GC point.
+    #[inline]
+    pub fn handle(&mut self, v: Value) -> u64 {
+        let a = self.obj(v);
+        let id: Identity = rd(a + OFF_IDENTITY);
+        if id & HANDLE != 0 {
+            return self.handles.word(id & !HANDLE);
+        }
+        let i = self.handles.add(v, id);
+        wr(a + OFF_IDENTITY, i | HANDLE);
+        self.charge(HANDLE_BYTES);
+        self.handles.word(i)
     }
 
     /// (address, count) of a plain object's slots.
@@ -1361,11 +1431,14 @@ impl Heap {
     pub fn start(&mut self) -> Collector {
         let to = self.space.to_space(self.top);
         let side = std::mem::take(&mut self.side).into_iter().collect();
-        Collector::new(self.space.base(), self.top, to, std::mem::take(&mut self.larges), std::mem::take(&mut self.externals), self.ops, side)
+        Collector::new(self.space.base(), self.top, to, std::mem::take(&mut self.larges), std::mem::take(&mut self.externals), self.ops, side, std::mem::take(&mut self.handles))
     }
 
     pub fn finish(&mut self, mut c: Collector) {
         c.drain();
+        // Before the payloads of the dead are dropped: a `dfree` may look at no object.
+        self.handles = std::mem::take(&mut c.handles);
+        self.handles.settle(|v| c.reached(v).then(|| Value::from_addr(rd(v.addr()))));
         // The only work per dead object: the payloads of the two lists.
         let mut live = c.to_top - c.to_base;
         for old in std::mem::take(&mut c.externals) {

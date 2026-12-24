@@ -6,6 +6,7 @@
 //! objects are not visited.
 
 use super::data::{ClassRefs, ExceptionData};
+use super::handles::Handles;
 use super::object::*;
 use crate::value::{ClassId, Value};
 
@@ -32,11 +33,12 @@ pub struct Collector {
     /// While the collection sweeps singleton classes: by `ClassId`, set for each class value
     /// forwarded.  Empty otherwise.
     pub class_marks: Vec<bool>,
+    pub(super) handles: Handles,
 }
 
 impl Collector {
-    pub(super) fn new(from_base: usize, from_top: usize, to: usize, larges: Vec<*mut u8>, externals: Vec<usize>, ops: [Option<ExternalOps>; EXTERNAL_KINDS], side: Vec<(usize, Vec<Value>)>) -> Collector {
-        Collector { from_base, from_top, to_base: to, to_top: to, scan: to, larges, externals, ops, hints: Vec::new(), side, side_done: Vec::new(), class_marks: Vec::new() }
+    pub(super) fn new(from_base: usize, from_top: usize, to: usize, larges: Vec<*mut u8>, externals: Vec<usize>, ops: [Option<ExternalOps>; EXTERNAL_KINDS], side: Vec<(usize, Vec<Value>)>, handles: Handles) -> Collector {
+        Collector { from_base, from_top, to_base: to, to_top: to, scan: to, larges, externals, ops, hints: Vec::new(), side, side_done: Vec::new(), class_marks: Vec::new(), handles }
     }
 
     /// Rewrites a reference for to-space, copying its object if it is the first.  Not a
@@ -46,6 +48,24 @@ impl Collector {
             self.mark_class(*v);
         }
         self.copy(v);
+    }
+
+    /// A word a C extension holds: the object of a handle is reached, and a class value marked.
+    /// Any other word (the C stack is read word by word) is nothing.
+    pub fn mark_word(&mut self, w: u64) {
+        if let Some((i, mut v)) = self.handles.mark(w) {
+            self.forward(&mut v);
+            self.handles.set(i, v);
+        } else if !self.class_marks.is_empty() {
+            self.mark_class(Value::from_raw(w));
+        }
+    }
+
+    /// Marks the handles that are roots for ever.
+    pub fn mark_permanent(&mut self) {
+        for i in 0..self.handles.permanent().len() {
+            self.mark_word(self.handles.permanent()[i]);
+        }
     }
 
     #[cold]
@@ -185,6 +205,9 @@ impl Collector {
                     self.scan_values(a + OFF_SLOTS, words - HEADER_WORDS, marking);
                 } else if h.kind == Kind::Array as u8 {
                     self.scan_values(rd(a + INDEXED_PTR), rd::<Value>(a + INDEXED_LEN).as_len(), marking);
+                } else if h.kind == Kind::Data as u8 {
+                    let d: *mut u8 = rd(a + OFF_SLOTS);
+                    crate::cext::trace_data(self, payload(d));
                 } else if h.flags & EXTERNAL != 0 {
                     let ops = external_index(h.kind).and_then(|k| self.ops[k]).expect("an external object of no type");
                     (ops.trace)(rd(a + OFF_SLOTS), &mut |v| self.forward(v));

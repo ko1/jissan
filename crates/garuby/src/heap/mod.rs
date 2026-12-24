@@ -8,6 +8,7 @@
 //! * data.rs: the fields of a Proc, a Binding, a Method; the payload types of the `EXTERNAL` kinds.
 //! * object.rs: the layout (`repr(C)`, `offset_of!`), bump allocation, the accessors.
 //! * gc.rs: the collector.
+//! * handles.rs: the numbers by which C extensions name objects (docs/cext.md).
 //! * config.rs: `Config` from the environment, the stress banner and statistics line, `init_checks`.
 //!
 //! All of this module's `unsafe` is listed in docs/unsafe.md 4; the rule it rests on, which no
@@ -18,6 +19,7 @@ mod buf;
 pub mod config;
 mod data;
 mod gc;
+mod handles;
 mod mem;
 mod object;
 
@@ -25,6 +27,7 @@ pub use buf::{ArrayBuf, Buf, Elem, StrBuf};
 pub use config::{init_checks, stats_line, stress_banner};
 pub use data::{BindingData, ClassRefs, ExceptionData, Inline, Jump, JumpKind, MethodData, Pending, Place, ProcData};
 pub use gc::{Collector, Pos};
+pub use handles::is_handle;
 pub use mem::{Backing, PAGE, install_fault_handler};
 pub use object::*;
 

@@ -1,0 +1,344 @@
+//! C extensions: the Rust side of the layer that has CRuby's C API (docs/cext.md).  An extension
+//! sees immediates as they are and heap objects as handles (heap/handles.rs); its methods are
+//! builtins (`tramp`); `rb_*` are C functions (cext/gcext.c) over the table of api.rs.
+//!
+//! No function here is left by a longjmp: an error goes to `CextVm::pending`, and C jumps.
+
+mod api;
+#[allow(unsafe_code)] // the border to C (docs/unsafe.md 5)
+mod ffi;
+
+use crate::heap::{Collector, External, Kind as HeapKind, Pending};
+use crate::insn::{FxMap, Sym, intern};
+use crate::value::{ClassId, Kind, Value};
+use crate::vm::{Args, Builtin, Method, NO_BLOCK, Result, RubyError, Vm, err, native_sp};
+use std::ffi::CString;
+
+/// A VALUE as C has it.
+pub(crate) type Word = u64;
+
+/// What the functions of api.rs return for an error: no VALUE.
+const RAISED: Word = 0x44;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct CMethod {
+    f: usize,
+    arity: i32,
+}
+
+/// The state of the layer in the `Vm`.
+#[derive(Default)]
+pub(crate) struct CextVm {
+    /// The C functions of methods, by the number of their `tramp`.
+    methods: Vec<CMethod>,
+    numbers: FxMap<(usize, i32), u32>,
+    /// The allocators (`rb_define_alloc_func`); 0: undefined.
+    allocs: FxMap<ClassId, usize>,
+    /// The variables of `rb_gc_register_address`.
+    addresses: Vec<usize>,
+    /// The libraries loaded: (path, handle).
+    libs: Vec<(String, usize)>,
+    /// The error that C is on its way out with.
+    pending: Option<Box<RubyError>>,
+    /// The NUL-terminated names that `rb_id2name` gave: they live for ever.
+    names: FxMap<Sym, CString>,
+}
+
+/// A call of an extension's function that runs.
+struct CFrame {
+    a: Args,
+    /// The method, for `rb_call_super` (None: an allocator, `Init_x`).
+    method: Option<(ClassId, Sym)>,
+    /// `rb_keyword_given_p`.
+    kw: bool,
+    /// What `rb_iter_break` throws to, in the block of `rb_block_call`'s `catch` (0: none).
+    break_tag: Word,
+    /// Buffers C got that go with the frame: `RARRAY_CONST_PTR`'s, `ALLOCV`'s.
+    buffers: Vec<Box<[Word]>>,
+}
+
+/// The calls of extensions in an execution context.
+#[derive(Default)]
+pub(crate) struct CtxExt {
+    frames: Vec<CFrame>,
+    /// Where the native stack was at the outermost of them.
+    base: usize,
+}
+
+impl CtxExt {
+    /// Marks what C holds in this context; its native stack is suspended at `sp`, or running.
+    pub(crate) fn trace(&self, c: &mut Collector, sp: Option<usize>) {
+        if self.frames.is_empty() {
+            return;
+        }
+        match sp {
+            Some(sp) => ffi::mark_stack(c, sp, self.base),
+            None => ffi::mark_running_stack(c, self.base),
+        }
+        for w in self.frames.iter().flat_map(|f| &f.buffers).flat_map(|b| b.iter()) {
+            c.mark_word(*w);
+        }
+    }
+}
+
+impl CextVm {
+    /// The roots that belong to no context.
+    pub(crate) fn trace(&self, c: &mut Collector) {
+        c.mark_permanent();
+        self.addresses.iter().for_each(|&at| ffi::mark_address(c, at));
+    }
+    /// Has an extension been loaded?
+    pub(crate) fn used(&self) -> bool { !self.libs.is_empty() }
+}
+
+/// Runs `switch`, a switch of fibers, with C's innermost setjmp put aside.
+pub(crate) fn around_switch(vm: &mut Vm, switch: impl FnOnce(&mut Vm)) {
+    if !vm.cext.used() {
+        return switch(vm);
+    }
+    let top = ffi::swap_top(0);
+    switch(vm);
+    ffi::swap_top(top);
+}
+
+// --- a struct of an extension
+
+/// The payload of a `Kind::Data`: `struct gcx_data` of gcext.c.
+#[repr(C)]
+pub struct CData {
+    /// Its `rb_data_type_t` (0: made by `Data_Wrap_Struct`).
+    ty: usize,
+    data: usize,
+    dmark: usize,
+    /// 0: none, `usize::MAX`: `RUBY_DEFAULT_FREE`.
+    dfree: usize,
+    /// `FL_USER0` ...
+    flags: u64,
+}
+
+impl External for CData {
+    const KIND: HeapKind = HeapKind::Data;
+    /// (the collector runs `dmark` itself: `trace_data`)
+    fn trace(&mut self, _: &mut dyn FnMut(&mut Value)) {}
+    fn bytes(&self) -> usize { 0 }
+}
+
+impl Pending for CData {
+    fn trace(&mut self, _: &mut dyn FnMut(&mut Value)) {}
+}
+
+impl Drop for CData {
+    fn drop(&mut self) {
+        if self.data != 0 && self.dfree != 0 {
+            ffi::call(self.dfree, self.data);
+        }
+    }
+}
+
+/// The collector has reached the object of `d`.
+pub(crate) fn trace_data(c: &mut Collector, d: &CData) {
+    let (dmark, data) = (d.dmark, d.data);
+    if dmark != 0 && data != 0 {
+        ffi::trace(c, dmark, data);
+    }
+}
+
+// --- values
+
+/// `v` as C sees it.  Not a GC point.
+fn word(vm: &mut Vm, v: Value) -> Word { if v.is_object() { vm.heap.handle(v) } else { v.raw() } }
+
+/// The value of C's word.
+fn value(vm: &Vm, w: Word) -> Value {
+    if w & 7 != 0 || w == 0 {
+        return Value::from_raw(w);
+    }
+    match vm.heap.handles.get(w) {
+        Some(v) => v,
+        None => panic!("garuby: a C extension used the dead VALUE {w:#x}: its object was collected (not marked, or no VALUE)"),
+    }
+}
+
+// --- calls of C
+
+/// The most methods extensions may define.
+const METHODS: usize = 4096;
+
+/// The builtin of C method `N`: a builtin is not told which method it is.
+fn tramp<const N: usize>(vm: &mut Vm, a: Args) -> Result { call(vm, a, N) }
+
+macro_rules! tramps {
+    (1, $n:expr) => { tramp::<{ $n }> as Builtin };
+    (16, $n:expr) => { tramps!(@ 1, 1, $n) };
+    (256, $n:expr) => { tramps!(@ 16, 16, $n) };
+    (4096, $n:expr) => { tramps!(@ 256, 256, $n) };
+    (@ $k:tt, $s:expr, $n:expr) => {
+        [tramps!($k, $n), tramps!($k, $n + $s), tramps!($k, $n + 2 * $s), tramps!($k, $n + 3 * $s),
+         tramps!($k, $n + 4 * $s), tramps!($k, $n + 5 * $s), tramps!($k, $n + 6 * $s), tramps!($k, $n + 7 * $s),
+         tramps!($k, $n + 8 * $s), tramps!($k, $n + 9 * $s), tramps!($k, $n + 10 * $s), tramps!($k, $n + 11 * $s),
+         tramps!($k, $n + 12 * $s), tramps!($k, $n + 13 * $s), tramps!($k, $n + 14 * $s), tramps!($k, $n + 15 * $s)]
+    };
+}
+static TRAMPS: [[[Builtin; 16]; 16]; 16] = tramps!(4096, 0);
+
+#[inline(never)]
+fn call(vm: &mut Vm, a: Args, n: usize) -> Result {
+    let m = vm.cext.methods[n];
+    let this = word(vm, vm.recv(&a));
+    let method = vm.running_builtin();
+    if m.arity == -2 {
+        let args = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
+        let args = vm.new_array(args);
+        vm.push_root(args);
+        let w = word(vm, args);
+        let r = run(vm, a, method, m, &[w], this);
+        vm.pop_root();
+        return r;
+    }
+    let mut few = [0; 8];
+    if a.argc <= few.len() {
+        for (i, w) in few[..a.argc].iter_mut().enumerate() {
+            *w = word(vm, vm.arg(&a, i));
+        }
+        return run(vm, a, method, m, &few[..a.argc], this);
+    }
+    let many: Vec<Word> = (0..a.argc).map(|i| word(vm, vm.arg(&a, i))).collect();
+    run(vm, a, method, m, &many, this)
+}
+
+/// Enters C.  The objects of `argv` and `this` are rooted by the caller.
+#[inline(always)]
+fn run(vm: &mut Vm, a: Args, method: Option<(ClassId, Sym)>, m: CMethod, argv: &[Word], this: Word) -> Result {
+    vm.check_native_stack()?;
+    if vm.ec.cext.frames.is_empty() {
+        vm.ec.cext.base = native_sp();
+    }
+    // `$!` is back as it was when C returns (a `rb_protect` may leave another).
+    let errinfo = vm.errinfo();
+    if errinfo != Value::NIL {
+        vm.push_root(errinfo);
+    }
+    vm.ec.cext.frames.push(CFrame { a, method, kw: a.kw, break_tag: 0, buffers: Vec::new() });
+    let r = ffi::enter(vm, m.f, m.arity, argv, this);
+    vm.ec.cext.frames.pop();
+    let errinfo = if errinfo != Value::NIL { vm.pop_root() } else { Value::NIL };
+    vm.set_errinfo(errinfo);
+    match r {
+        Some(w) => Ok(value(vm, w)),
+        None => Err(vm.cext.pending.take().expect("C raised nothing")),
+    }
+}
+
+/// The builtin for the C function `f`; one for each (function, arity), so that two names of a
+/// method are equal.
+fn builtin_of(vm: &mut Vm, f: usize, arity: i32) -> Result<Builtin> {
+    let n = match vm.cext.numbers.get(&(f, arity)) {
+        Some(&n) => n as usize,
+        None => {
+            let n = vm.cext.methods.len();
+            if n == METHODS {
+                return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("too many methods of C extensions (garuby takes {METHODS})"));
+            }
+            vm.cext.methods.push(CMethod { f, arity });
+            vm.cext.numbers.insert((f, arity), n as u32);
+            n
+        }
+    };
+    Ok(TRAMPS[n >> 8][n >> 4 & 15][n & 15])
+}
+
+// --- allocators
+
+/// The allocator `c` inherits (`Some(0)`: it was undefined); None: no extension's.
+pub(crate) fn alloc_func(vm: &Vm, c: ClassId) -> Option<usize> {
+    if vm.cext.allocs.is_empty() {
+        return None;
+    }
+    let mut k = Some(c);
+    while let Some(x) = k {
+        if let Some(&f) = vm.cext.allocs.get(&x) {
+            return Some(f);
+        }
+        k = vm.classes[x.0 as usize].superclass;
+    }
+    None
+}
+
+/// An instance of `c` from its allocator (`alloc_func` gave one that is not 0).
+#[cold]
+#[inline(never)]
+pub(crate) fn allocate(vm: &mut Vm, c: ClassId, top: usize) -> Result {
+    let f = alloc_func(vm, c).expect("a class without an allocator");
+    with_frame(vm, top, |vm, a| run(vm, a, None, CMethod { f, arity: 0 }, &[], Value::class(c).raw()))
+}
+
+/// `rb_obj_alloc`: an instance of `c` without `initialize`, whatever its `allocate` is.
+fn instance_of(vm: &mut Vm, c: ClassId, top: usize) -> Result {
+    with_frame(vm, top, |vm, a| {
+        vm.ec.regs[a.at] = Value::class(c);
+        crate::builtins::class_allocate(vm, a)
+    })
+}
+
+/// Calls `f` with the `Args` of a call without arguments at `top`.
+fn with_frame(vm: &mut Vm, top: usize, f: impl FnOnce(&mut Vm, Args) -> Result) -> Result {
+    vm.with_no_args(top, NO_BLOCK, f)
+}
+
+// --- loading
+
+/// What the file of an extension built for garuby ends with.
+pub(crate) const EXT: &str = ".garuby.so";
+
+/// Loads the extension at `path` and runs its `Init_`.
+pub(crate) fn load(vm: &mut Vm, path: &str, top: usize) -> Result {
+    let failed = |m: String| err(ClassId::LOAD_ERROR, format!("{m} - {path}"));
+    if !vm.cext.used() && !ffi::init(&api::API, api::NAMES) {
+        return failed("the tables of gcext.c and api.rs differ".into());
+    }
+    let base = path.rsplit('/').next().unwrap_or(path);
+    let init = format!("Init_{}", base.split('.').next().unwrap_or(base));
+    let (Ok(cpath), Ok(cinit)) = (CString::new(path), CString::new(init)) else { return failed("a NUL in the name".into()) };
+    let (lib, f) = match ffi::open(&cpath, &cinit) {
+        Ok(l) => l,
+        Err(m) => return failed(m),
+    };
+    let first = !vm.cext.used();
+    if first {
+        crate::require::load_source(vm, "<internal:cext>", include_bytes!("cext.rb"), top)?;
+    }
+    vm.cext.libs.push((path.to_string(), lib));
+    // Arity -3: gcx_enter calls a function without arguments and value (first: `rb_cObject` ... too).
+    let arity = if first { -4 } else { -3 };
+    with_frame(vm, top, |vm, a| run(vm, a, None, CMethod { f, arity }, &[], Value::NIL.raw()))
+}
+
+/// Puts `m` in the class `c`, as `rb_define_method` does.
+fn define(vm: &mut Vm, c: ClassId, mid: Sym, f: usize, arity: i32, vis: crate::vm::Visibility, top: usize) -> Result<()> {
+    if !(-2..=15).contains(&arity) {
+        return err(ClassId::ARGUMENT_ERROR, format!("arity out of range: {arity} for -2..15"));
+    }
+    let b = builtin_of(vm, f, arity)?;
+    vm.check_class_frozen(c)?;
+    vm.set_method(c, mid, Method::Builtin(b, arity.max(-1), c, mid), vis);
+    vm.method_added(c, mid, top)
+}
+
+fn class_arg(vm: &Vm, w: Word) -> Result<ClassId> {
+    match value(vm, w).kind() {
+        Kind::Class(c) => Ok(c),
+        _ => err(ClassId::TYPE_ERROR, "a class or module expected"),
+    }
+}
+
+/// The class value of a constant path, or nil.
+fn constant(vm: &mut Vm, path: &str, top: usize) -> Value {
+    let mut at = Value::class(ClassId::OBJECT);
+    for name in path.split("::") {
+        match vm.send(at, intern("const_get"), &[Value::symbol(intern(name))], top) {
+            Ok(v) if v.as_class().is_some() => at = v,
+            _ => return Value::NIL,
+        }
+    }
+    at
+}
