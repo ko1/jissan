@@ -28,7 +28,7 @@ pub fn define(vm: &mut Vm) {
                 (Method::Missing(mid, Missing::NoEntry), vm.real_class(vm.class_of(vm.recv(&a))))
             }
         };
-        let data = MethodData { recv: vm.recv(&a), entry, owner, mid, from: owner, at: vm.ancestors(vm.class_of(vm.recv(&a))).iter().position(|&k| k == owner).unwrap_or(usize::MAX) };
+        let data = MethodData { recv: vm.recv(&a), entry, owner, mid, from: owner, at: vm.first_place(vm.class_of(vm.recv(&a)), owner) };
         Ok(vm.new_method(ClassId::METHOD, data))
     });
 
@@ -42,7 +42,7 @@ pub fn define(vm: &mut Vm) {
         // (a refinement inherits the class it refines)
         let found = vm.lookup_entry(c, mid).or_else(|| vm.lookup_entry(vm.refined_class(c)?, mid));
         let Some((entry, _, owner)) = found else { return undefined(vm, Value::class(c), mid, true) };
-        let data = MethodData { recv: Value::UNDEF, entry, owner, mid, from: c, at: vm.ancestors(c).iter().position(|&k| k == owner).unwrap_or(usize::MAX) };
+        let data = MethodData { recv: Value::UNDEF, entry, owner, mid, from: c, at: vm.first_place(c, owner) };
         Ok(vm.new_method(ClassId::UNBOUND_METHOD, data))
     });
     vm.def(ClassId::MODULE, "define_method", -1, |vm, a| {
@@ -82,7 +82,7 @@ pub fn define(vm: &mut Vm) {
     let call: Builtin = |vm, a| {
         let d = data(vm, &a);
         let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
-        if vm.calls_at() {
+        if vm.calls_at(&d) {
             return vm.call_method_at(d, d.recv, &args, &a);
         }
         vm.call_kw(d.entry, d.recv, &args, a.blk, a.kw, a.top())
@@ -114,8 +114,7 @@ pub fn define(vm: &mut Vm) {
         let d = data(vm, &a);
         check_bind(vm, d, vm.arg(&a, 0))?;
         let recv = vm.arg(&a, 0);
-        let at = if vm.class_of(recv) == d.from { d.at } else { usize::MAX };
-        Ok(vm.new_method(ClassId::METHOD, MethodData { recv, at, ..d }))
+        Ok(vm.new_method(ClassId::METHOD, MethodData { recv, ..d }))
     });
     vm.def(ClassId::UNBOUND_METHOD, "bind_call", -1, |vm, a| {
         if a.argc == 0 {
@@ -125,9 +124,8 @@ pub fn define(vm: &mut Vm) {
         let obj = vm.arg(&a, 0);
         check_bind(vm, d, obj)?;
         let args: Vec<Value> = (1..a.argc).map(|i| vm.arg(&a, i)).collect();
-        if vm.calls_at() {
-            let at = if vm.class_of(obj) == d.from { d.at } else { usize::MAX };
-            return vm.call_method_at(MethodData { at, ..d }, obj, &args, &a);
+        if vm.calls_at(&d) {
+            return vm.call_method_at(d, obj, &args, &a);
         }
         vm.call_kw(d.entry, obj, &args, a.blk, a.kw, a.top())
     });
@@ -163,25 +161,10 @@ pub fn define(vm: &mut Vm) {
             let unbound = d.recv == Value::UNDEF;
             let start = if unbound { d.from } else { vm.class_of(d.recv) };
             let class = if unbound { ClassId::UNBOUND_METHOD } else { ClassId::METHOD };
-            if vm.has_refinements() {
-                return Ok(match vm.super_method_refined(&d, start) {
-                    Some((entry, owner, at)) => vm.new_method(class, MethodData { entry, owner, at, ..d }),
-                    None => Value::NIL,
-                });
-            }
-            let anc = vm.ancestors(start);
-            let at = if d.at == usize::MAX { anc.iter().position(|&k| k == d.owner) } else { Some(d.at) };
-            let Some(at) = at else { return Ok(Value::NIL) };
-            for (i, &k) in anc.iter().enumerate().skip(at + 1) {
-                match vm.methods.get(&(k, d.mid)) {
-                    None | Some(Method::ZSuper) => {}
-                    Some(Method::Undef) => return Ok(Value::NIL),
-                    Some(&entry) => {
-                        return Ok(vm.new_method(class, MethodData { entry, owner: k, at: i, ..d }));
-                    }
-                }
-            }
-            Ok(Value::NIL)
+            Ok(match vm.super_method_refined(&d, start) {
+                Some((entry, owner, at)) => vm.new_method(class, MethodData { entry, owner, at, ..d }),
+                None => Value::NIL,
+            })
         });
         vm.def(class, "owner", 0, |vm, a| Ok(Value::class(data(vm, &a).owner)));
         vm.def(class, "arity", 0, |vm, a| Ok(Value::fixnum(entry_arity(vm, data(vm, &a).entry)).unwrap()));

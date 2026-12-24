@@ -418,7 +418,7 @@ impl Vm<'_> {
                     // as `call_site`
                     let fr = *self.cur();
                     let brk = self.ec.blocks.len() as Blk;
-                    self.ec.push_block(BlockRef { func: FuncId(func), self_v: self.ec.regs[fr.base as usize], env: self.ec.regs[base + env as usize], outer: fr.blk, home: fr.home, method: fr.method, cref: fr.cref, lambda: false, sym: None, brk, skip: ASK_HOME, self_class: NO_CLASS });
+                    self.ec.push_block(BlockRef { func: FuncId(func), self_v: self.ec.regs[fr.base as usize], env: self.ec.regs[base + env as usize], outer: fr.blk, home: fr.home, method: fr.method, cref: fr.cref, lambda: false, sym: None, brk, place: ASK_HOME, self_class: NO_CLASS });
                     (frame.blk, frame.flags) = (brk, IS_HOME | PUSHED);
                     if matches!(f.kind, FrameKind::Iter { .. }) {
                         // as `invoke`

@@ -116,14 +116,14 @@ pub fn define(vm: &mut Vm) {
     vm.def(class, "hash", 0, |vm, a| {
         let p = vm.proc_data(vm.recv(&a)).unwrap();
         let key = |v: Value| if v.is_object() { vm.heap.identity(v) as u64 } else { v.raw() };
-        let h = [p.func.0 as u64, key(p.self_v), key(p.env), p.home, p.lambda as u64, p.sym.map_or(0, |s| s.0 as u64 + 1)].iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &x| (h ^ x).wrapping_mul(0x100_0000_01b3));
+        let h = [p.func.0 as u64, key(p.self_v), key(p.env), p.home, p.lambda as u64, p.sym.map_or(0, |s| s.get().0 as u64 + 1)].iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &x| (h ^ x).wrapping_mul(0x100_0000_01b3));
         Ok(Value::fixnum((h >> 4) as i64).unwrap())
     });
     let inspect: Builtin = |vm, a| {
         let p = vm.proc_data(vm.recv(&a)).unwrap();
         // `#<Proc:0x... file:line (lambda)>` (`(&:sym)` for Symbol#to_proc), as CRuby's rb_block_to_s.
         let mut text = format!("#<Proc:0x{:016x}", 0x1000 + 8 * vm.heap.identity(vm.recv(&a)) as u64);
-        if let Some(s) = p.sym {
+        if let Some(s) = p.sym.map(crate::insn::SymKey::get) {
             text += &format!("(&{})", crate::builtins::inspect_plain(vm, Value::symbol(s)));
         } else if p.func.0 != u32::MAX {
             let line = vm.sigs.get(&p.func.0).map_or(0, |s| s.1);
@@ -140,7 +140,7 @@ pub fn define(vm: &mut Vm) {
 
     vm.def(ClassId::SYMBOL, "to_proc", 0, |vm, a| {
         let Kind::Symbol(s) = vm.recv(&a).kind() else { unreachable!() };
-        let data = ProcData { func: FuncId(u32::MAX), self_v: Value::NIL, env: Value::NIL, method: None, cref: 0, home: 0, lambda: true, sym: Some(s), outer: Value::NIL, brk: NO_BLOCK, skip: 0, self_class: crate::vm::NO_CLASS };
+        let data = ProcData { func: FuncId(u32::MAX), self_v: Value::NIL, env: Value::NIL, method: None, cref: 0, home: 0, lambda: true, sym: Some(crate::insn::SymKey::new(s)), outer: Value::NIL, brk: NO_BLOCK, place: 0, self_class: crate::vm::NO_CLASS };
         Ok(vm.new_proc(data))
     });
 }

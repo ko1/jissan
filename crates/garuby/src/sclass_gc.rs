@@ -72,6 +72,7 @@ impl Marker<'_> {
             ClassRefs::Proc(p) => {
                 self.named(marks, p.method);
                 mark(marks, p.self_class);
+                mark(marks, super::holder_of(p.place));
                 self.cref(marks, p.cref);
             }
             ClassRefs::Binding(b) => {
@@ -96,6 +97,7 @@ impl Marker<'_> {
         for b in &ec.blocks {
             mark(marks, b.method.0);
             mark(marks, b.self_class);
+            mark(marks, super::holder_of(b.place));
             self.cref(marks, b.cref);
         }
     }
@@ -224,6 +226,7 @@ impl Vm<'_> {
         self.user_defs.retain(|&(k, _), _| !is_dead(k));
         self.attr_locs.retain(|&(k, _), _| !is_dead(k));
         self.const_places.retain(|&(k, _), _| !is_dead(k));
+        self.mixin_times.retain(|&(k, ..), _| !is_dead(k));
         // A string scope keeps the receiver's class (`Module.nesting`): not the next one's.
         // The other scope indexes are by (class, outer scope) only, so they hold for the next.
         self.string_index.retain(|&(k, _, _), _| !is_dead(k));

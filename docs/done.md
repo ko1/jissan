@@ -903,4 +903,4 @@ puts [1,2].sum
 - [x] `Integer#next`: `1.next` #=> NoMethodError (expected: 2)。
 - [x] ⑥' の review（rev-eqq 2026-12-24）で出たもの。親クラスに prepend した module があるときの `Module#constants` の順と、`defined?(B::X)` の可視性（どちらも定数の探索順を直した c0d6eb0 で入った後退）。`Integer`・`Float`・`nil`・`true`・`false` の `===` は自分のもの（`case Float::NAN when Float::NAN` #=> 1 (expected: 2)、`Kernel#===` の再定義が効かない）。private な `===` を `when`・`in`・`rescue` が呼べる。tests/rb/eqq_owners.rb・const_prepend_order.rb。
 - [x] refinement（ref-1 2026-12-24、user「あと refinement とかの対応かなあ」）: `refine`・`using`・`import_methods`・`Refinement`・`Proc#refined`・`Module.used_modules` ほか。設計は docs/refinements.md。使わないコードは 1 命令も変えない（refined の send は inline cache を埋めず、遅い道で scope の集合から探す）。CRuby の test_refinement.rb は 206 本中 201、切り出した別 process の 123 本中 114。
-- [x] 同じモジュールが祖先に 2 回ある形の `super`（ref-1 2026-12-24）: lambda・`define_method`・`instance_exec` の中、終わった method の Proc、`Method#call`。出現の番号を祖先の後ろから数え、Proc が持つ。素の `super` は 1 回 1,969 → 1,236 命令。
+- [x] 同じモジュールが祖先に 2 回ある形の `super`（ref-1 2026-12-24）: lambda・`define_method`・`instance_exec` の中、終わった method の Proc、`Method#call`。どの出現かを、それを持つ class で持つ（docs/refinements.md 3 章）。

@@ -78,6 +78,15 @@ impl Sym {
     pub fn name(self) -> String { SYMS.lock().unwrap().names[self.0 as usize].clone() }
 }
 
+/// A `Sym` whose `Option` is 4 bytes (`ProcData`, `BlockRef`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct SymKey(std::num::NonZeroU32);
+
+impl SymKey {
+    pub fn new(s: Sym) -> Self { SymKey(std::num::NonZeroU32::new(s.0 + 1).expect("a Symbol's number")) }
+    pub fn get(self) -> Sym { Sym(self.0.get() - 1) }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct FuncId(pub u32);
 

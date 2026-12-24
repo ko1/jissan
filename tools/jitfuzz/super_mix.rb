@@ -39,6 +39,10 @@ module JitFuzz
       when :dml then "define_method(:#{m}, &->(x = 0, *y, &bk) { #{g}; begin; #{bodyd(m).gsub('return [:ret, super(q)]', '[:nret, super(q)]')}; ensure; $d -= 1; end })"
       end
     end
+    # (what is mixed in again while it runs)
+    def late(k)
+      ["def q = -> { [:q#{k}, super().call] }", "def rr = ((yield if block_given?); [:r#{k}, super() { }])", "def fq = Fiber.new { Fiber.yield; f = super(); f.resume; [:f#{k}, f.resume] }"]
+    end
     def use(tag)
       l = []
       3.times { |k|
@@ -56,12 +60,13 @@ module JitFuzz
       o << "# jitfuzz seed=#{@seed} family=super_mix refine=#{@ref}" << '$VERBOSE = nil; $d = 0'
       o << "def sh(v) = case v when Array then '[' + v.map { |q| sh(q) }.join(',') + ']' when Proc then 'pr' else v.inspect end"
       o << 'def t(n) = ($d = 0; puts "#{n} #{begin; sh(yield); rescue SystemStackError; "SSE"; rescue NoMethodError, NameError, ArgumentError, TypeError, RuntimeError => e; "#{e.class}: #{e.message[/\\A.*?(?= for |\\z)/m][0, 90]}"; end}")'
-      4.times { |k| o << "module M#{k}"; o << "include M#{@r.rand(k)}" if k > 0 && pct(30); o << "prepend M#{@r.rand(k)}" if k > 0 && !@ref && pct(15); MS.each { |m| o << meth(m) if @ref || pct(55) }; o << "end" }
-      o << 'class C0' << MS.map { |m| meth(m, %i[def]).sub(/; \$d.*/m, '').then { "def #{m}(x = 0, *y, &bk) = [:base#{uid}, x, y.size]" } } << 'end'
+      4.times { |k| o << "module M#{k}"; o << "include M#{@r.rand(k)}" if k > 0 && pct(30); o << "prepend M#{@r.rand(k)}" if k > 0 && !@ref && pct(15); MS.each { |m| o << meth(m) if @ref || pct(55) }; o << late(k); o << "end" }
+      o << 'class C0' << MS.map { |m| meth(m, %i[def]).sub(/; \$d.*/m, '').then { "def #{m}(x = 0, *y, &bk) = [:base#{uid}, x, y.size]" } } << "def q = -> { :q0 }" << 'def rr = :r0' << 'def fq = Fiber.new { Fiber.yield; :f0 }' << 'end'
       (1..3).each do |k|
         o << "class C#{k} < C#{k - 1}"
         pk(0, 1, 1, 2).times { o << "#{pk('include', 'include', 'prepend')} M#{@r.rand(4)}" }
         MS.each { |m| o << meth(m) if pct(45) }
+        o << late("c#{k}") if pct(35)
         if pct(20) then o << 'def method_missing(n, *a) = n.to_s =~ /^[abc]$/ ? [:mm, n, a.size] : super' end
         o << "undef #{pk(*MS)}" if pct(6)
 
@@ -81,6 +86,11 @@ module JitFuzz
       if @ref
         o << 'using R0' if pct(60)
         o << 'using R1'
+      end
+      # the same modules mixed in again while their methods run, or after their lambdas were made
+      @r.rand(1..3).times do |j|
+        k, how = @r.rand(3), pk('l = OS[%d].q; %s; l.call', 'l = OS[%d].q; l.call; %s; l.call', 'OS[%d].rr { %s }', 'f = OS[%d].fq; f.resume; %s; f.resume', 'm = OS[%d].method(:rr); %s; m.call { }')
+        o << "t('l#{j}') { #{format(how, k, "C#{@r.rand(4)}.#{pk('include', 'prepend')} M#{@r.rand(4)}")} }"
       end
       @r.rand(1..3).times do |j|
         o << pk("C#{@r.rand(1..3)}.#{pk('include', 'prepend')} M#{@r.rand(4)}", "class C#{@r.rand(1..3)}; #{meth(pk(*MS))}; end", "def (OS[#{@r.rand(3)}]).#{m = pk(*MS)}(x = 0, *y) = [:sing, #{sup.gsub('return', '')}]", "OS[#{@r.rand(3)}].extend(M#{@r.rand(4)})", "C#{@r.rand(1..3)}.class_eval { remove_method(:#{pk(*MS)}) rescue 0 }", "OS[#{@r.rand(3)}].singleton_class.prepend(M#{@r.rand(4)})", *(@ref ? ["module R#{@r.rand(2)}; refine(C#{@r.rand(4)}) { #{meth(pk(*MS))} }; end"] * 3 : []))

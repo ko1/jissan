@@ -108,7 +108,7 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 
 - [ ] `[P3][M]` 要旨: refined の send を inline cache に載せる（docs/refinements.md 5 章）。いまは `using` のある file の算術が、`--jit` でもインタプリタの send の速さ（1 回 約 750 命令）。関数 → scope が 1 つの間は普通に cache を埋める案
 - [ ] `[P3][S]` 要旨: refinement の残り（docs/refinements.md 6 章）。`refine(Kernel) { def format }` が `Kernel.format` でも呼ばれる（expected: 呼ばれない。module_function の特異メソッドの写しが無い）、`Refinement` の `dup` / `allocate`、`Module#append_features`・`Kernel#public_method`・`Module#public_instance_method` が無い、pattern の中の refined `Array#[]`
-- [ ] `[P2][S]` 要旨: モジュールの method の別名の中の `super` が、そのモジュールの最初の出現から辿る（CRuby の test_refinement.rb の `..._with_aliases`、確認 12-24）。`alias` した entry がどの class のものかを持っていない。Binding の `eval("super()")` も、method が終わった後は最初の出現から（`second` の形、rev-ref/t2/bindocc.rb）
+- [ ] `[P2][S]` 要旨: モジュールの method の別名の中の `super` が、そのモジュールの最初の出現から辿る（CRuby の test_refinement.rb の `..._with_aliases`、確認 12-24）。`alias` した entry がどの class のものかを持っていない。Binding の `eval("super()")` も、method が終わった後は最初の出現から（`second` の形、rev-ref/t2/bindocc.rb）。別名の写しの写し（`define_method(:b, N.instance_method(:b))`、N の b は M の a の写し）の中の `super` も違う（t2/dmcopy.rb、actual `[:M, [:K]]`、expected `[:M, [:L, [:K]]]`）
 - [ ] `[P2][S]` 要旨: class と superclass の両方に prepend / include してあるモジュールに、後から `M0.include N` したときの祖先の列（確認 12-24）。actual `[M0, N, C3, M0, N, C2, ..]`、expected `[M0, C3, M0, N, C2, ..]`（`Vm::mix_in` の行き渡らせ方。jitfuzz の super_mix が見つけた、refinement とは無関係）
 - [ ] `[P3][S]` 要旨: `$stdout.printf("")` の 2 回目が NoMethodError（private method 'printf'、確認 12-24）。IO に `printf` が無く、1 回目は IO の遅延の `method_missing` が Kernel のものを呼ぶ。`$stdout.write`・`tty?`・`fileno` も無い
 

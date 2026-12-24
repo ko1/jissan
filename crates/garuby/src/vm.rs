@@ -191,23 +191,50 @@ struct BlockRef {
     /// A lambda: arguments are checked, `return` and `break` leave the lambda.
     lambda: bool,
     /// `&:name`.
-    sym: Option<Sym>,
+    sym: Option<crate::insn::SymKey>,
     /// The block literal whose call `break` in it ends: itself, or the one a Proc was made of
     /// while that call runs; `NO_BLOCK` for a Proc whose call has ended (LocalJumpError).
     brk: Blk,
-    /// `ProcData::skip`; `ASK_HOME` in a block literal, whose method runs.
-    skip: u16,
+    /// `ProcData::place`; `ASK_HOME` in a block literal, whose method runs.
+    place: u32,
     /// The class of the self of the method it was made in, once the block was given another self
     /// (`yield_under`); else `NO_CLASS`.
     self_class: ClassId,
 }
 
-/// `BlockRef::skip`: that of the frame `home`.
-pub(crate) const ASK_HOME: u16 = u16::MAX;
+/// `BlockRef::place`: that of the frame `home`.
+pub(crate) const ASK_HOME: u32 = u32::MAX;
+
+/// Where a module is in the ancestors of a class: the class whose lists have it, and whether it is
+/// prepended there (a class is there once).  `Holder(0)`: a class's own place, or not known, the first.
+/// It stays the same whatever is mixed in before it or after it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Holder(pub(crate) u32);
+
+impl Holder {
+    pub(crate) const NONE: Holder = Holder(0);
+    fn new(c: ClassId, prepend: bool) -> Self {
+        // (as many bits as `Frame::flags` has for it)
+        let h = (c.0 << 1 | prepend as u32) + 1;
+        if c.0 < 1 << 22 { Holder(h) } else { Holder::NONE }
+    }
+    /// Its bits in `Frame::flags`.
+    fn flags(self) -> u32 { self.0 << HOLDER_SHIFT }
+}
+
+/// The bit of a place (`ProcData::place`) that is a `Holder`; else it is a time of `Vm::mixin_time`:
+/// the first of those there already then.
+const HELD: u32 = 1 << 30;
+
+/// The class of a place that is a `Holder`.
+fn holder_of(place: u32) -> ClassId { if place != ASK_HOME && place & HELD != 0 && place != HELD { ClassId((place & !HELD) - 1 >> 1) } else { NO_CLASS } }
+
+// (machine code indexes `Ctx::blocks`)
+const _: () = assert!(size_of::<BlockRef>() == 64);
 
 impl BlockRef {
     fn of_proc(p: &ProcData) -> Self {
-        BlockRef { func: p.func, self_v: p.self_v, env: p.env, outer: NO_BLOCK, home: p.home, method: p.method.unwrap_or((NO_CLASS, Sym(0))), cref: p.cref, lambda: p.lambda, sym: p.sym, brk: p.brk, skip: p.skip, self_class: p.self_class }
+        BlockRef { func: p.func, self_v: p.self_v, env: p.env, outer: NO_BLOCK, home: p.home, method: p.method.unwrap_or((NO_CLASS, Sym(0))), cref: p.cref, lambda: p.lambda, sym: p.sym, brk: p.brk, place: p.place, self_class: p.self_class }
     }
 }
 
@@ -282,11 +309,11 @@ const NATIVE: u32 = 32;
 const COMPACT: u32 = u32::MAX;
 /// `Frame::home` of a builtin's frame that a backtrace does not show.
 const HIDDEN: u64 = u64::MAX;
-/// The bits above: which occurrence of its owner in the ancestors a method frame runs as
-/// (`Vm::super_skip`; 0 but for a module that is there more than once).
-const SUPER_SKIP_SHIFT: u32 = 8;
+/// The bits above: the `Holder` of the place in the ancestors that a method frame runs as, once a
+/// `super` or `mix_in` knows it (`Vm::super_place`; 0: the first of its owner).
+const HOLDER_SHIFT: u32 = 8;
 // A flag at or above the shift would collide with the skip count.
-const _: () = assert!((ENTRY | IS_HOME | PUSHED | BUILTIN | BMETHOD | NATIVE) < 1 << SUPER_SKIP_SHIFT);
+const _: () = assert!((ENTRY | IS_HOME | PUSHED | BUILTIN | BMETHOD | NATIVE) < 1 << HOLDER_SHIFT);
 /// The globals `set_global_checked` and `check_special_global` treat by name (and `$!`).
 const SPECIAL_GLOBALS: &[&str] = &[
     "$stdout", "$stderr",
@@ -775,9 +802,10 @@ pub struct Vm<'p> {
     /// The refinements in force by scope; None: the program has no `refine` or `using`
     /// (docs/refinements.md).
     refine: Option<Box<refine::Refine>>,
-    /// A module was mixed in where a class then has it more than once (`mix_in`): until then the
-    /// methods run as the only occurrence of their owner (`super_skip`).
-    any_dup: bool,
+    /// How many times the program mixed a module in (`mix_in`), and at which of them the module
+    /// (the second) got to its place.
+    mixin_time: u32,
+    mixin_times: crate::insn::FxMap<(ClassId, ClassId, bool), u32>,
     /// A block of a method was given another self (`BlockRef::self_class`).
     any_rebound: bool,
     /// The functions given to `define_method` in another class (`method.rs`): the owner that their
@@ -918,7 +946,8 @@ impl<'p> Vm<'p> {
             eval_scopes: HashMap::new(),
             eval_index: HashMap::new(),
             refine: None,
-            any_dup: false,
+            mixin_time: 0,
+            mixin_times: Default::default(),
             any_rebound: false,
             label_owners: Default::default(),
             refinement: None,
@@ -2157,7 +2186,8 @@ impl<'p> Vm<'p> {
             return err(ClassId::ARGUMENT_ERROR, if prepend { "cyclic prepend detected" } else { "cyclic include detected" });
         }
         if self.track_defs {
-            self.note_dups(c, &chain);
+            self.hold_running(&chain);
+            self.mixin_time += 1;
         }
         self.insert_mixins(c, &chain, 0, prepend, true);
         if self.classes[c.0 as usize].is_module {
@@ -2220,6 +2250,9 @@ impl<'p> Vm<'p> {
             let k = &mut self.classes[c.0 as usize];
             let list = if prepend { &mut k.prepends } else { &mut k.includes };
             list.insert(at, x);
+            if self.track_defs {
+                self.mixin_times.insert((c, x, prepend), self.mixin_time);
+            }
             const_changed();
             at += 1;
         }
@@ -3015,44 +3048,63 @@ impl<'p> Vm<'p> {
     /// The method `super` in `method` (owner, name) calls on `recv` (`Method::Missing` if none),
     /// resuming after the occurrence `skip` (0: the first) of the owner in the ancestors; and
     /// which occurrence of its owner the method found is.
-    fn find_super(&self, recv: Value, method: Option<(ClassId, Sym)>, skip: u32) -> Result<(Method, u32)> {
+    fn find_super(&self, recv: Value, method: Option<(ClassId, Sym)>, place: u32) -> Result<(Method, Holder)> {
         let Some((owner, mid)) = method else { return err(ClassId::RUNTIME_ERROR, "super called outside of method") };
-        if self.refine.is_some() && let Some(found) = self.find_super_refined(recv, owner, mid, skip) {
+        if self.refine.is_some() && let Some(found) = self.find_super_refined(recv, owner, mid, place) {
             return found;
         }
         if self.any_rebound && let Some(c) = self.rebound_class() {
-            return self.find_super_from(c, recv, owner, mid, skip);
+            return self.find_super_from(c, recv, owner, mid, place);
         }
-        let ancestors = self.ancestors(self.class_of(recv));
-        let after = match self.occurrence(&ancestors, &owner, skip) {
+        let mro = self.mro(self.class_of(recv));
+        let after = match self.place_in(&mro, owner, place) {
             Some(i) => i + 1,
             // (a module's method bound to an object without the module: the object's own)
             None if self.classes[owner.0 as usize].is_module => 0,
-            None => ancestors.len(),
+            None => mro.len(),
         };
-        for (j, &c) in ancestors.iter().enumerate().skip(after) {
-            match self.methods.get(&(c, mid)) {
+        for &(k, h) in &mro[after..] {
+            match self.methods.get(&(k, mid)) {
                 Some(Method::Undef) => break,
                 Some(Method::ZSuper) | None => {}
-                Some(&m) => return Ok((m, if self.any_dup { ancestors[j..].iter().filter(|&&a| a == c).count() as u32 } else { 0 })),
+                Some(&m) => return Ok((m, h)),
             }
         }
-        Ok((Method::Missing(mid, Missing::Super), 0))
+        Ok((Method::Missing(mid, Missing::Super), Holder::NONE))
     }
 
-    /// Where in `list` the occurrence `skip` of `x` is: counted from the end (1: the last), which a
-    /// class shares with its superclasses; 0: the first.
-    #[inline]
-    fn occurrence<T: PartialEq>(&self, list: &[T], x: &T, skip: u32) -> Option<usize> {
-        if skip > 1 {
-            let mut at = (0..list.len()).rev().filter(|&i| list[i] == *x);
-            if let Some(i) = at.nth(skip as usize - 1) {
-                return Some(i);
-            }
-        } else if skip == 1 {
-            return list.iter().rposition(|y| y == x);
+    /// `ancestors`, each with its place.
+    pub(crate) fn mro(&self, c: ClassId) -> Vec<(ClassId, Holder)> {
+        let mut out = Vec::with_capacity(16);
+        let mut class = Some(c);
+        while let Some(c) = class {
+            let k = &self.classes[c.0 as usize];
+            out.extend(k.prepends.iter().map(|&m| (m, Holder::new(c, true))));
+            out.push((c, Holder::NONE));
+            out.extend(k.includes.iter().map(|&m| (m, Holder::new(c, false))));
+            class = k.superclass;
         }
-        list.iter().position(|y| y == x)
+        out
+    }
+
+    /// The place `place` (`super_place`) of `owner` in `mro`.
+    fn place_in(&self, mro: &[(ClassId, Holder)], owner: ClassId, place: u32) -> Option<usize> {
+        let first = mro.iter().position(|e| e.0 == owner)?;
+        // (there once: that one)
+        if !mro[first + 1..].iter().any(|e| e.0 == owner) {
+            return Some(first);
+        }
+        let there = |e: &(ClassId, Holder)| {
+            e.0 == owner
+                && if place & HELD != 0 {
+                    e.1.0 == place & !HELD
+                } else {
+                    // (a place not listed was there when the program started)
+                    let at = (ClassId(e.1.0.wrapping_sub(1) >> 1), owner, e.1.0 & 1 == 0);
+                    self.mixin_times.get(&at).is_none_or(|&t| t <= place)
+                }
+        };
+        Some(mro.iter().position(there).unwrap_or(first))
     }
 
     /// The class of the self of the method that the block running is in, if the block has another
@@ -3072,7 +3124,7 @@ impl<'p> Vm<'p> {
             return Some(b.self_class);
         }
         // A Proc knows (`ProcData::self_class`); a literal's method, or the lambda around it, runs.
-        if !self.any_rebound || b.skip != ASK_HOME || b.method.0 == NO_CLASS {
+        if !self.any_rebound || b.place != ASK_HOME || b.method.0 == NO_CLASS {
             return None;
         }
         for g in self.ec.frames.iter().rev() {
@@ -3089,58 +3141,39 @@ impl<'p> Vm<'p> {
         None
     }
 
-    /// `ProcData::skip` of a Proc made of the block `b`, of a method that runs as `skip`: a number
-    /// that stays when the module is prepended again.
-    #[cold]
-    #[inline(never)]
-    fn made_skip(&self, skip: u32, b: &BlockRef) -> u16 {
-        self.concrete_skip(skip, b.method.0, b.self_v)
-    }
-
-    fn concrete_skip(&self, skip: u32, owner: ClassId, self_v: Value) -> u16 {
-        if skip > 0 {
-            return skip as u16;
-        }
-        let owner = self.refined_class(owner).unwrap_or(owner);
-        if owner == NO_CLASS || !self.classes[owner.0 as usize].is_module {
-            return 1;
-        }
-        self.ancestors(self.class_of(self_v)).iter().filter(|&&a| a == owner).count().max(1) as u16
-    }
-
-    /// `ProcData::skip` and `self_class` of a lambda made in the frame running.
+    /// `ProcData::place` and `self_class` of a lambda made in the frame running.
     #[inline]
-    fn lambda_origin(&self) -> (u16, ClassId) {
-        if !self.any_dup && !self.any_rebound { (1, NO_CLASS) } else { self.lambda_origin_slow() }
+    fn lambda_origin(&self) -> (u32, ClassId) {
+        let self_class = if self.any_rebound { self.rebound_class().unwrap_or(NO_CLASS) } else { NO_CLASS };
+        (self.super_place(), self_class)
     }
 
-    #[cold]
-    #[inline(never)]
-    fn lambda_origin_slow(&self) -> (u16, ClassId) {
-        let f = self.cur();
-        let skip = if self.any_dup { self.concrete_skip(self.super_skip(), f.method.0, self.ec.regs[f.base as usize]) } else { 1 };
-        (skip, self.rebound_class().unwrap_or(NO_CLASS))
-    }
-
-    /// Before the modules `chain` are mixed into `c`: if one is there already in a related class, the
-    /// methods of it that run now, as the first occurrence, keep their number.
-    #[cold]
-    #[inline(never)]
-    fn note_dups(&mut self, c: ClassId, chain: &[ClassId]) {
-        let has = |k: ClassId, m: ClassId| self.classes[k.0 as usize].includes.contains(&m) || self.classes[k.0 as usize].prepends.contains(&m);
-        let all = || (0..self.classes.len() as u32).map(ClassId);
-        let holders: Vec<ClassId> = all().filter(|&k| chain.iter().any(|&m| has(k, m))).collect();
-        // `c`, and what it is mixed into itself.
-        let to: Vec<ClassId> = if self.classes[c.0 as usize].is_module { all().filter(|&k| k == c || has(k, c)).collect() } else { vec![c] };
-        if !holders.iter().any(|&k| to.iter().any(|&t| self.subclass_of(k, t) || self.subclass_of(t, k))) {
-            return;
+    /// Before the modules `chain` are mixed in: a method of one that runs now, as the first of its
+    /// places, keeps that place.
+    fn hold_running(&mut self, chain: &[ClassId]) {
+        let hold = |f: &Frame, regs: &[Value]| -> Option<u32> {
+            if f.flags == COMPACT || f.flags & IS_HOME == 0 || f.flags >> HOLDER_SHIFT != 0 || f.own != NO_BLOCK && f.flags & BMETHOD == 0 || f.method.0 == NO_CLASS {
+                return None;
+            }
+            let owner = self.refined_class(f.method.0).unwrap_or(f.method.0);
+            if !chain.contains(&owner) {
+                return None;
+            }
+            let (_, h) = self.mro(self.class_of(*regs.get(f.base as usize)?)).into_iter().find(|e| e.0 == owner)?;
+            Some(h.flags())
+        };
+        let here: Vec<(usize, u32)> = self.ec.frames.iter().enumerate().filter_map(|(i, f)| Some((i, hold(f, &self.ec.regs)?))).collect();
+        // (and in the fibers that do not run)
+        let mut held = Vec::new();
+        for (n, ec) in self.fibers.contexts().enumerate() {
+            held.extend(ec.frames.iter().enumerate().filter_map(|(i, f)| Some((n, i, hold(f, &ec.regs)?))));
         }
-        self.any_dup = true;
-        for i in 0..self.ec.frames.len() {
-            let f = self.ec.frames[i];
-            if f.flags != COMPACT && f.flags & IS_HOME != 0 && f.flags >> SUPER_SKIP_SHIFT == 0 && (f.own == NO_BLOCK || f.flags & BMETHOD != 0) && chain.contains(&self.refined_class(f.method.0).unwrap_or(f.method.0)) {
-                let skip = self.concrete_skip(0, f.method.0, self.ec.regs[f.base as usize]) as u32;
-                self.ec.frames[i].flags |= skip << SUPER_SKIP_SHIFT;
+        for (i, h) in here {
+            self.ec.frames[i].flags |= h;
+        }
+        for (n, i, h) in held {
+            if let Some(ec) = self.fibers.contexts_mut().nth(n) {
+                ec.frames[i].flags |= h;
             }
         }
     }
@@ -3157,48 +3190,58 @@ impl<'p> Vm<'p> {
     /// `find_super` in a block with another self, in the ancestors of `c` (`rebound_class`).
     #[cold]
     #[inline(never)]
-    fn find_super_from(&self, c: ClassId, recv: Value, owner: ClassId, mid: Sym, skip: u32) -> Result<(Method, u32)> {
+    fn find_super_from(&self, c: ClassId, recv: Value, owner: ClassId, mid: Sym, place: u32) -> Result<(Method, Holder)> {
         if !self.classes[owner.0 as usize].is_module {
             self.check_super_self(recv, owner)?;
         }
-        let ancestors = self.ancestors(c);
-        let after = self.occurrence(&ancestors, &owner, skip).map_or(ancestors.len(), |i| i + 1);
-        for (j, &k) in ancestors.iter().enumerate().skip(after) {
+        let mro = self.mro(c);
+        let after = self.place_in(&mro, owner, place).map_or(mro.len(), |i| i + 1);
+        for &(k, h) in &mro[after..] {
             match self.methods.get(&(k, mid)) {
                 Some(Method::Undef) => break,
                 Some(Method::ZSuper) | None => {}
                 Some(&m) => {
                     self.check_super_self(recv, k)?;
-                    return Ok((m, ancestors[j..].iter().filter(|&&a| a == k).count() as u32));
+                    return Ok((m, h));
                 }
             }
         }
-        Ok((Method::Missing(mid, Missing::Super), 0))
+        Ok((Method::Missing(mid, Missing::Super), Holder::NONE))
     }
 
-    /// Which occurrence of its owner in the ancestors the method of the frame running is (its
-    /// method frame's, in a block): `super` resumes after that one, as CRuby's per-iclass.
+    /// Which place of its owner in the ancestors the method of the frame running is (its method
+    /// frame's, in a block): `super` goes on after that one, as CRuby's per-iclass.  A `Holder` with
+    /// `HELD`, or a time.
     #[inline]
-    fn super_skip(&self) -> u32 {
+    fn super_place(&self) -> u32 {
         let f = self.cur();
         // (a method's own frame, or that of a `define_method` method)
-        if f.own == NO_BLOCK || f.flags & BMETHOD != 0 { f.flags >> SUPER_SKIP_SHIFT } else { self.skip_of(f.own) }
+        if f.own == NO_BLOCK || f.flags & BMETHOD != 0 { self.frame_place(f) } else { self.place_of(f.own) }
     }
 
-    /// `super_skip` in the block `h`.
+    /// (`mix_in` keeps the first place true: so it is the first of now)
+    #[inline]
+    fn frame_place(&self, f: &Frame) -> u32 {
+        match f.flags >> HOLDER_SHIFT {
+            0 => self.mixin_time,
+            h => HELD | h,
+        }
+    }
+
+    /// `super_place` in the block `h`.
     #[cold]
     #[inline(never)]
-    fn skip_of(&self, mut h: Blk) -> u32 {
+    fn place_of(&self, mut h: Blk) -> u32 {
         loop {
             let b = &self.ec.blocks[h as usize];
-            if b.skip != ASK_HOME {
-                return b.skip as u32;
+            if b.place != ASK_HOME {
+                return b.place;
             }
             match self.ec.frames.iter().rev().find(|g| g.flags & IS_HOME != 0 && g.home == b.home) {
-                Some(g) if g.own == NO_BLOCK || g.flags & BMETHOD != 0 => return g.flags >> SUPER_SKIP_SHIFT,
+                Some(g) if g.own == NO_BLOCK || g.flags & BMETHOD != 0 => return self.frame_place(g),
                 // In a lambda.
                 Some(g) if g.own != h => h = g.own,
-                _ => return 0,
+                _ => return self.mixin_time,
             }
         }
     }
@@ -3208,16 +3251,16 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     fn op_super(&mut self, s: SendSite, args: &[bassan::Value], base: usize, top: usize, dst: usize) -> Result<bool> {
         let mut r = self.ec.regs[base];
-        let (mut m, mut skip) = self.find_super(r, self.cur().method(), self.super_skip())?;
+        let (mut m, mut holder) = self.find_super(r, self.cur().method(), self.super_place())?;
         // `super` into a method only ext.rb defines (Enumerable#tally from a user's override): load it, look again.
         if let Method::Missing(mid, Missing::Super) = m {
             if !self.ext_loaded && self.ext_defines(mid) {
                 self.load_ext(top)?;
                 r = self.ec.regs[base];
-                (m, skip) = self.find_super(r, self.cur().method(), self.super_skip())?;
+                (m, holder) = self.find_super(r, self.cur().method(), self.super_place())?;
             }
         }
-        self.call_site_flags(m, r, args, s.block, self.real_blk(self.cur()), base, top, dst, s.splat, s.kw, skip << SUPER_SKIP_SHIFT)
+        self.call_site_flags(m, r, args, s.block, self.real_blk(self.cur()), base, top, dst, s.splat, s.kw, holder.flags())
     }
 
     /// The home a `return` in the block running leaves: its method's or lambda's frame, None if that
@@ -3289,7 +3332,7 @@ impl<'p> Vm<'p> {
                 Some(_) => false,
                 None => self.responds_missing(recv, name, false),
             },
-            DefinedType::Super => self.find_super(recv, fr.method(), self.super_skip()).is_ok_and(|m| !matches!(m.0, Method::Missing(..))),
+            DefinedType::Super => self.find_super(recv, fr.method(), self.super_place()).is_ok_and(|m| !matches!(m.0, Method::Missing(..))),
             DefinedType::Yield => fr.blk != NO_BLOCK,
             DefinedType::Cvar => self.cvar_base(fr.cref).is_ok_and(|c| self.cvar_owner(c, name).is_some()),
         }
@@ -4031,11 +4074,11 @@ impl<'p> Vm<'p> {
     /// call's block (CRuby's vm_call_bmethod).
     #[cold]
     #[inline(never)]
-    fn invoke_bmethod(&mut self, i: u32, owner: ClassId, mid: Sym, a: Args) -> Result { self.invoke_bmethod_as(i, owner, mid, a, 0) }
+    fn invoke_bmethod(&mut self, i: u32, owner: ClassId, mid: Sym, a: Args) -> Result { self.invoke_bmethod_as(i, owner, mid, a, Holder::NONE) }
 
-    /// `invoke_bmethod` as the occurrence `skip` of its owner (`super_skip`).
+    /// `invoke_bmethod` of the place `holder` of its owner (`super_place`).
     #[inline(never)]
-    fn invoke_bmethod_as(&mut self, i: u32, owner: ClassId, mid: Sym, a: Args, skip: u32) -> Result {
+    fn invoke_bmethod_as(&mut self, i: u32, owner: ClassId, mid: Sym, a: Args, holder: Holder) -> Result {
         let p = self.proc_data(self.bmethods[i as usize]).expect("a bmethod without its Proc");
         let args = self.ec.regs[a.at + 1..a.top()].to_vec();
         let h = self.push_proc(&p);
@@ -4053,7 +4096,7 @@ impl<'p> Vm<'p> {
             Ok(None) => {
                 let f = self.ec.frames.last_mut().unwrap();
                 f.method = (owner, mid);
-                f.flags |= skip << SUPER_SKIP_SHIFT;
+                f.flags |= holder.flags();
                 self.run()
             }
             Err(e) => Err(e),
@@ -4288,7 +4331,7 @@ impl<'p> Vm<'p> {
             return self.yield_values(args, kw, blk, top, dst, flags);
         }
         let mut br = self.ec.blocks[h as usize];
-        if let Some(name) = br.sym {
+        if let Some(name) = br.sym.map(crate::insn::SymKey::get) {
             let Some((&recv, rest)) = args.split_first() else { return err(ClassId::ARGUMENT_ERROR, "no receiver given") };
             // (a builtin has no frame that `run` runs: this is the check of a loop around the block)
             let rest = rest.to_vec();
@@ -4462,7 +4505,7 @@ impl<'p> Vm<'p> {
         let caller = self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0).map_or(d.self_v, |f| self.ec.regs[f.base as usize]);
         let self_class = if implicit && d.method.is_some() && caller != d.self_v { self.class_of(caller) } else { NO_CLASS };
         self.any_rebound |= self_class != NO_CLASS;
-        let br = BlockRef { func, self_v: d.self_v, env, outer, home: d.home, method: d.method.unwrap_or((NO_CLASS, Sym(0))), cref, lambda: false, sym: None, brk: NO_BLOCK, skip: ASK_HOME, self_class };
+        let br = BlockRef { func, self_v: d.self_v, env, outer, home: d.home, method: d.method.unwrap_or((NO_CLASS, Sym(0))), cref, lambda: false, sym: None, brk: NO_BLOCK, place: ASK_HOME, self_class };
         let h = self.ec.blocks.len() as Blk;
         self.ec.push_block(br);
         let v = self.invoke_block(h, &[], false, NO_BLOCK, a.top());
@@ -4511,9 +4554,10 @@ impl<'p> Vm<'p> {
         // `blocks` are roots: `b` is read after the allocation of `outer`, which is a root
         // of the next one (the object being allocated).
         let b = self.ec.blocks[h as usize];
-        let skip = if !self.any_dup { 1 } else if b.skip == ASK_HOME { self.made_skip(self.skip_of(h), &b) } else { b.skip };
+        // (of a method's block only: `super` is there)
+        let place = if b.place != ASK_HOME { b.place } else if b.method.0 == NO_CLASS { 0 } else { self.place_of(h) };
         let self_class = if self.any_rebound { self.block_class(&b).unwrap_or(NO_CLASS) } else { NO_CLASS };
-        let data = ProcData { func: b.func, self_v: b.self_v, env: b.env, method: (b.method.0 != NO_CLASS).then_some(b.method), cref: b.cref, home: b.home, lambda: b.lambda, sym: b.sym, outer, brk: b.brk, skip, self_class };
+        let data = ProcData { func: b.func, self_v: b.self_v, env: b.env, method: (b.method.0 != NO_CLASS).then_some(b.method), cref: b.cref, home: b.home, lambda: b.lambda, sym: b.sym, outer, brk: b.brk, place, self_class };
         self.new_proc(data)
     }
 
@@ -4542,7 +4586,7 @@ impl<'p> Vm<'p> {
     fn push_passed_block(&mut self, v: Value) -> Result<Blk> {
         let b = match v.kind() {
             Kind::Nil => return Ok(NO_BLOCK),
-            Kind::Symbol(s) => BlockRef { func: FuncId(u32::MAX), self_v: Value::NIL, env: Value::NIL, outer: NO_BLOCK, home: 0, method: (NO_CLASS, Sym(0)), cref: self.pass_scope(), lambda: true, sym: Some(s), brk: NO_BLOCK, skip: 0, self_class: NO_CLASS },
+            Kind::Symbol(s) => BlockRef { func: FuncId(u32::MAX), self_v: Value::NIL, env: Value::NIL, outer: NO_BLOCK, home: 0, method: (NO_CLASS, Sym(0)), cref: self.pass_scope(), lambda: true, sym: Some(crate::insn::SymKey::new(s)), brk: NO_BLOCK, place: 0, self_class: NO_CLASS },
             _ => match self.proc_data(v) {
                 Some(p) => return Ok(self.push_proc(&p)),
                 None => return Ok(TO_PROC),
@@ -4628,7 +4672,7 @@ impl<'p> Vm<'p> {
         let (blk, pushed) = match block {
             SiteBlock::Literal(func, env) => {
                 let fr = self.cur();
-                let b = BlockRef { func, self_v: self.ec.regs[base], env: self.ec.regs[base + env as usize], outer: fr.blk, home: fr.home, method: fr.method, cref: fr.cref, lambda: false, sym: None, brk: self.ec.blocks.len() as Blk, skip: ASK_HOME, self_class: NO_CLASS };
+                let b = BlockRef { func, self_v: self.ec.regs[base], env: self.ec.regs[base + env as usize], outer: fr.blk, home: fr.home, method: fr.method, cref: fr.cref, lambda: false, sym: None, brk: self.ec.blocks.len() as Blk, place: ASK_HOME, self_class: NO_CLASS };
                 self.ec.push_block(b);
                 (self.ec.blocks.len() as Blk - 1, true)
             }
@@ -4673,7 +4717,7 @@ impl<'p> Vm<'p> {
             return if crate::interrupt::pending() { self.run_pushed(dst) } else { Ok(true) };
         }
         let v = match m {
-            Method::Proc(i, owner, mid) if flags != 0 => self.invoke_bmethod_as(i, owner, mid, a, flags >> SUPER_SKIP_SHIFT),
+            Method::Proc(i, owner, mid) if flags != 0 => self.invoke_bmethod_as(i, owner, mid, a, Holder(flags >> HOLDER_SHIFT)),
             _ => self.invoke(m, a),
         };
         let v = if pushed { self.after_block_call(v, blk) } else { v };
@@ -5909,8 +5953,8 @@ impl<'p> Vm<'p> {
                 // registers are read after it was made.
                 let outer = self.block_to_proc(self.real_blk(self.cur()));
                 let home = self.frame_match_home(self.cur());
-                let (skip, self_class) = self.lambda_origin();
-                let data = ProcData { func, self_v: reg!(0), env: reg!(e), method: self.cur().method(), cref: self.cur().cref, home, lambda: true, sym: None, outer, brk: NO_BLOCK, skip, self_class };
+                let (place, self_class) = self.lambda_origin();
+                let data = ProcData { func, self_v: reg!(0), env: reg!(e), method: self.cur().method(), cref: self.cur().cref, home, lambda: true, sym: None, outer, brk: NO_BLOCK, place, self_class };
                 (d, self.new_proc(data))
             }
             Op::DefineMethod(mid, func) | Op::DefineSingletonMethod(_, mid, func) => {
