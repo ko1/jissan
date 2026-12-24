@@ -10,6 +10,8 @@
 
 ## いまの作業と次
 
+- [ ] **コードの中の名前を OBASSAN に合わせる**（user 2026-12-25 に決定。BASSAN = Block-Argument Static Single Assignment Notation、OBASSAN = Ordered Bytecode Allocated from Static Single Assignment Notation。文書は直した）: `code.rs` の module の説明、`vm.rs` のインタプリタの呼び名（OBVM = OBASSAN Virtual Machine）、`--help` と `--dump-code` の文面、docs/eval.md の古い記述（「レジスタは SSA の値の番号そのもの」は 2026-12-10 までの形）。待っている束が master に入った後に 1 回で
+
 - [ ] `[P1][M]` 要旨: rails 束 1A〜C（docs/rails-plan.md）。`autoload`・`const_added`、`append_features` ほかの hook、`class K < Module` の `new`、`ruby2_keywords`。brief と再現は trials `2026-12-24-garuby-rails-gap` の `briefs/bundle-1-module-hooks.md`・`repro/core1.rb`。ref-1 の merge の後。下の `ruby2_keywords`・「無い機能」の項と同じもの。
 - [ ] `[P1][M]` 要旨: rails 束 1D。`File.open`・`Dir.glob`・IO の object、`IOError` ほかの定数 46 個、小さい method。同 `repro/file1.rb`。rails-1d が作業中。
 - [ ] `[P1][M]` 要旨: rails 束 2、encoding の残り（enc-1 の後）。byte 単位の `read(n)` と `unpack`、UTF-16LE / BE、`encode(xml: :attr)`、`Random.urandom` の長さ。確かめ: tzinfo の全時間帯が読める。
@@ -67,6 +69,14 @@
 - [ ] `[P3][S]` 要旨: 写しの保守。`jit/rt.rs` の `jit_step` と `jit_*` は `run` の case と同じ処理を 2 か所に書いている。`run` を変えたらここも変える（旧 L55 (5)・L67 (2)）。
 
 ## インタプリタ
+
+- [ ] **呼び出しの重い形を軽くする（束 call-1。enc-1・rails-1c・cext-1 が master に入ってから、opus 1 本）**: 53 種の操作の命令数を CRuby・YJIT と並べた（trials/2026-12-25-garuby-callkinds、826f879、loop の分を含む、garuby / `--jit` / CRuby / YJIT）。負けの大きいもの:
+  - `method_missing` で受ける呼び出し 325,090 / 325,224 / 1,503 / 1,365: `Vm::ext_defines` が、method が見つからないたびに ext.rb の全文を探す。「どの class に、どの名前があるか」の表を build 時に作り、受け手の祖先についてだけ引く。表は実行ファイルに埋める（user 2026-12-25「組み込みなら static に情報わかるので簡単なdbはexecutableに埋められるよね」）: (class, 名前) → どの file か、可視性、引数の形。後から読む file（late・pack・lazy・enumx・set）ごとに手で書いた名前の一覧（`load_late_for` ほか）もこの表に替え、`respond_to?`・`instance_methods`・`Method#arity` を file を読まずに答える。表と、実際に読んだ後の class の中身が同じことを cargo test で見る。無かったことも method の cache に覚える（user 2026-12-25「クラスごとに探索するのでは？」。`respond_to?` の道 vm.rs:3286 と vm.rs:2547 も）
+  - `m(...)` の引き渡し 10,453 / 9,709 / 1,028 / 706、キーワード 1 つ 6,472 / 5,879 / 695 / 56、2 つ 9,785 / 8,934 / 712 / 94、渡さない既定値 2,841 / 2,362 / 493 / 55、`new` + キーワード 7,351 / 6,181 / 1,277 / 338: 静的に分かる名前の組は Hash を作らずに register へ置く
+  - Hash literal 2,915 / 2,823 / 167 / 45（この形は YJIT では値を使わないので消えている可能性がある）、`h[:sym]` 1,226 / 1,140 / 378 / 156、`Thread.current[:x]` 1,876 / 1,566 / 667 / 162
+  - `super` 1,315 / 1,103 / 774 / 137、省略できる引数 672 / 719 / 486 / 95（`--jit` でも機械語にならない）
+  - 条件は docs/current_goals.md「特定のベンチマークだけに合わせた調整はしない」。前後の表と、別に書かれたプログラムでの効きを出す
+- [ ] **ソースの読み込みを軽くする**: 呼ばない 1,400 method（9,800 行）を読むのに garuby 288 M 命令・CRuby 98 M（trials/2026-12-25-garuby-callkinds）。Rails は 1,804 file・34.9 万行を読む。案: method と block の本体の compile（AST → BASSAN → lower → allocate）を、初めて呼ばれるときまで延ばす。構文の誤りは prism が先に出すので変わらない。確かめること: AST を持ち続けるメモリ（または source から読み直す）、compile の時に出す警告の順番、`--dump`、GC の root、機械語の compile との関係
 
 - [ ] `[P2][L]` 要旨: binary_trees と alloc_small が CRuby のインタプリタより遅い（sp4: 0.377 対 0.262 秒、0.554 対 0.502）。`Class#new` が主で、`N.new(1, 2)` 1 回が約 1,170 命令（確認 12-24、開発機、1 回。2026-12-22 は 2,167、CRuby は当時 806）。builtin の `new` から `initialize` を `send_kw` で呼び直している。案: `initialize` の inline cache を site に持つ（旧 L196・L411）。
 - [ ] `[P2][S]` 要旨: `code::allocate` に長い eval で時間がかかる。20 万行の本体で時間の 90 % 超（perf）。`cstack_overflow_1206.rb` は 7.1 秒（確認 12-24、CRuby 0.3 秒）で、`make test` の 15 秒の上限に負荷しだいで掛かる。2 乗になっていないかを見る（旧 L43・L515）。関数の置き場所だけでも cycles が約 20 % 動く（str-1 12-24: 命令数 71.9G と機械語は同じ、先頭の番地 mod 64 が 0x30 → 0x10 で 1.93e10 → 2.35e10、3 回とも）。`GARUBY_NO_OPT=1`（108.0G 命令、11〜12 秒）は関門で上限を越えた。

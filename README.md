@@ -1,10 +1,10 @@
 # JISSAN / BASSAN / garuby
 
-garuby is a Ruby implementation in Rust: an interpreter on an SSA-based register bytecode, a
+garuby is a Ruby implementation in Rust: an interpreter (OBVM) on a register bytecode made from an SSA form, a
 JIT compiler to x86-64 with a backend of its own, and a precise moving GC.
 
 ```
-Ruby -> prism AST -> BASSAN (SSA bytecode) -> linear code      the interpreter
+Ruby -> prism AST -> BASSAN (SSA) -> OBASSAN (bytecode)        OBVM, the interpreter
                           |
                           v
                      KASSAN (guards, typed ops, snapshots)      the optimizer works here
@@ -15,7 +15,7 @@ Ruby -> prism AST -> BASSAN (SSA bytecode) -> linear code      the interpreter
 
 | crate | what |
 |---|---|
-| `crates/bassan` | BASSAN, the SSA bytecode: functions, blocks with parameters, builder (variables to SSA), verifier, liveness, disassembler.  `#![forbid(unsafe_code)]`. |
+| `crates/bassan` | BASSAN, the SSA form of a program: functions, blocks with parameters, builder (variables to SSA), verifier, liveness, disassembler.  `#![forbid(unsafe_code)]`. |
 | `crates/jissan` | The JIT's backend: TOSSAN, its verifier, the linear-scan register allocator, the x86-64 assembler, code memory and patching.  Knows nothing of Ruby. |
 | `crates/garuby` | Ruby: prism (C, vendored) -> AST -> BASSAN, the interpreter, the heap and collector, the builtins, and the JIT's front half (`src/jit/`: BASSAN -> KASSAN, the passes, the lowering to TOSSAN). |
 
@@ -31,7 +31,7 @@ target/release/garuby prog.rb a b          # ARGV == ["a", "b"]
 target/release/garuby --jit prog.rb        # the JIT is off unless asked for (also GARUBY_JIT=1)
 target/release/garuby -e 'p 1 + 2'
 target/release/garuby --dump prog.rb       # the BASSAN code
-target/release/garuby --dump-code prog.rb  # the linear code the interpreter runs
+target/release/garuby --dump-code prog.rb  # OBASSAN, the bytecode the interpreter runs
 target/release/garuby --jit --jit-dump=kassan,tossan,asm prog.rb   # what the JIT makes (to stderr)
 GARUBY_JIT_STATS=1 target/release/garuby --jit prog.rb             # what it compiled, and its exits
 ```
@@ -164,8 +164,11 @@ Switches that make rare paths common: `GARUBY_GC_STRESS=1` (collect at every all
 ## Names
 
 JISSAN: JIT Interpreter with Static Single Assignment and Native compilation, the framework.
-BASSAN: Bytecode As Static Single Assignment Notation.  KASSAN: Knowledge-Annotated Static
-Single Assignment Notation.  TOSSAN: Target-Oriented Static Single Assignment Notation.
+BASSAN: Block-Argument Static Single Assignment Notation.
+OBASSAN: Ordered Bytecode Allocated from Static Single Assignment Notation.
+OBVM: OBASSAN Virtual Machine, the interpreter.
+KASSAN: Knowledge-Annotated Static Single Assignment Notation.
+TOSSAN: Target-Oriented Static Single Assignment Notation.
 garuby: Grand Ancestor Ruby.
 
 `crates/garuby/vendor/prism` and `src/prism*.rs` are copied from ASTrust's saruby;
