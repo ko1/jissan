@@ -1,0 +1,14 @@
+sc X Y W S Object Kernel BasicObject
+sc W X Y W S Object Kernel BasicObject
+W S Object Kernel BasicObject
+W X
+sc W X T Object Kernel BasicObject
+C X2 N Object Kernel BasicObject
+X2 N D Object Kernel BasicObject
+C W2 X2 N Object Kernel BasicObject
+W2 X2 N D Object Kernel BasicObject
+sc W2 X2 V N Object Kernel BasicObject
+sc U W2 X2 V N Object Kernel BasicObject
+C U W2 X2 V N Object Kernel BasicObject
+U W2 X2 V N D Object Kernel BasicObject
+E U W2 X2 V N Object Kernel BasicObject

@@ -332,6 +332,11 @@ module Kernel
   end
 end
 
+class Proc
+  # (CRuby's takes no argument: no `freeze:`)
+  def clone = super()
+end
+
 class Range
   # Range#step with a block over non-Integer / non-Float begin (CRuby's range_step generic part).
   def __step_generic(st, &blk)

@@ -820,6 +820,10 @@ fn classes(vm: &mut Vm) {
     });
     vm.def(module, "name", 0, |vm, a| {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        // (a singleton class has the name `inspect` shows, but Module#name is nil)
+        if vm.classes[c.0 as usize].is_singleton {
+            return Ok(Value::NIL);
+        }
         vm.resolve_anon_name(c);
         if vm.class_name(c).is_empty() { Ok(Value::NIL) } else { Ok(vm.new_string(vm.class_name(c).as_bytes().to_vec())) }
     });
@@ -1802,13 +1806,20 @@ fn string_aref(vm: &mut Vm, a: Args) -> Result {
 /// String#ljust / rjust / center: pad on the left, the right or both to `width` characters.
 fn pad(vm: &mut Vm, a: &Args, left: bool, right: bool) -> Result {
     Vm::check_args(a, 1, 2)?;
-    let width = int_at(vm, a, 0)?;
+    // (a Bignum within a long is a width too: a negative one pads nothing)
+    let width = match vm.bignum_of(vm.arg(a, 0)).and_then(|b| b.to_i64()) {
+        Some(w) => w,
+        None => int_at(vm, a, 0)?,
+    };
     let fill: Vec<char> = if a.argc > 1 { str_at(vm, a, 1)?.chars().collect() } else { vec![' '] };
     if fill.is_empty() {
         return err(ClassId::ARGUMENT_ERROR, "zero width padding");
     }
     let s = String::from_utf8_lossy(vm.string_bytes(vm.recv(a)).unwrap()).into_owned();
-    let total = (width - s.chars().count() as i64).max(0) as usize;
+    let total = width.saturating_sub(s.chars().count() as i64).max(0) as usize;
+    if total > 1 << 32 {
+        return err(ClassId::ARGUMENT_ERROR, "argument too big");
+    }
     let (l, r) = match (left, right) {
         (true, true) => (total / 2, total - total / 2),
         (true, false) => (total, 0),
@@ -2318,6 +2329,12 @@ fn integer_bits(vm: &mut Vm) {
         }
         if vm.heap.range(vm.arg(&a, 0)).is_some() {
             return err(ClassId::NOT_IMPLEMENTED_ERROR, "Integer#[] with a Range");
+        }
+        // A Bignum takes a Float index as NUM2LONG does (a NaN: RangeError); a Fixnum's goes through `to_int`.
+        if !vm.recv(&a).is_fixnum() && vm.float_of(vm.arg(&a, 0)).is_some() {
+            let i = num2long_slow(vm, &a, 0)?;
+            let n = vm.big_of(vm.recv(&a)).unwrap();
+            return Ok(Value::fixnum((i >= 0 && n.bit(i as u64)) as i64).unwrap());
         }
         let i = to_int_arg(vm, &a, 0)?;
         let n = vm.recv(&a);
@@ -4181,16 +4198,15 @@ fn const_name_ok(s: &str) -> bool {
 /// The constant `name` of `c`: with `inherit`, of its ancestors too; `first` (rb_const_get) also
 /// Object's for a module, else (rb_const_get_from) not past Object unless `c` is Object.
 fn const_lookup(vm: &Vm, c: ClassId, sym: Sym, inherit: bool, first: bool) -> Option<Value> {
-    let get = |k: ClassId| vm.classes[k.0 as usize].constants.get(&sym).copied();
-    // (most are the class's own)
-    if let Some(v) = get(c) {
-        return Some(v);
+    if let Some(v) = vm.classes[c.0 as usize].constants.get(&sym) {
+        // (most are the class's own)
+        return Some(*v);
     }
     if !inherit {
         return None;
     }
-    let object = first && vm.classes[c.0 as usize].is_module;
-    vm.const_ancestors(c).into_iter().take_while(|&k| first || k != ClassId::OBJECT || c == ClassId::OBJECT).find_map(get).or_else(|| if object { get(ClassId::OBJECT) } else { None })
+    let o = vm.const_owner_from(c, sym, !first)?;
+    vm.classes[o.0 as usize].constants.get(&sym).copied()
 }
 
 /// The warning of a deprecated constant read by `const_get` (it calls into Ruby: the caller reads the value after it).
@@ -4445,6 +4461,10 @@ pub(crate) fn int_at(vm: &mut Vm, a: &Args, i: usize) -> Result<i64> {
     let x = vm.arg(a, i);
     if x.is_fixnum() {
         return Ok(x.as_fixnum());
+    }
+    // NUM2LONG takes a Float itself: a NaN or an Infinity is a RangeError, not `to_int`'s FloatDomainError.
+    if vm.float_of(x).is_some() {
+        return num2long_slow(vm, a, i);
     }
     let r = implicit(vm, a, i, "to_int", "Integer")?;
     if !r.is_fixnum() {

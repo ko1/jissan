@@ -542,11 +542,7 @@ class Integer
     unless o.is_a?(Integer) || o.is_a?(Float)
       return __coerce_bin(o, :divmod)
     end
-    if o.is_a?(Float)
-      raise ZeroDivisionError, "divided by 0" if o == 0.0
-      m = self % o
-      return [((self - m) / o).round, m]
-    end
+    return to_f.divmod(o) if o.is_a?(Float)
     [self / o, self % o]
   end
 
