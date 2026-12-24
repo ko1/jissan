@@ -82,6 +82,9 @@ pub fn define(vm: &mut Vm) {
     let call: Builtin = |vm, a| {
         let d = data(vm, &a);
         let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
+        if vm.has_refinements() {
+            return vm.call_method_at(d, d.recv, &args, &a);
+        }
         vm.call_kw(d.entry, d.recv, &args, a.blk, a.kw, a.top())
     };
     for name in ["call", "[]", "==="] {
@@ -110,7 +113,9 @@ pub fn define(vm: &mut Vm) {
     vm.def(ClassId::UNBOUND_METHOD, "bind", 1, |vm, a| {
         let d = data(vm, &a);
         check_bind(vm, d, vm.arg(&a, 0))?;
-        Ok(vm.new_method(ClassId::METHOD, MethodData { recv: vm.arg(&a, 0), at: usize::MAX, ..d }))
+        let recv = vm.arg(&a, 0);
+        let at = if vm.class_of(recv) == d.from { d.at } else { usize::MAX };
+        Ok(vm.new_method(ClassId::METHOD, MethodData { recv, at, ..d }))
     });
     vm.def(ClassId::UNBOUND_METHOD, "bind_call", -1, |vm, a| {
         if a.argc == 0 {
@@ -120,6 +125,10 @@ pub fn define(vm: &mut Vm) {
         let obj = vm.arg(&a, 0);
         check_bind(vm, d, obj)?;
         let args: Vec<Value> = (1..a.argc).map(|i| vm.arg(&a, i)).collect();
+        if vm.has_refinements() {
+            let at = if vm.class_of(obj) == d.from { d.at } else { usize::MAX };
+            return vm.call_method_at(MethodData { at, ..d }, obj, &args, &a);
+        }
         vm.call_kw(d.entry, obj, &args, a.blk, a.kw, a.top())
     });
     for class in [ClassId::METHOD, ClassId::UNBOUND_METHOD] {
@@ -153,20 +162,21 @@ pub fn define(vm: &mut Vm) {
             let d = data(vm, &a);
             let unbound = d.recv == Value::UNDEF;
             let start = if unbound { d.from } else { vm.class_of(d.recv) };
+            let class = if unbound { ClassId::UNBOUND_METHOD } else { ClassId::METHOD };
+            if vm.has_refinements() {
+                return Ok(match vm.super_method_refined(&d, start) {
+                    Some((entry, owner, at)) => vm.new_method(class, MethodData { entry, owner, at, ..d }),
+                    None => Value::NIL,
+                });
+            }
             let anc = vm.ancestors(start);
-            let after = match vm.refined_class(d.owner) {
-                // From a refined method: the class refined, its prepends first.
-                Some(c) => anc.iter().position(|&k| k == c).map(|i| i - vm.classes[c.0 as usize].prepends.len()),
-                None if d.at == usize::MAX => anc.iter().position(|&k| k == d.owner).map(|i| i + 1),
-                None => Some(d.at + 1),
-            };
-            let Some(after) = after else { return Ok(Value::NIL) };
-            for (i, &k) in anc.iter().enumerate().skip(after) {
+            let at = if d.at == usize::MAX { anc.iter().position(|&k| k == d.owner) } else { Some(d.at) };
+            let Some(at) = at else { return Ok(Value::NIL) };
+            for (i, &k) in anc.iter().enumerate().skip(at + 1) {
                 match vm.methods.get(&(k, d.mid)) {
                     None | Some(Method::ZSuper) => {}
                     Some(Method::Undef) => return Ok(Value::NIL),
                     Some(&entry) => {
-                        let class = if unbound { ClassId::UNBOUND_METHOD } else { ClassId::METHOD };
                         return Ok(vm.new_method(class, MethodData { entry, owner: k, at: i, ..d }));
                     }
                 }
@@ -335,7 +345,9 @@ fn method_body(vm: &mut Vm, a: &Args, c: ClassId) -> Result<(Sym, Method)> {
     }
     match vm.heap.method(body).copied() {
         Some(d) => {
-            if !vm.classes[d.owner.0 as usize].is_module && !vm.subclass_of(c, d.owner) {
+            let owner = vm.refined_class(d.owner).unwrap_or(d.owner);
+            let c = vm.refined_class(c).unwrap_or(c);
+            if !vm.classes[owner.0 as usize].is_module && !vm.subclass_of(c, owner) {
                 let what = if vm.classes[d.owner.0 as usize].is_singleton { "can't bind singleton method to a different class".to_string() } else { format!("bind argument must be a subclass of {}", vm.class_name(d.owner)) };
                 return err(ClassId::TYPE_ERROR, what);
             }

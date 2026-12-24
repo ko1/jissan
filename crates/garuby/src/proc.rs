@@ -108,7 +108,7 @@ pub fn define(vm: &mut Vm) {
     let eq: Builtin = |vm, a| {
         let y = vm.arg(&a, 0);
         let (Some(p), Some(q)) = (vm.proc_data(vm.recv(&a)), vm.proc_data(y)) else { return Ok(Value::FALSE) };
-        Ok(Value::bool(p.func == q.func && p.self_v == q.self_v && p.env == q.env && p.lambda == q.lambda && p.sym == q.sym && p.home == q.home && p.cref == q.cref))
+        Ok(Value::bool(p.func == q.func && p.self_v == q.self_v && p.env == q.env && p.lambda == q.lambda && p.sym == q.sym && p.home == q.home && p.cref == q.cref && (p.sym.is_none() || p.cref == 0 || vm.recv(&a) == y)))
     };
     vm.def(class, "==", 1, eq);
     vm.def(class, "eql?", 1, eq);

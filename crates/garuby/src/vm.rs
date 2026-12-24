@@ -719,6 +719,9 @@ pub struct Vm<'p> {
     /// The refinements in force by scope; None: the program has no `refine` or `using`
     /// (docs/refinements.md).
     refine: Option<Box<refine::Refine>>,
+    /// `super` calls a `define_method` method that is this occurrence of its owner (`super_skip`):
+    /// `invoke_bmethod` takes it to the frame.
+    bmethod_skip: u32,
     /// The class Refinement, once made.
     refinement: Option<ClassId>,
     /// The code of each `eval` compiled (docs/eval.md 3.5): no heap values in it, so it runs again.
@@ -842,6 +845,7 @@ impl<'p> Vm<'p> {
             eval_scopes: HashMap::new(),
             eval_index: HashMap::new(),
             refine: None,
+            bmethod_skip: 0,
             refinement: None,
             string_scopes: HashMap::new(),
             string_index: HashMap::new(),
@@ -2551,7 +2555,7 @@ impl<'p> Vm<'p> {
         }
         let Some((_, old, _)) = self.lookup_from(c, mid) else {
             let what = if is_module { "module" } else { "class" };
-            return err(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", mid.name(), self.class_name(c)));
+            return err(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", mid.name(), self.class_label(c)));
         };
         let added = !self.methods.contains_key(&(c, mid));
         if added {
@@ -2739,7 +2743,7 @@ impl<'p> Vm<'p> {
         }
         let Some((m, vis, _)) = self.lookup_from(c, old) else {
             let what = if is_module { "module" } else { "class" };
-            return err_named(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", old.name(), self.class_name(c)), old, Value::class(c));
+            return err_named(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", old.name(), self.class_label(c)), old, Value::class(c));
         };
         self.set_method(c, new, m, vis);
         self.method_added(c, new, top)
@@ -2756,7 +2760,7 @@ impl<'p> Vm<'p> {
         }
         if self.lookup(c, mid).is_none() && self.refined_class(c).is_none_or(|k| self.lookup(k, mid).is_none()) {
             let what = if self.classes[c.0 as usize].is_module { "module" } else { "class" };
-            return err_named(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", mid.name(), self.class_name(c)), mid, Value::class(c));
+            return err_named(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", mid.name(), self.class_label(c)), mid, Value::class(c));
         }
         self.set_method(c, mid, Method::Undef, Visibility::Public);
         Ok(())
@@ -2873,7 +2877,9 @@ impl<'p> Vm<'p> {
         let ancestors = self.ancestors(self.class_of(recv));
         let mut at = ancestors.iter().enumerate().filter(|&(_, &c)| c == owner).map(|(i, _)| i);
         let first = at.next();
-        let after = at.nth((skip as usize).wrapping_sub(1)).or(first).map_or(ancestors.len(), |i| i + 1);
+        // (a module's method bound to an object without the module: the object's own)
+        let without = if self.classes[owner.0 as usize].is_module { 0 } else { ancestors.len() };
+        let after = at.nth((skip as usize).wrapping_sub(1)).or(first).map_or(without, |i| i + 1);
         for (j, &c) in ancestors.iter().enumerate().skip(after) {
             match self.methods.get(&(c, mid)) {
                 Some(Method::Undef) => break,
@@ -2888,7 +2894,15 @@ impl<'p> Vm<'p> {
     /// method frame's, in a block): `super` resumes after that one, as CRuby's per-iclass.
     fn super_skip(&self) -> u32 {
         let f = self.cur();
-        self.ec.frames.iter().rev().find(|g| g.flags & IS_HOME != 0 && g.home == f.home).map_or(0, |g| g.flags >> SUPER_SKIP_SHIFT)
+        let home = self.ec.frames.iter().rev().find(|g| g.flags & IS_HOME != 0 && g.home == f.home);
+        match home {
+            // A lambda's: that of the method it is in, if that runs.
+            Some(g) if g.func != NO_FUNC && self.infos[g.func.0 as usize].block && g.flags & BMETHOD == 0 => {
+                let of = |g: &&Frame| g.method == f.method && g.flags & IS_HOME != 0 && g.func != NO_FUNC && (g.flags & BMETHOD != 0 || !self.infos[g.func.0 as usize].block);
+                self.ec.frames.iter().rev().find(of).map_or(0, |g| g.flags >> SUPER_SKIP_SHIFT)
+            }
+            g => g.map_or(0, |g| g.flags >> SUPER_SKIP_SHIFT),
+        }
     }
 
     /// `super`: the call, and the occurrence of the method found on its frame (`super_skip`).
@@ -2906,6 +2920,9 @@ impl<'p> Vm<'p> {
             }
         }
         let n = self.ec.frames.len();
+        if let Method::Proc(..) = m {
+            self.bmethod_skip = skip;
+        }
         let v = self.call_site(m, r, args, s.block, self.real_blk(self.cur()), base, top, dst, s.splat, s.kw);
         if skip > 0 && v.is_ok() && self.ec.frames.len() > n && self.ec.frames[n].flags & IS_HOME != 0 {
             self.ec.frames[n].flags |= skip << SUPER_SKIP_SHIFT;
@@ -3721,6 +3738,7 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     fn invoke_bmethod(&mut self, i: u32, owner: ClassId, mid: Sym, a: Args) -> Result {
+        let skip = std::mem::take(&mut self.bmethod_skip);
         let p = self.proc_data(self.bmethods[i as usize]).expect("a bmethod without its Proc");
         let args = self.ec.regs[a.at + 1..a.top()].to_vec();
         let h = self.push_proc(&p);
@@ -3736,7 +3754,9 @@ impl<'p> Vm<'p> {
         let v = match self.enter_block(h, &args, a.kw, a.blk, a.top(), 0, ENTRY | BMETHOD) {
             Ok(Some(v)) => Ok(v),
             Ok(None) => {
-                self.ec.frames.last_mut().unwrap().method = (owner, mid);
+                let f = self.ec.frames.last_mut().unwrap();
+                f.method = (owner, mid);
+                f.flags |= skip << SUPER_SKIP_SHIFT;
                 self.run()
             }
             Err(e) => Err(e),
@@ -3974,7 +3994,7 @@ impl<'p> Vm<'p> {
         if let Some(name) = br.sym {
             let Some((&recv, rest)) = args.split_first() else { return err(ClassId::ARGUMENT_ERROR, "no receiver given") };
             let rest = rest.to_vec();
-            if br.cref != 0 {
+            if self.refine.is_some() {
                 return self.call_refined_sym(br.cref, recv, name, &rest, kw, top).map(Some);
             }
             return self.send_kw(recv, name, &rest, NO_BLOCK, kw, top).map(Some);
@@ -4238,11 +4258,15 @@ impl<'p> Vm<'p> {
     /// `push_to_proc` by the method `m`.
     fn push_to_proc_by(&mut self, m: Option<Method>, v: Value, recv: Value, top: usize) -> Result<(Blk, Value)> {
         let class = self.class_name(self.real_class(self.class_of(v))).to_string();
-        let Some(m) = m else {
-            return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {class} into Proc"));
-        };
         self.push_root(recv);
-        let p = self.call(m, v, &[], NO_BLOCK, top);
+        let p = match m {
+            Some(m) => self.call(m, v, &[], NO_BLOCK, top),
+            // (one that only `method_missing` answers)
+            None => self.check_conversion(v, "to_proc", top).and_then(|p| match p {
+                Some(p) => Ok(p),
+                None => err(ClassId::TYPE_ERROR, format!("no implicit conversion of {class} into Proc")),
+            }),
+        };
         let recv = self.pop_root();
         let p = p?;
         let Some(d) = self.proc_data(p) else {
@@ -5506,6 +5530,9 @@ impl<'p> Vm<'p> {
                 if self.string_no_def(self.cur().cref) {
                     self.definee(self.cur().cref)?;
                 }
+                if self.refine.is_some() {
+                    self.warn_not_at_refinement(reg!(0), top)?;
+                }
                 let c = self.crefs[self.cur().cref as usize].0;
                 self.set_constant(c, name, reg!(v), top)?;
                 return Ok(false);
@@ -5694,6 +5721,9 @@ impl<'p> Vm<'p> {
             }
             Op::GetClassVariable(d, name) => (d, self.get_cvar(self.cur().cref, name)?),
             Op::SetClassVariable(name, v) => {
+                if self.refine.is_some() {
+                    self.warn_not_at_refinement(reg!(0), top)?;
+                }
                 self.set_cvar(self.cur().cref, name, reg!(v))?;
                 return Ok(false);
             }
