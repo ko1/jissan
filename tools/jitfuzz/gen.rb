@@ -1553,6 +1553,7 @@ module JitFuzz
   def self.generate(seed, opts = {}) = Focus.generate(seed) || Gen.new(seed, opts).generate
 end
 
+require_relative 'shapes_mix'
 require_relative 'focus'
 
 if $PROGRAM_NAME == __FILE__

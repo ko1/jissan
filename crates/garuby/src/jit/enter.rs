@@ -113,6 +113,7 @@ op_entries! {
     jit_size(x: Value::from_raw, bop: low);
     jit_ltlt(r: Value::from_raw, x: Value::from_raw);
     jit_eqq(r: Value::from_raw, x: Value::from_raw, site: low);
+    jit_check_shape(r: Value::from_raw, shape: low, class: low);
     jit_rotate(r: Value::from_raw, n: Value::from_raw, site: low);
     jit_aset_part(r: Value::from_raw, at: Value::from_raw, n: Value::from_raw, with: Value::from_raw, site: low);
     jit_getivar_at(s: Value::from_raw, shape: low, index: low, at: id);

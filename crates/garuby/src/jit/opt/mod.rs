@@ -10,6 +10,7 @@ mod dce;
 mod fold;
 mod redef;
 mod repr;
+mod shapes;
 mod types;
 
 /// What the passes did to a function.
@@ -25,15 +26,19 @@ pub struct Stats {
     pub dead: u32,
     /// Float results kept as doubles, with no word.
     pub doubles: u32,
+    /// Shape tests of an object that was tested before, removed; `guard_shape`s made for that.
+    pub shapes: u32,
+    pub shapes_again: u32,
 }
 
 impl fmt::Display for Stats {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "types -{}, redef -{}, folded {}, dead -{}, doubles {}", self.type_guards, self.redef_guards, self.folded, self.dead, self.doubles) }
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "types -{}, redef -{}, folded {}, dead -{}, doubles {}, shapes -{} +{}", self.type_guards, self.redef_guards, self.folded, self.dead, self.doubles, self.shapes, self.shapes_again) }
 }
 
 /// `patchable`: the body's redefinition guards will be patch points (`redef`).
 pub fn run(k: &mut Kfunc, patchable: bool) -> Stats {
     let folded = fold::run(k);
+    let (shapes, shapes_again) = shapes::run(k);
     // (removing instructions leaves the blocks and their edges as they are)
     let guards = k.f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Kassan::GuardFixnum { .. } | Kassan::GuardFlonum { .. } | Kassan::GuardNotRedefined { .. } | Kassan::GuardMethod { .. } | Kassan::GuardRoom { .. } | Kassan::NumToFloat { .. })));
     let (type_guards, redef_guards) = if guards {
@@ -44,7 +49,7 @@ pub fn run(k: &mut Kfunc, patchable: bool) -> Stats {
     };
     let dead = dce::run(k);
     let doubles = repr::run(k);
-    Stats { type_guards, redef_guards, folded, dead, doubles }
+    Stats { type_guards, redef_guards, folded, dead, doubles, shapes, shapes_again }
 }
 
 /// Keeps the instructions of `b` marked in `keep` (and their lines).  Returns how many went.
@@ -100,7 +105,7 @@ mod tests {
         }
         fn done(self, nv: u32) -> Kfunc {
             let f = Func { name: "t".to_string(), blocks: self.blocks, pool: self.pool, num_values: nv };
-            let k = Kfunc { f, snaps: self.snaps, reg: (0..nv).collect(), repr: vec![Repr::Word; nv as usize], nregs: nv, frame: nv, window: nv + 1, depth: 0, after: Vec::new(), outer: Vec::new(), clones: Vec::new(), calls: Vec::new(), attr_sites: Vec::new(), self_class: None, self_heap: false, attrs: Default::default(), builtins: Default::default(), leaves: Default::default(), deps: self.deps, yield_to: None, yields: Default::default(), sym_sends: Default::default() };
+            let k = Kfunc { f, snaps: self.snaps, reg: (0..nv).collect(), repr: vec![Repr::Word; nv as usize], nregs: nv, frame: nv, window: nv + 1, depth: 0, after: Vec::new(), outer: Vec::new(), clones: Vec::new(), calls: Vec::new(), attr_sites: Vec::new(), self_class: None, self_heap: false, attrs: Default::default(), builtins: Default::default(), leaves: Default::default(), deps: self.deps, yield_to: None, yields: Default::default(), sym_sends: Default::default(), plain: Vec::new() };
             assert_eq!(verify(&k), Ok(()), "{k}");
             k
         }
@@ -137,7 +142,7 @@ mod tests {
         // entered with a constant, stepped by fixnum_add: the guard and its snapshot go
         let (s, st) = opt(counter(1, 7), true);
         assert!(!s.contains("guard_fixnum") && !s.contains("v3 = snapshot") && s.contains("v7 = fixnum_add v2, v5 @v6"), "{s}");
-        assert_eq!(st, Stats { type_guards: 1, redef_guards: 0, folded: 0, dead: 1, doubles: 0 });
+        assert_eq!(st, Stats { type_guards: 1, redef_guards: 0, folded: 0, dead: 1, doubles: 0, ..Stats::default() });
         // the back edge passes the interpreter's result: not known
         let (s, st) = opt(counter(1, 4), true);
         assert!(s.contains("guard_fixnum v2 @v3"), "{s}");
@@ -305,7 +310,7 @@ mod tests {
         let (s, st) = opt(t.done(14), true);
         assert!(s.contains("v4 = const 0x7") && s.contains("v6 = fixnum_add v5, v2 @v1") && s.contains(&format!("v9 = const {:#x}", f(3.0))), "{s}");
         assert!(!s.contains("v10 =") && !s.contains("v11 =") && !s.contains("v3 = const") && !s.contains("v7 = const") && s.contains("v2 = const") && s.contains("v13 = snapshot s1 [v0, v6]"), "{s}");
-        assert_eq!(st, Stats { type_guards: 0, redef_guards: 0, folded: 2, dead: 5, doubles: 0 });
+        assert_eq!(st, Stats { type_guards: 0, redef_guards: 0, folded: 2, dead: 5, doubles: 0, ..Stats::default() });
         // a division nothing reads stays (a zero divisor raises); a product goes
         for (op, stays) in [(Arith::Div, true), (Arith::Mod, true), (Arith::Mul, false)] {
             let mut t = T::default();
@@ -331,6 +336,165 @@ mod tests {
         let (s, st) = opt(t.done(4), true);
         assert!(s.contains("v3 = fixnum_add v2, v2 @v1"), "{s}");
         assert_eq!(st.folded, 0);
+    }
+
+    /// One test of a shape until an effect; after an op that is an effect on its slow path only,
+    /// the shape is tested again there if something relies on it.
+    #[test]
+    fn shapes() {
+        use crate::jit::kassan::HeapOp;
+        // v0: self.  Op `n`: `@a` (shape 8), the set of `@b`, `@a` for the shape 9.
+        let op = |n: u32| match n {
+            0 => HeapOp::GetIvar { shape: 8, slot: Some(0), known: true, checked: false },
+            1 => HeapOp::SetIvar { shape: 8, slot: 1, known: true, checked: false },
+            _ => HeapOp::GetIvar { shape: 9, slot: Some(0), known: true, checked: false },
+        };
+        // G, S, O: these; I: an `interp`; P: a plain one; K: one with a `keep`
+        let line = |t: &mut T, next: &mut u32, what: &str| -> Vec<Kassan> {
+            let mut out = Vec::new();
+            let mut fresh = || {
+                *next += 1;
+                *next - 1
+            };
+            for c in what.chars() {
+                match c {
+                    'G' | 'S' | 'O' => {
+                        let (s, n) = (fresh(), "GSO".find(c).unwrap() as u32);
+                        out.push(t.snap(s, &[0]));
+                        let dst = (n != 1).then(|| v(fresh()));
+                        let uses = t.list(if n == 1 { &[0, 1] } else { &[0] });
+                        out.push(Kassan::Ivar { op: op(n), dst, inst: 7, uses, state: v(s) });
+                    }
+                    _ => {
+                        let d = fresh();
+                        let uses = t.list(&[1]);
+                        out.push(Kassan::Interp { dst: Some(v(d)), inst: (c == 'P') as u32, uses });
+                        if c == 'K' {
+                            let s = fresh();
+                            out.push(t.snap(s, &[0, d]));
+                            out.push(Kassan::Keep { state: v(s) });
+                        }
+                    }
+                }
+            }
+            out
+        };
+        // each op as a letter: tested and leaving, `c` not tested, `i` the interpreter's, `g` a guard
+        let show = |k: &Kfunc| -> String {
+            let one = |i: &Kassan| match i {
+                Kassan::Heap { op, .. } => Some(if op.checked() { 'c' } else { 'T' }),
+                Kassan::Interp { .. } => Some('i'),
+                Kassan::GuardShape { .. } => Some('g'),
+                Kassan::Ivar { .. } | Kassan::Keep { .. } => Some('?'),
+                _ => None,
+            };
+            k.f.blocks.iter().map(|b| b.insts.iter().filter_map(one).collect::<String>()).collect::<Vec<_>>().join(" ")
+        };
+        let done = |t: T, n: u32| -> (String, Stats) {
+            let mut k = t.done(n);
+            k.plain = vec![false, true];
+            let st = run(&mut k, true);
+            assert_eq!(verify(&k), Ok(()), "{k}");
+            (show(&k), st)
+        };
+        let straight = |what: &str| {
+            let (mut t, mut n) = (T::default(), 2);
+            let insts = line(&mut t, &mut n, what);
+            t.block(&[0, 1], insts, Term::Return(v(0)));
+            done(t, n).0
+        };
+        for (what, want) in [
+            // one use alone does not leave
+            ("G", "i"), ("S", "i"), ("GG", "Tc"), ("GSG", "Tcc"), ("SG", "Tc"),
+            // an effect ends it, a plain op does not
+            ("GIG", "iii"), ("GGIGS", "TciTc"), ("GPG", "Tic"),
+            // (the last set is an effect if it is the interpreter's: nothing is after it)
+            ("GKG", "Tigc"), ("GKKG", "Tigigc"), ("KG", "ii"), ("GK", "ii"), ("GKIG", "iiii"), ("GKIGG", "iiiTc"),
+            // another shape is another fact; both are said to hold, one of the tests leaves
+            ("GOGO", "TTcc"),
+        ] {
+            assert_eq!(straight(what), want, "{what}");
+        }
+        // b0: <first>, branch b1 / b2; both jump to b3
+        let diamond = |parts: [&str; 4]| {
+            let (mut t, mut n) = (T::default(), 2);
+            let b: Vec<_> = parts.iter().map(|p| line(&mut t, &mut n, p)).collect();
+            let (x, y, z, w) = (t.edge(1, &[]), t.edge(2, &[]), t.edge(3, &[]), t.edge(3, &[]));
+            let mut b = b.into_iter();
+            t.block(&[0, 1], b.next().unwrap(), Term::Branch { cond: v(1), to: [x, y] });
+            t.block(&[], b.next().unwrap(), Term::Jump(z));
+            t.block(&[], b.next().unwrap(), Term::Jump(w));
+            t.block(&[], b.next().unwrap(), Term::Return(v(0)));
+            done(t, n).0
+        };
+        for (parts, want) in [
+            (["G", "", "", "G"], "T   c"), (["G", "I", "", "G"], "i i  i"), (["G", "K", "", "G"], "T ig  c"), (["", "G", "G", "G"], " T T c"), (["", "G", "", "G"], " i  i"),
+            // relied on along one way only
+            (["G", "G", "I", ""], "T c i "), (["K", "G", "", "G"], "i i  i"),
+        ] {
+            assert_eq!(diamond(parts), want, "{parts:?}");
+        }
+        // b0: <first>; b1: <turn>, branch b1 / b2
+        let looped = |first: &str, turn: &str| {
+            let (mut t, mut n) = (T::default(), 2);
+            let (a, b) = (line(&mut t, &mut n, first), line(&mut t, &mut n, turn));
+            let (e, back, out) = (t.edge(1, &[]), t.edge(1, &[]), t.edge(2, &[]));
+            t.block(&[0, 1], a, Term::Jump(e));
+            t.block(&[], b, Term::Branch { cond: v(1), to: [back, out] });
+            t.block(&[], vec![], Term::Return(v(0)));
+            done(t, n).0
+        };
+        for (first, turn, want) in [("G", "G", "T c "), ("", "G", " i "), ("G", "GI", "i ii "), ("G", "GK", "T cig "), ("G", "GIG", "T ciT "), ("G", "IGG", "i iTc ")] {
+            assert_eq!(looped(first, turn), want, "{first} / {turn}");
+        }
+        // b0: <first>, and an op in a `begin`, whose handler (b2) does not come back; b1: `@a`
+        let tried = |plain: bool| {
+            let (mut t, mut n) = (T::default(), 3);
+            let (a, b) = (line(&mut t, &mut n, "G"), line(&mut t, &mut n, "G"));
+            let uses = t.list(&[1]);
+            let inst = Kassan::Interp { dst: None, inst: plain as u32, uses };
+            let (on, handler) = (t.edge(1, &[]), t.edge(2, &[]));
+            t.block(&[0, 1], a, Term::Try { inst, to: [on, handler] });
+            t.block(&[], b, Term::Return(v(0)));
+            t.block(&[2], vec![], Term::Return(v(0)));
+            done(t, n).0
+        };
+        assert_eq!((tried(false).as_str(), tried(true).as_str()), ("i i ", "T c "));
+        // The verifier: an op or a guard that relies on a test not made.
+        let bad = |checked: &[usize], what: &str| {
+            let (mut t, mut n) = (T::default(), 2);
+            let mut insts = line(&mut t, &mut n, what);
+            for (nth, i) in insts.iter_mut().filter(|i| matches!(i, Kassan::Ivar { .. })).enumerate() {
+                let Kassan::Ivar { mut op, dst, uses, state, .. } = *i else { unreachable!() };
+                if checked.contains(&nth) {
+                    op.check_not_needed();
+                }
+                *i = Kassan::Heap { op, dst, uses, state };
+            }
+            for i in &mut insts {
+                if let Kassan::Keep { state } = *i {
+                    *i = Kassan::GuardShape { v: v(0), shape: 8, class: None, state };
+                }
+            }
+            let f = { t.block(&[0, 1], insts, Term::Return(v(0))); Func { name: "t".to_string(), blocks: t.blocks, pool: t.pool, num_values: n } };
+            let mut k = straight_shell(f, t.snaps, n);
+            k.plain = vec![false, true];
+            verify(&k).err().map_or(String::new(), |e| e.join("; "))
+        };
+        for (checked, what, ok) in [(&[1][..], "GG", true), (&[0], "GG", false), (&[1], "GIG", false), (&[1], "GPG", true), (&[1], "GKG", true), (&[], "KG", false), (&[], "GKG", true), (&[1], "GO", false), (&[1], "GSG", true)] {
+            let e = bad(checked, what);
+            assert_eq!(e.contains("the shape was not tested before"), !ok, "{checked:?} {what}: {e}");
+        }
+    }
+
+    /// A function that is not verified.
+    fn straight_shell(f: Func<Kassan>, snaps: Vec<Snap>, nv: u32) -> Kfunc {
+        let mut t = T::default();
+        t.block(&[0], vec![], Term::Return(v(0)));
+        let mut k = t.done(1);
+        (k.f, k.snaps, k.reg, k.repr) = (f, snaps, (0..nv).collect(), vec![Repr::Word; nv as usize]);
+        (k.nregs, k.frame, k.window) = (nv, nv, nv + 1);
+        k
     }
 
     /// A float result that float ops and snapshots alone read is a double, and its places
