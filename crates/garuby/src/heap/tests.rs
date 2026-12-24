@@ -1289,3 +1289,62 @@ fn perf_trees() {
     let r = trees(&mut m, n, 14);
     println!("trees {n} result={r} collections={}", m.heap.stats.collections);
 }
+
+/// Handles (handles.rs): one for an object as long as it lives, the identity kept, a dead one
+/// told from the next object's in its cell, and what a collection keeps by them.
+#[test]
+fn handles() {
+    for &backing in BACKINGS {
+        let mut h = Heap::new(cfg(backing, 0));
+        let new = |h: &mut Heap, s: &str| h.new_string(ClassId::STRING, s.as_bytes());
+        let (a, b, c) = (new(&mut h, "a"), new(&mut h, "b"), new(&mut h, "c"));
+        let ia = h.identity(a);
+        let (ha, hb, hc) = (h.handle(a), h.handle(b), h.handle(c));
+        assert_eq!((h.handle(a), h.identity(a), h.handles.get(ha)), (ha, ia, Some(a)));
+        assert!(ha != hb && ha & 7 == 0 && ha != 0);
+        let ib = h.identity(b);
+        assert!(ib != ia && h.identity(b) == ib);
+        // `a` is reached by the program, `b` by its handle twice, `c` by nothing.
+        let mut root = a;
+        let mut g = h.start();
+        g.forward(&mut root);
+        g.mark_word(hb);
+        g.mark_word(hb);
+        // Words that are no handle in use: a number past the table, another generation, immediates.
+        for w in [0, 8, 1 << 35 | 999 << 3, hb + (1 << 35), Value::NIL.raw(), u64::MAX] {
+            g.mark_word(w);
+        }
+        h.finish(g);
+        assert_eq!((h.handles.get(ha), h.handles.len()), (Some(root), 2));
+        let b = h.handles.get(hb).expect("marked");
+        assert_eq!((h.identity(b), h.handle(b), h.identity(root)), (ib, hb, ia));
+        assert_eq!(h.string(b), Some(&b"b"[..]));
+        assert_eq!(h.handles.get(hc), None);
+        // The cell of `c` again: another handle.
+        let d = new(&mut h, "d");
+        let hd = h.handle(d);
+        assert!(hd != hc && hd as u32 == hc as u32 && h.handles.get(hc).is_none() && h.handles.get(hd) == Some(d));
+        assert_eq!(h.handles.capacity(), 3);
+        // For ever.
+        h.handles.keep(hd);
+        for _ in 0..3 {
+            let mut g = h.start();
+            g.mark_permanent();
+            h.finish(g);
+        }
+        assert_eq!((h.handles.len(), h.handles.get(hd).and_then(|d| h.string(d))), (1, Some(&b"d"[..])));
+        // Bytes that stay where they are, with a NUL, until they outgrow their block.
+        let d = h.handles.get(hd).unwrap();
+        let p = h.string_pinned(d, 20);
+        h.string_extend(d, b"efg");
+        assert_eq!(h.string_pinned(d, 0), p);
+        let mut g = h.start();
+        g.mark_permanent();
+        h.finish(g);
+        let d = h.handles.get(hd).unwrap();
+        assert_eq!((h.string_pinned(d, 0), h.large_blocks(), rd::<u8>(p + 4)), (p, 1, 0));
+        assert_eq!(h.string(d), Some(&b"defg"[..]));
+        h.string_set_len(d, 2);
+        assert_eq!(h.string(d), Some(&b"de"[..]));
+    }
+}

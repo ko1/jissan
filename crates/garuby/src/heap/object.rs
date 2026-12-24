@@ -455,8 +455,6 @@ impl Default for Config {
 
 #[repr(C)]
 pub struct Heap {
-    /// The handles of the objects a C extension has seen.
-    pub handles: Handles,
     /// The next allocation's address.
     top: usize,
     /// An allocation that would pass it takes the slow path (`due`).  Under stress it is the
@@ -487,6 +485,8 @@ pub struct Heap {
     /// collection, which treats an entry as part of its object.
     side: FxMap<usize, Vec<Value>>,
     pub stats: GcStats,
+    /// The handles of the objects a C extension has seen.
+    pub handles: Handles,
 }
 
 impl Heap {
