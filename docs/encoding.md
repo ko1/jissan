@@ -15,6 +15,9 @@ String の header の 2 語目の下位 32 bit（`tag`。offset 8〜11）に全�
 
 - `words` は 16 bit だが、String の大きさは固定（block は別に大きさを持つ）なので上位 8 bit が空いている。`words` を大きさとして読む 2 か所（`walk`・`Collector::drain`）は String を先に分ける。世代別 GC のための `OLD` / `REMEMBERED` は残す。
 - coderange は「分かっていること」だけを表す。どちらも立っていなければ未知（いつでも正しい）。`CR_VALID` だけなら「壊れていない。ASCII だけかは未知」（CRuby の VALID は非 ASCII を含むの意味なので、ここは違う）。`CR_ASCII` だけなら「壊れている」。
+- `CR_VALID` を「非 ASCII がある」と読んではいけない（`"é a".split[1]` は `CR_VALID` のまま ASCII だけ）。ASCII だけかは `Str::is_ascii` に聞く。
+- 印を付ける側の決まり: 文字の境目で切ったときだけ `part()`、どこで切ったか分からなければ `byte_part()`。書いた後に知っていることを残すのは、両方が正しいと分かっているとき（`splice`・`push_code`・`Tag::join`）。残さないと `s << x` や `s[i] = x` の loop が毎回全体を数えて二次の時間になる（tests/rb `enc_loop`）。
+- 検査 build（`gc_check`・debug）の collector は、会った String の印を中身と比べ、違えば止まる（heap/object.rs の `check_string`）。`GARUBY_GC_STRESS=1` と組にすると、作った String のほとんどを見る。
 - 番号は UTF-8 = 0、BINARY = 1、ほかは CRuby の番号と同じ（`Encoding.list` の順。`<=>` が番号を比べる）。UTF-8 が 0 なので、今までの constructor と機械語の literal は、書く語がそのまま正しい（UTF-8・未知）。
 - Symbol: ASCII だけの名前は US-ASCII、UTF-8 として正しい非 ASCII は UTF-8（今までの表）。それ以外（BINARY の非 ASCII など）は (byte, encoding) を鍵にした別の表。`Sym` の番号は共通。
 - Regexp: `RegexpData` に encoding と fixed / none の flag。プログラムの cache の鍵にも入れる。
@@ -63,12 +66,17 @@ String の header の 2 語目の下位 32 bit（`tag`。offset 8〜11）に全�
 
 総当たり（3 つの encoding × 7 種の中身 × 219 の操作、2 つの組も）で残したもの:
 
-- `"#{x}#{y}"` を source にする Regexp の literal は、部分ごとでなくつないでから調べる。壊れた・合わない部分の例外の種類と文面が違う（実例 165 / 441、どれも両方が例外か、CRuby だけが例外）。
 - `lines(sep)` で `sep` が文字の途中で切れるとき、CRuby は切れた行を「壊れていない」と言う（CRuby の coderange の誤りと見る）。
 - `1.to_s << 200` は CRuby では US-ASCII のまま、`"1".encode("US-ASCII") << 200` は BINARY（coderange が数えてあるかで変わる）。garuby はどちらも BINARY（壊れた String に足すときだけそのまま）。
 - 壊れた UTF-8 の `grapheme_clusters` が、CRuby では途中で切れた最後の文字を落とす。garuby は落とさない。
 - 結果の encoding が違うもの（中身は ASCII だけ）: Struct・Data・Set・Enumerator・ENV の `inspect` と `full_message` は CRuby が BINARY、garuby が UTF-8。`Encoding#inspect`・`detailed_message` は US-ASCII と UTF-8。
 - rubyharness で残した後退 3 行: `Proc#to_s` の encoding（`def self.to_s` を持つ subclass）、`StringIO.new(s, "r:UTF-32LE")` の mode の encoding を見ない、`x = 1 # encoding: ..` 形などの magic comment の位置（`eval`）。
+- CRuby の誤りと見て合わせていないもの: 例外を出す `squeeze!` / `delete!` が書きかけを残す、`tr_s("^a", ..)` が非 ASCII に何もしない、UTF-16 の名前の NoMethodError の `message` が例外（cruby-oddities 65〜69）。
+- 番号で引く Symbol の表示: UTF-8 でない名前は、例外の文面で `"\xC3\xA9"` と出る（CRuby は byte のまま）。
+- 1 byte の Latin 系（ISO-8859-1・Windows-1252 など）の非 ASCII の文字に、大小の変換と `succ` が効かない（CRuby は `"\xE9"` を `"\xC9"` に）。
+- GB18030・EUC-TW の 4 byte の文字の番号は `RAW` の bit（1 << 31）と重なるので、`ord`・`scan`・`strip` などが「壊れた文字」と読む（段 2 で直す）。
+- UTF-16 / 32 の小さい差: 文字の大きさで割り切れない長さの String の `s[1, 3]`（nil / `""`）、Regexp、`Regexp.union`、`"%5s"` の幅、`encode` の誤りの中の「次の byte」、改行の飾りつきの変換で壊れた source。
+- 例外の種類だけの差: `unpack` の壊れた書式、`encode(replace: 壊れた String)`、`File.exist?` の UTF-16 の名前。
 - 無いもの: `Encoding::Converter`、EUC-JP・Shift_JIS ほかの変換、`crypt`、UTF-8 でない名前（変数・メソッド）のある source、`-E` / `-K`。
 
 ## 7. 費用（1 回の命令数、前 = ce1fe7c、後 = 6047bed）

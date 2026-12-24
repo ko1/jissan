@@ -153,9 +153,12 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 - [ ] `[P3][S]` 要旨: String の残りの差（同上）: `replace(obj)`（`to_str` を持つ）が actual TypeError / expected 置き換わる。prelude の `[]=`・`insert`・`slice!` が利用者の再定義した `[]`・`+` を呼ぶ。`insert(-1, 整数)` を受け付ける（expected TypeError）。`Sub.new("a\xff")` が U+FFFD になる。
 - [ ] `[P3][S]` 要旨: `Range` / `Array` / `Hash` に自前の `initialize_copy` が無い（str-1 2026-12-24）。`class Object; def initialize_copy(o) = (p :called; super); end; (1..2).dup` が actual `:called` / expected 何も出ない（String は 12-24 に直した）。
 - [ ] `[P2][M]` 要旨: encoding の段 2（docs/encoding.md 3・6）: `Encoding::Converter`、EUC-JP・Shift_JIS・Windows-31J の変換（表 約 35 KB、lead が了承 12-24: 段 1 と別の束で。表は CRuby の変換の結果から作る script を tools/ に置き、作り方を表の先頭に書く。使うときに読み、起動と heap を増やさない。railsbench の束 2 の残りが先）、ほかの 1 byte の encoding の変換。
-- [ ] `[P3][S]` 要旨: encoding の残りの差（docs/encoding.md 6）: 式展開のある Regexp の例外、`inspect` の結果の encoding（Struct・Set ほか）、UTF-8 でない名前のある source、`-E`、`crypt`。
+- [ ] `[P1][S]` 要旨: `ENV[]=` で入れた値が backquotes・`system` の子 process に届かない（rev-enc、前から）。確かめ: `ENV["X"] = "1"` の後の `system("echo $X")`。
+- [ ] `[P2][S]` 要旨: `SecureRandom.alphanumeric` が NoMethodError（`random_number` が無い。rev-enc、前から）。
+- [ ] `[P3][S]` 要旨: rev-enc の残り（docs/encoding.md 6）: 1 byte の Latin 系の大小と `succ`、`Symbol#inspect` の `\0`（expected `\x00`）、`Regexp#to_s` の NUL、`casecmp?` の ß・ﬁ、`unpack("U*")` の過長の列、`unpack` の壊れた書式、`encode(replace: 壊れた String)`、StringIO の UTF-16 の `gets`・途中で切れた文字の `getc`・`ungetc`、`Regexp#dup`、`remove_const(:Encoding)` の後の `encoding`、`"é%5s"` の UTF-16、GB18030・EUC-TW の 4 byte の文字（段 2）。
+- [ ] `[P3][S]` 要旨: encoding の残りの差（docs/encoding.md 6）: `inspect` の結果の encoding（Struct・Set ほか）、UTF-8 でない名前のある source、`-E`、`crypt`。
 - [ ] `[P2][L]` 要旨: 間に合わせの Regexp に無いもの（確認 12-24）: 後読み、atomic、possessive、`\p{}`、`\G`、`\k<n>`・`\g<>`、`MatchData#regexp`、`start_with?(re)`。標準ライブラリの erb・uri・shellwords が `\G` と possessive で止まる。`(a*)*b` は step の上限で RegexpError。Optcarrot の `--opt` もここを通る。runtime は自前で持つ（user 2026-12-09）ので、本物を作るかは「後で決めること」（旧 L136・L146・L253・L372）。
-- [ ] `[P3][S]` 要旨: String の欠け: `crypt`、`strip("x")`、`to_i(0)`、`$/` が nil（expected `"\n"`）（旧 L23・L122 (d)・L127 (4)・L280。ほかは enc-1 12-24 に入れた）。
+- [ ] `[P3][S]` 要旨: String の欠け: `crypt`、`strip("x")`、`$/` が nil（expected `"\n"`）（旧 L23・L122 (d)・L127 (4)・L280。ほかは enc-1 12-24 に入れた）。
 
 ### 数・Range・Array・Hash・Struct
 

@@ -78,3 +78,7 @@ release build では、古い参照は黙って別のメモリを読む。だか
 | `\w`・`[\w]` が ASCII 以外の文字にも合う（`"é" =~ /\w/` #=> 0 / nil）、`[[:digit:]]` が全角の数字に合わない | encoding の総当たり（enc-1） | tests/rb、rubyharness、fuzzer（Regexp と非 ASCII の組を作らない） | tests/rb `enc_misc`、t/hand `garuby_regexp_word_ascii_1224` | enc-1 の branch |
 | 端のある String の Range が、読む前に全部の要素を作る（`("ab c".."aéあ").first(2)` が 30 秒。1,600 万個で ArgumentError） | encoding の総当たり（enc-1） | cargo test（短い Range だけ） | tests/rb `enc_misc`、t/hand `garuby_string_range_lazy_1224` | enc-1 の branch |
 | enc-1（merge の前）: 式展開の例外が `rescue` に届かない（`concat_strings` を「例外を出さない命令」としていたので handler への辺が無い） | CRuby と比べる手書きの試験 | — | tests/rb `enc_misc`、jitfuzz `strings_mix` | enc-1 の branch |
+| enc-1（merge の前、review）: `CR_VALID` を非 ASCII と読み、`"é a".split[1] =~ /\xFF/n` が CompatibilityError（expected nil） | 乱数の操作の列（rev-enc） | 総当たり（操作 1 つずつで、切った String を次の操作に渡さない）、`strings_mix`（7 seed に 1 つしか当たらない組） | tests/rb `enc_review`・`enc_review2`、t/hand 同名 `_1224`、`strings_mix` の作り直した String との比較 | baeeff4 |
+| enc-1（同）: 壊れた区切りの `lines` の切れ端に「正しい」の印が付き、`upcase` が panic | 両方の review | 総当たり（CRuby 側の誤りとして `lines(壊れた sep)` を外していた） | 同上、検査 build の collector の印の検査 | baeeff4 |
+| enc-1（同）: `s << 0x3042` の loop が二次の時間（8 万回 13.96 秒） | 読む review | 全部（1 回ずつの命令数しか測っていない） | tests/rb `enc_loop` | baeeff4 |
+| enc-1（同）: 引数の `to_int` が受け手を縮めると `bytesplice`・`setbyte` が panic、`Regexp.new([1], 64)` が panic、`UTF-16` の断片のある `format`・`join` の誤った印、x の group の後の `#` を注釈と読む | 両方の review、検査 build、rubyharness | 総当たり | tests/rb `enc_review`・`enc_review2` | baeeff4 |
