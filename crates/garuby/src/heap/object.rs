@@ -1494,3 +1494,16 @@ impl Drop for Heap {
         }
     }
 }
+
+/// What the header of the String at `a` says of its bytes is true (docs/encoding.md 1).
+#[cfg(any(debug_assertions, feature = "gc_check"))]
+pub(super) fn check_string(a: usize) {
+    use crate::enc::{CR_ASCII, CR_BROKEN, CR_UNKNOWN};
+    let (t, n) = (Tag(rd(a + OFF_TAG)), rd::<Value>(a + INDEXED_LEN).as_len());
+    let cr = t.cr();
+    if cr != CR_UNKNOWN {
+        let b: &[u8] = slice(rd(a + INDEXED_PTR), n);
+        let is = t.enc().scan(b);
+        assert!(is == cr || is == CR_ASCII && cr != CR_BROKEN, "a String of {} said to be {cr:#x} is {is:#x}: {:x?}", t.enc().name(), &b[..n.min(40)]);
+    }
+}

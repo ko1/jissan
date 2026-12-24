@@ -368,7 +368,7 @@ fn kernel_local_variables(vm: &mut Vm, _a: Args) -> Result {
 fn listed(n: &str) -> bool { !matches!(n.as_bytes(), [b'_', b'1'..=b'9'] | [b'*', ..] | [b'&']) }
 
 /// The name of argument 0, checked as a local variable's.
-fn local_name(vm: &Vm, a: &Args) -> Result<Sym> {
+fn local_name(vm: &mut Vm, a: &Args) -> Result<Sym> {
     let name = vm.name_arg(a, 0)?;
     let s = name.name().to_string();
     let ok = s.chars().next().is_some_and(|c| c == '_' || c.is_lowercase() || !c.is_ascii()) && s.chars().all(|c| c == '_' || c.is_alphanumeric() || !c.is_ascii());

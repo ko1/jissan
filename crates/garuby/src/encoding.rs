@@ -3,7 +3,6 @@
 //! `Encoding.list`); the methods here are private and defined when encoding.rb is loaded.
 
 use crate::enc::{self, CR_UNKNOWN, Enc, Kind as EncKind, Str, Tag};
-use crate::insn::intern;
 use crate::value::{ClassId, Kind, Value};
 use crate::vm::{Args, Result, Vm, err};
 
@@ -29,8 +28,8 @@ fn of(vm: &Vm, v: Value) -> Option<Of> {
 }
 
 pub(crate) fn natives(vm: &mut Vm) {
-    let class = vm.classes[ClassId::OBJECT.0 as usize].constants[&intern("Encoding")];
-    let sc = vm.singleton_class(class).expect("Encoding has a singleton class");
+    let class = vm.encoding.expect("made by make_lazy_classes");
+    let sc = vm.singleton_class(Value::class(class)).expect("Encoding has a singleton class");
     // [name, other names (","), ASCII compatible, dummy] of encoding `i`, nil past the last.
     vm.def_private(sc, "__info", 1, |vm, a| {
         let Some(e) = Enc::at(vm.arg(&a, 0).as_fixnum() as usize) else { return Ok(Value::NIL) };

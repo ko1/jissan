@@ -59,8 +59,7 @@ impl Vm<'_> {
     #[inline(never)]
     pub(crate) fn encoding_class(&mut self, name: &str, top: usize) -> Result<ClassId> {
         crate::builtins::load_encoding(self, top)?;
-        let e = self.classes[ClassId::OBJECT.0 as usize].constants[&intern("Encoding")];
-        let Kind::Class(e) = e.kind() else { return err(ClassId::TYPE_ERROR, "Encoding is not a class") };
+        let e = self.encoding.expect("made by make_lazy_classes");
         match self.classes[e.0 as usize].constants.get(&intern(name)).map(|v| v.kind()) {
             Some(Kind::Class(c)) => Ok(c),
             _ => err(ClassId::NAME_ERROR, format!("uninitialized constant Encoding::{name}")),
@@ -106,18 +105,26 @@ impl Vm<'_> {
         }
     }
 
-    /// `v` as a name (`String#to_sym`): an EncodingError if it is broken.
-    pub(crate) fn intern_string(&mut self, v: Value) -> Result<Sym> {
+    /// The EncodingError of the broken String `v` as a name.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn broken_name<T>(&mut self, v: Value) -> Result<T> {
         let res = self.inspect_enc();
         let s = self.heap.str(v).expect("a String");
-        if s.is_ascii() {
-            return Ok(intern(std::str::from_utf8(s.b).expect("ASCII")));
+        let msg = format!("invalid symbol in encoding {} :{}", s.enc().name(), crate::builtins::string_inspect(s, res));
+        self.make_lazy_classes();
+        let c = self.classes[ClassId::OBJECT.0 as usize].constants.get(&intern("EncodingError")).map(|v| v.kind());
+        err(if let Some(Kind::Class(c)) = c { c } else { ClassId::STANDARD_ERROR }, msg)
+    }
+
+    /// `v` as a name (`String#to_sym`): an EncodingError if it is broken.
+    pub(crate) fn intern_string(&mut self, v: Value) -> Result<Sym> {
+        let s = self.heap.str(v).expect("a String");
+        if s.is_ascii() || s.b.is_empty() {
+            return Ok(intern(std::str::from_utf8(s.b).expect("ASCII bytes")));
         }
         if s.is_broken() && s.enc() != Enc::US_ASCII {
-            let msg = format!("invalid symbol in encoding {} :{}", s.enc().name(), crate::builtins::string_inspect(s, res));
-            self.make_lazy_classes();
-            let c = self.classes[ClassId::OBJECT.0 as usize].constants.get(&intern("EncodingError")).map(|v| v.kind());
-            return err(if let Some(Kind::Class(c)) = c { c } else { ClassId::STANDARD_ERROR }, msg);
+            return self.broken_name(v);
         }
         Ok(match std::str::from_utf8(s.b) {
             Ok(t) if s.enc() == Enc::UTF8 => intern(t),
@@ -219,7 +226,8 @@ impl Builder {
     }
 
     pub fn finish(self, vm: &mut Vm) -> Value {
-        let tag = if self.tag.cr() == CR_BROKEN { Tag::new(self.tag.enc(), CR_UNKNOWN) } else { self.tag };
+        // (the bytes of an ASCII text between them are no characters in UTF-16)
+        let tag = if self.tag.cr() == CR_BROKEN || !self.tag.enc().ascii_compat() { Tag::new(self.tag.enc(), CR_UNKNOWN) } else { self.tag };
         vm.new_string_tagged(ClassId::STRING, &self.b, tag)
     }
 }

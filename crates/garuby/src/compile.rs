@@ -1270,16 +1270,15 @@ impl<'a> Compiler<'a> {
         cx.reraise(exc);
     }
 
-    /// A new String with the bytes of a literal.
-    /// A Regexp literal: `Regexp.new(source, flags)`, the source an Array of the pieces of an interpolation (regexp_stub.rs; its programs are cached).
-    fn regexp_new(&mut self, cx: &mut Cx, source: Value, prism_flags: u32, more: i64) -> Value {
+    /// A Regexp literal: `Regexp.new(source, flags)`; `Regexp.__dynamic(pieces, flags)` of an Array of the `pieces` of an interpolation (regexp_stub.rs; its programs are cached).
+    fn regexp_new(&mut self, cx: &mut Cx, source: Value, prism_flags: u32, pieces: bool) -> Value {
         // prism's IGNORE_CASE 4, EXTENDED 8, MULTI_LINE 16 are Ruby's 1, 2, 4; a `u`, `e` or `s`
         // is FIXEDENCODING (16), an `n` NOENCODING (32).
         let fixed = pa::REGULAR_EXPRESSION_FLAGS_UTF_8 | pa::REGULAR_EXPRESSION_FLAGS_EUC_JP | pa::REGULAR_EXPRESSION_FLAGS_WINDOWS_31J;
         let enc = if prism_flags & fixed != 0 { 16 } else if prism_flags & pa::REGULAR_EXPRESSION_FLAGS_ASCII_8BIT != 0 { 32 } else { 0 };
-        let flags = cx.lit(V::fixnum(i64::from(prism_flags >> 2 & 7) | enc | more).unwrap());
+        let flags = cx.lit(V::fixnum(i64::from(prism_flags >> 2 & 7) | enc).unwrap());
         let class = cx.lit(V::class(ClassId::REGEXP));
-        self.send(cx, class, intern("new"), &[source, flags], false, false, BlockArg::None)
+        self.send_fc(cx, class, intern(if pieces { "__dynamic" } else { "new" }), &[source, flags], pieces)
     }
 
     /// The encoding of a Regexp literal's source.
@@ -1878,11 +1877,11 @@ impl<'a> Compiler<'a> {
             }
             Kind::RegularExpressionNode { unescaped } => {
                 let s = self.string_lit(cx, unescaped, self.regexp_enc(n.flags), false);
-                Ok(self.regexp_new(cx, s, n.flags, 0))
+                Ok(self.regexp_new(cx, s, n.flags, false))
             }
             Kind::InterpolatedRegularExpressionNode { parts } => {
                 let (mut vals, mut lits, mut enc) = (Vec::with_capacity(parts.len()), vec![Vec::new()], None);
-                self.interpolation_parts(cx, parts, &mut vals, &mut lits, &mut enc)?;
+                self.interpolation_parts(cx, parts, &mut vals, &mut lits, &mut enc, true)?;
                 // The pieces apart: each is looked at in its own encoding (`rb_reg_preprocess_dregexp`).
                 let own = if vals.len() == 1 && lits.iter().all(Vec::is_empty) { None } else { Some(self.regexp_enc(n.flags)) };
                 let mut pieces = Vec::with_capacity(vals.len() + lits.len());
@@ -1894,7 +1893,7 @@ impl<'a> Compiler<'a> {
                 }
                 let list = cx.b.list(&pieces);
                 let s = cx.ins(|d| Insn::NewArray(d, list));
-                Ok(self.regexp_new(cx, s, n.flags, i64::from(crate::regexp_stub::PIECES)))
+                Ok(self.regexp_new(cx, s, n.flags, true))
             }
             Kind::NumberedReferenceReadNode { number } => Ok(cx.ins(|d| Insn::GetGlobal(d, intern(&format!("${number}"))))),
             Kind::BackReferenceReadNode { name } => {
@@ -2584,7 +2583,7 @@ impl<'a> Compiler<'a> {
     /// A new String of the parts of an interpolation (`"a#{x}"`, `:"a#{x}"`).
     fn interpolation(&mut self, cx: &mut Cx<'a>, parts: &'a [Node]) -> Result<Value> {
         let (mut vals, mut lits, mut enc) = (Vec::with_capacity(parts.len()), vec![Vec::new()], None);
-        self.interpolation_parts(cx, parts, &mut vals, &mut lits, &mut enc)?;
+        self.interpolation_parts(cx, parts, &mut vals, &mut lits, &mut enc, true)?;
         Ok(self.concat_strings(cx, &vals, &lits, enc.unwrap_or(self.enc)))
     }
 
@@ -2601,20 +2600,36 @@ impl<'a> Compiler<'a> {
 
     /// The Strings of `parts`, in order, and the literal text before, between and after them
     /// (`lits`, each literal part appended to the last).  `"a#{x}" "b#{y}"` (literals next to
-    /// each other) is one interpolation.
-    fn interpolation_parts(&mut self, cx: &mut Cx<'a>, parts: &'a [Node], vals: &mut Vec<Value>, lits: &mut Vec<Vec<u8>>, enc: &mut Option<Enc>) -> Result<()> {
-        for p in parts {
-            // (`#{"a"}` and `#{"a#{x}"}` are parts of this one, as in CRuby)
+    /// each other) is one interpolation.  `outer`: not one in another.
+    #[allow(clippy::too_many_arguments)]
+    fn interpolation_parts(&mut self, cx: &mut Cx<'a>, parts: &'a [Node], vals: &mut Vec<Value>, lits: &mut Vec<Vec<u8>>, enc: &mut Option<Enc>, outer: bool) -> Result<()> {
+        for (i, p) in parts.iter().enumerate() {
+            // `#{"a"}`, and `#{"a#{x}"}` at the end, are parts of this one, as in CRuby (its two
+            // concatstrings in a row become one): which ones are shows in the encoding.
+            let mut lone = false;
             let p = match &p.kind {
                 Kind::EmbeddedStatementsNode { statements: Some(b) } => match &b.kind {
-                    Kind::StatementsNode { body } if body.len() == 1 && matches!(body[0].kind, Kind::StringNode { .. } | Kind::InterpolatedStringNode { .. }) => &body[0],
+                    Kind::StatementsNode { body } if body.len() == 1 => match &body[0].kind {
+                        Kind::StringNode { .. } => &body[0],
+                        Kind::InterpolatedStringNode { .. } if outer && i + 1 == parts.len() => &body[0],
+                        _ => p,
+                    },
                     _ => p,
                 },
+                Kind::InterpolatedStringNode { parts } => {
+                    lone = parts.len() == 1;
+                    p
+                }
                 _ => p,
             };
             let v = match &p.kind {
                 Kind::InterpolatedStringNode { parts } => {
-                    self.interpolation_parts(cx, parts, vals, lits, enc)?;
+                    // Its empty text at the start makes a US-ASCII String before it one of this encoding.
+                    if !lone && !vals.is_empty() && lits.last().is_some_and(Vec::is_empty) && !matches!(parts[0].kind, Kind::StringNode { .. }) {
+                        vals.push(self.string_lit(cx, b"", self.enc, true));
+                        lits.push(Vec::new());
+                    }
+                    self.interpolation_parts(cx, parts, vals, lits, enc, false)?;
                     continue;
                 }
                 Kind::StringNode { unescaped } => {
@@ -3223,7 +3238,8 @@ impl<'a> Compiler<'a> {
             match p {
                 Part::Text(t) => lits.last_mut().expect("a literal part").extend_from_slice(t.as_bytes()),
                 Part::Inspect(v) => {
-                    vals.push(self.send(cx, *v, intern("inspect"), &[], false, false, BlockArg::None));
+                    let nil = cx.nil();
+                    vals.push(self.send_fc(cx, nil, intern("__inspected"), &[*v], true));
                     lits.push(Vec::new());
                 }
             }

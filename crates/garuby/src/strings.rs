@@ -66,8 +66,8 @@ pub fn define(vm: &mut Vm) {
         if a.blk != NO_BLOCK {
             return each_line(vm, a);
         }
-        let ps = lines(vm, &a)?;
-        Ok(pieces_array(vm, &a, ps, true))
+        let (ps, chars) = lines(vm, &a)?;
+        Ok(pieces_array(vm, &a, ps, chars))
     });
     vm.def(string, "each_line", -1, each_line);
     vm.def(string, "chars", 0, |vm, a| {
@@ -151,7 +151,7 @@ pub fn define(vm: &mut Vm) {
                     let o = str_value_at(vm, &a, i)?;
                     let e = vm.enc_check(vm.recv(&a), o, a.top())?;
                     let (s, o) = (vm.recv_str(&a).b, vm.str(o).unwrap().b);
-                    s.starts_with(o) && e.head(s, o.len()) == o.len()
+                    s.starts_with(o) && e.ends_at(s, o.len())
                 }
             };
             if hit {
@@ -213,10 +213,9 @@ fn natives(vm: &mut Vm) {
         let val = str_value_at(vm, &a, 2)?;
         let r = vm.recv_mut(&a)?;
         let e = vm.enc_check(r, val, a.top())?;
-        let val = vm.str(val).unwrap().b.to_vec();
         let (from, to) = char_span(vm.recv_str(&a), i, n);
-        vm.with_string(r, |b| b.gap(from..to, val.len()).copy_from_slice(&val));
-        vm.heap.set_tag(r, Tag::new(e, CR_UNKNOWN));
+        let val = own(vm, val);
+        splice(vm, r, from..to, val, e);
         Ok(r)
     });
     vm.def_private(string, "__ord", 0, |vm, a| {
@@ -232,14 +231,22 @@ fn natives(vm: &mut Vm) {
         let c = if by_bytes(s) { s.b.iter().map(|b| *b as Ch).collect() } else { codes(s.b, s.enc())? };
         Ok(vm.new_array(c.into_iter().map(|c| Value::fixnum(c as i64).unwrap()).collect()))
     });
-    // `bytesplice(i, n, s)`, `s[from, len]` of it cut out already; whether byte `i` is at a character: `__at_char?`.
-    vm.def_private(string, "__bsplice", 3, |vm, a| {
+    // `bytesplice(i, n, s, from, len)`, all checked; whether byte `i` is at a character: `__at_char?`.
+    vm.def_private(string, "__bsplice", 5, |vm, a| {
+        let (i, n, from, len) = (num2long(vm, &a, 0)?, num2long(vm, &a, 1)?, num2long(vm, &a, 3)?, num2long(vm, &a, 4)?);
+        let val = str_value_at(vm, &a, 2)?;
         let r = vm.recv_mut(&a)?;
-        let e = vm.enc_check(r, vm.arg(&a, 2), a.top())?;
-        let (i, n) = (num2long(vm, &a, 0)? as usize, num2long(vm, &a, 1)? as usize);
-        let val = vm.str(vm.arg(&a, 2)).expect("a String").b.to_vec();
-        vm.with_string(r, |b| b.gap(i..i + n, val.len()).copy_from_slice(&val));
-        vm.heap.set_tag(r, Tag::new(e, CR_UNKNOWN));
+        // (the encoding is of the whole `s`)
+        let e = vm.enc_check(r, val, a.top())?;
+        let o = vm.str(val).expect("a String");
+        let part = (from.max(0) as usize).min(o.b.len())..(from.max(0) as usize).saturating_add(len.max(0) as usize).min(o.b.len());
+        let part = Own { b: o.b[part].to_vec(), tag: if from == 0 && len as usize == o.b.len() { o.tag } else { o.tag.part() } };
+        let s = vm.recv_str(&a);
+        let (from, to) = (i as usize, i.saturating_add(n) as usize);
+        if i < 0 || n < 0 || to > s.b.len() || !by_bytes(s) && [from, to].iter().any(|&x| s.enc().head(s.b, x) != x) {
+            return err(ClassId::INDEX_ERROR, format!("index {i} out of string"));
+        }
+        splice(vm, r, from..to, part, e);
         Ok(r)
     });
     vm.def_private(string, "__at_char?", 1, |vm, a| {
@@ -261,6 +268,14 @@ fn natives(vm: &mut Vm) {
         let e = if e.ascii_compat() { e } else { Enc::BINARY };
         Ok(vm.new_string_tagged(ClassId::STRING, text.as_bytes(), Tag::new(e, CR_ASCII)))
     });
+    // The character at byte `pos` of the receiver, or the byte that is of none (strscan.rb).
+    vm.def_private(string, "__piece", 1, |vm, a| {
+        let pos = num2long(vm, &a, 0)?;
+        let s = vm.recv_str(&a);
+        let Some(rest) = usize::try_from(pos).ok().and_then(|p| s.b.get(p..)).filter(|r| !r.is_empty()) else { return Ok(Value::NIL) };
+        let (from, n) = (pos as usize, s.enc().step(rest));
+        Ok(vm.new_string_part(ClassId::STRING, vm.recv(&a), from, from + n, false))
+    });
     // The MatchData of the whole receiver, which may be broken (strscan.rb).
     vm.def_private(string, "__whole_match", 0, |vm, a| Ok(crate::regexp_stub::whole_match(vm, &a)));
     // The bytes of `s` at byte `pos` of the receiver, whatever the two encodings (an IO's write).
@@ -281,6 +296,13 @@ fn natives(vm: &mut Vm) {
         });
         Ok(r)
     });
+    // The receiver, a number to read (`rb_must_asciicompat`).
+    vm.def_private(string, "__number", 0, |vm, a| {
+        must_ascii(vm, vm.recv(&a), a.top())?;
+        Ok(vm.recv(&a))
+    });
+    // `x.inspect` as a message has it (`rb_inspect`).
+    vm.def_private(ClassId::KERNEL, "__inspected", 1, |vm, a| crate::builtins::rb_inspect(vm, vm.arg(&a, 0), a.top()));
     // A text made by an interpolation, in US-ASCII as CRuby's formatted ones (`Time#to_s`).
     vm.def_private(ClassId::KERNEL, "__ascii", 1, |vm, a| {
         let s = vm.arg(&a, 0);
@@ -304,7 +326,7 @@ fn natives(vm: &mut Vm) {
         }
         let s = vm.recv_str(&a);
         let n = p.b.len();
-        let hit = s.b.starts_with(&p.b) && (!bad || s.is_broken() && e.head(s.b, n) == n);
+        let hit = s.b.starts_with(&p.b) && (!bad || s.is_broken() && e.ends_at(s.b, n));
         Ok(Value::fixnum(if hit { n as i64 } else { 0 }).unwrap())
     });
     vm.def_private(string, "__suffix", 1, |vm, a| {
@@ -320,7 +342,11 @@ fn natives(vm: &mut Vm) {
     vm.def_private(string, "__casecmp", 1, |vm, a| {
         let (x, y) = (vm.recv_str(&a), vm.str(vm.arg(&a, 0)).expect("a String"));
         let Some(e) = enc::compatible(x, y) else { return Ok(Value::NIL) };
-        let fold = |c: &[u8]| if c.len() == e.min_len() { c.to_ascii_lowercase() } else { c.to_vec() };
+        // (an ASCII character's number, and the bytes of another)
+        let fold = |c: &[u8]| match e.char_at(c) {
+            Some((c, _)) if c < 0x80 => (c as u8).to_ascii_lowercase() as i32,
+            _ => -1,
+        };
         let (mut p, mut q) = (e.pieces(x.b), e.pieces(y.b));
         let o = loop {
             match (p.next(), q.next()) {
@@ -328,16 +354,38 @@ fn natives(vm: &mut Vm) {
                 (None, _) => break -1,
                 (_, None) => break 1,
                 (Some(c), Some(d)) => {
-                    let (c, d) = (fold(c), fold(d));
-                    if c != d {
-                        let n = c.len().min(d.len());
-                        break c[..n].cmp(&d[..n]).then(c.len().cmp(&d.len())) as i64;
+                    let (i, k) = (fold(c), fold(d));
+                    let n = c.len().min(d.len());
+                    let o = if i >= 0 && k >= 0 { i.cmp(&k) } else { c[..n].cmp(&d[..n]).then(c.len().cmp(&d.len())) };
+                    if o.is_ne() {
+                        break o as i64;
                     }
                 }
             }
         };
         Ok(Value::fixnum(o).unwrap())
     });
+}
+
+/// The bytes `at` of String `s`, cut between characters, become `val`'s, and its encoding `e`.
+fn splice(vm: &mut Vm, s: Value, at: std::ops::Range<usize>, val: Own, e: Enc) {
+    // (known of both: it stays known, or a loop of `s[i] = x` would count all of `s` each time)
+    let cr = match (vm.heap.tag(s), val.tag) {
+        (x, y) if x.valid() && y.valid() => x.cr() & y.cr(),
+        _ => CR_UNKNOWN,
+    };
+    vm.with_string(s, |b| b.gap(at, val.b.len()).copy_from_slice(&val.b));
+    vm.heap.set_tag(s, Tag::new(e, cr));
+}
+
+/// A CompatibilityError if the encoding of String `s` is not ASCII compatible.
+pub(crate) fn must_ascii(vm: &mut Vm, s: Value, top: usize) -> Result<()> {
+    let e = vm.str(s).expect("a String").enc();
+    if e.ascii_compat() {
+        return Ok(());
+    }
+    let c = vm.encoding_class("CompatibilityError", top)?;
+    err(c, format!("ASCII incompatible encoding: {}", e.name()))
 }
 
 /// `s`'s bytes and tag become these.
@@ -408,13 +456,16 @@ fn char_spans(s: Str) -> Vec<(usize, usize)> {
     s.pieces().map(|p| { let from = at; at += p.len(); (from, at) }).collect()
 }
 
-/// Extended grapheme clusters (UAX 29); outside Unicode's encodings the characters, but "\r\n".
+/// Extended grapheme clusters (UAX 29); outside Unicode's encodings the characters.
 fn clusters(s: Str) -> Vec<(usize, usize)> {
+    if !s.enc().unicode() {
+        return char_spans(s);
+    }
     let mut out: Vec<(usize, usize)> = Vec::new();
     let (mut prev, mut state, mut at) = (None, uni::ClusterState::default(), 0);
     for p in s.pieces() {
         let c = s.enc().char_at(p).map_or(RAW, |c| c.0);
-        let class = if c & RAW != 0 || !s.enc().unicode() { if c < 0x20 { uni::CONTROL } else { 0 } } else { uni::cluster_class(c) };
+        let class = if c & RAW != 0 { 0 } else { uni::cluster_class(c) };
         let joined = prev.is_some_and(|(q, k)| (q, c) == (0x0d, 0x0a) || c & RAW == 0 && q & RAW == 0 && uni::joins(k, class, state));
         match out.last_mut() {
             Some(l) if joined => l.1 = at + p.len(),
@@ -534,6 +585,16 @@ fn edit(vm: &mut Vm, a: &Args, bang: bool, how: Edit) -> Result {
         Edit::Chomp => (0, match &sep {
             None if argc == 1 => b.len(),
             None => chomp_newline(b, e, true),
+            Some(sep) if sep.b.is_empty() && e.min_len() > 1 => {
+                let mut n = b.len();
+                loop {
+                    let k = chomp_newline(&b[..n], e, false);
+                    if k == n {
+                        break n;
+                    }
+                    n = k;
+                }
+            }
             Some(sep) if sep.b.is_empty() => {
                 // paragraph mode: every trailing "\n" or "\r\n"
                 let mut n = b.len();
@@ -639,12 +700,13 @@ fn each_line(vm: &mut Vm, a: Args) -> Result {
     if a.blk == NO_BLOCK {
         return enumerator(vm, &a, "each_line", Value::NIL);
     }
-    let ps = lines(vm, &a)?;
-    each_piece(vm, &a, ps, true)
+    let (ps, chars) = lines(vm, &a)?;
+    each_piece(vm, &a, ps, chars)
 }
 
-/// `lines(sep = "\n", chomp: false)`: nil as the separator is the whole string.
-fn lines(vm: &mut Vm, a: &Args) -> Result<Vec<(usize, usize)>> {
+/// `lines(sep = "\n", chomp: false)`: nil as the separator is the whole string.  And whether the
+/// lines end between characters: a broken separator may end in one.
+fn lines(vm: &mut Vm, a: &Args) -> Result<(Vec<(usize, usize)>, bool)> {
     // An Enumerator re-sends `chomp: true` as a plain trailing Hash (it keeps no keyword flag).
     let mut a = *a;
     a.kw |= a.argc > 0 && vm.hash(vm.arg(&a, a.argc - 1)).is_some();
@@ -656,7 +718,7 @@ fn lines(vm: &mut Vm, a: &Args) -> Result<Vec<(usize, usize)>> {
     let chomp = keyword_arg(vm, a, "chomp").truthy();
     let len = vm.recv_str(a).b.len();
     if argc == 1 && vm.arg(a, 0) == Value::NIL {
-        return Ok(vec![(0, len)]);
+        return Ok((vec![(0, len)], true));
     }
     let sep = if argc == 0 {
         let e = vm.recv_str(a).enc();
@@ -666,7 +728,7 @@ fn lines(vm: &mut Vm, a: &Args) -> Result<Vec<(usize, usize)>> {
         }
         Own { b, tag: Tag::new(e, CR_UNKNOWN) }
     } else if len == 0 {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), true));
     } else {
         let sep = own_arg(vm, a, 0)?;
         check_recv(vm, a, sep.str())?;
@@ -674,7 +736,7 @@ fn lines(vm: &mut Vm, a: &Args) -> Result<Vec<(usize, usize)>> {
     };
     let s = vm.recv_str(a);
     if sep.b.is_empty() {
-        return Ok(paragraphs(s.b, chomp));
+        return Ok((paragraphs(s.b, s.enc(), chomp), true));
     }
     let e = if s.tag.ascii() { Enc::BINARY } else { s.enc() };
     let newline = sep.b == b"\n" || argc == 0;
@@ -696,12 +758,19 @@ fn lines(vm: &mut Vm, a: &Args) -> Result<Vec<(usize, usize)>> {
         out.push((start, start + keep));
         start = end;
     }
-    Ok(out)
+    Ok((out, !sep.str().is_broken()))
 }
 
 /// The paragraphs of `s` (`lines("")`): each to the first empty line, which it keeps (not with
 /// `chomp`); the empty lines after that one are skipped.
-fn paragraphs(s: &[u8], chomp: bool) -> Vec<(usize, usize)> {
+fn paragraphs(s: &[u8], e: Enc, chomp: bool) -> Vec<(usize, usize)> {
+    let m = e.min_len();
+    if m > 1 {
+        // The same of the characters as bytes (one that is not ASCII is any other byte).
+        let at: Vec<usize> = e.pieces(s).scan(0, |i, p| { let x = *i; *i += p.len(); Some(x) }).chain([s.len()]).collect();
+        let t: Vec<u8> = e.pieces(s).map(|p| e.char_at(p).map_or(0xff, |(c, _)| if c < 0x80 { c as u8 } else { 0xff })).collect();
+        return paragraphs(&t, Enc::BINARY, chomp).into_iter().map(|(x, y)| (at[x], at[y])).collect();
+    }
     let newline = |i: usize| if s[i..].starts_with(b"\n") { 1 } else if s[i..].starts_with(b"\r\n") { 2 } else { 0 };
     let (mut out, mut start) = (Vec::new(), 0);
     while start < s.len() {

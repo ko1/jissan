@@ -5,7 +5,7 @@
 use crate::enc::{CR_UNKNOWN, Enc, Str, Tag};
 use crate::strings::{Own, own};
 use crate::vm_str::Builder;
-use crate::builtins::{inspect, operand_name};
+use crate::builtins::operand_name;
 use crate::insn::intern;
 use crate::value::{ClassId, Value};
 use crate::vm::{Args, Builtin, Result, Vm, err};
@@ -462,6 +462,7 @@ pub fn define(vm: &mut Vm) {
     vm.def(float, "to_f", 0, |vm, a| Ok(vm.recv(&a)));
     vm.def(ClassId::STRING, "to_f", 0, |vm, a| {
         // The longest decimal prefix (digits with single `_` between them), else 0.0.
+        crate::strings::must_ascii(vm, vm.recv(&a), a.top())?;
         let b = vm.string_bytes(vm.recv(&a)).unwrap();
         let mut t = String::new();
         let mut i = b.iter().position(|c| !c.is_ascii_whitespace()).unwrap_or(b.len());
@@ -1045,13 +1046,21 @@ fn sprintf(vm: &mut Vm, format: Str, base: usize, top: usize) -> Result<Builder>
             }
             b's' | b'p' => {
                 let v = get_arg!();
-                let s = if conv == b's' { crate::builtins::to_s(vm, v, top)? } else { inspect(vm, v, top)? };
+                let s = if conv == b's' { crate::builtins::to_s(vm, v, top)? } else { crate::builtins::rb_inspect(vm, v, top)? };
                 let s = vm.str(s).unwrap();
                 let (e, tag) = (s.enc(), s.tag.part());
                 let bytes = match spec.prec {
                     Some(p) => &s.b[..crate::strings::char_span(s, 0, p).1],
                     None => s.b,
                 };
+                // (the whole String has to go with what is there, and says the encoding)
+                if bytes.len() < s.b.len() {
+                    let Some(t) = crate::enc::append_tag(out.str(), Str { b: s.b, tag }) else {
+                        let x = out.tag.enc();
+                        return vm.incompatible(x, e, top);
+                    };
+                    out.tag = Tag::new(t.enc(), if out.tag.valid() { out.tag.cr() } else { CR_UNKNOWN });
+                }
                 let r = if e.ascii_compat() { let b = spec.pad(bytes, e); out.push(Str { b: &b, tag }) } else { out.push(Str { b: bytes, tag }) };
                 if let Err((x, y)) = r {
                     return vm.incompatible(x, y, top);

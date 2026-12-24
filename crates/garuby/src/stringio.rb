@@ -126,9 +126,14 @@ class StringIO
       @pos = @string.bytesize if @append
       # (converted, unless one of the two is only bytes)
       unless s.ascii_only? || (e = @string.encoding) == s.encoding || e == Encoding::BINARY || s.encoding == Encoding::BINARY || e == Encoding::US_ASCII
-        s = s.encode(e)
+        begin
+          s = s.encode(e)
+        rescue EncodingError
+          # (not converted: a US-ASCII one goes as it is)
+          raise Encoding::CompatibilityError, "incompatible character encodings: #{e} and #{s.encoding}" unless s.encoding == Encoding::US_ASCII
+        end
       end
-      if @pos == @string.bytesize && @string.encoding != Encoding::BINARY && s.encoding != Encoding::BINARY && Encoding.compatible?(@string, s)
+      if @pos == @string.bytesize && @string.encoding != Encoding::BINARY && s.encoding != Encoding::BINARY
         @string << s
       else
         @string.__send__(:__bput, @pos, s)
@@ -195,7 +200,7 @@ class StringIO
       if len == 0
         s = ""
       elsif @pos >= @string.bytesize
-        outbuf&.replace("")
+        outbuf&.clear
         return nil
       else
         s = bs(@pos, len).b

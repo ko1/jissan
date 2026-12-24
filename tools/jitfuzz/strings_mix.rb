@@ -5,7 +5,9 @@ module JitFuzz
   # encodings, ASCII only, of several bytes a character, broken or empty (docs/encoding.md).  What
   # the header says of a String (its encoding, its coderange) goes through the fast paths of `+`,
   # `<<`, `==`, interpolation, `size` and `[]` from one operation to the next: a wrong one shows in a
-  # later `size`, `valid_encoding?` or `ascii_only?`, or in whether two Strings go together.
+  # later `size`, `valid_encoding?` or `ascii_only?`, or in whether two Strings go together; and each
+  # String shown is compared with one made anew of its bytes (`STALE`).  No `lines` of a broken separator: after it
+  # CRuby's own marks are wrong.
   class StringsMix
     LITS = ['"ab"', '"é"', '"aé"', '""', '"あい"', '"\xff"', '"\xe3\x81"', '"\x82"', '"a\xffb"', '"0"', '"\u{1f600}"'].freeze
     TURNS = [45, 70, 100].freeze
@@ -34,7 +36,7 @@ module JitFuzz
     def value(d = 0)
       return pk(var, var, lit) if d > 1
       x = value(d + 1)
-      case @r.rand(24)
+      case @r.rand(27)
       when 0, 1, 2 then "(#{x} + #{value(d + 1)})"
       when 3, 4 then "\"\#{#{x}}#{pk('', '-', 'é')}\#{#{value(d + 1)}}\""
       when 5 then "\"k\#{i}\#{#{x}}\""
@@ -53,6 +55,9 @@ module JitFuzz
       when 19 then "#{x}.to_sym.to_s"
       when 20 then "(\"%s|%s\" % [#{x}, #{value(d + 1)}])"
       when 21 then "#{x}.chars.last.to_s"
+      when 23 then "#{x}.lines(#{pk('"a"', '"é"', '""')}).last.to_s"
+      when 24 then "#{x}.#{pk('partition', 'rpartition')}(#{pk('"a"', '"é"', '/./')})[#{pk(0, 1, 2)}]"
+      when 25 then "#{x}.#{pk('delete_prefix', 'delete_suffix', 'delete', 'squeeze', 'chomp')}(#{pk('"a"', '"é"', '"\xe3"', '"b"')})"
       when 22 then "#{x}.split(#{pk('""', '"a"', '/a/')}).first.to_s"
       else x
       end
@@ -66,11 +71,11 @@ module JitFuzz
       when 6 then "log << (#{value} == #{value}) << (#{var} <=> #{var})"
       when 7 then "log << #{var}.size << #{value}.size"
       when 8 then "log << h[#{value}]; h[#{value}] = i"
-      when 9 then "#{v} = #{v}.dup; #{v}.setbyte(0, #{pk('0x61', '0xc3', '0xa9', '0xff')}) unless #{v}.empty?"
+      when 9 then "#{v} = #{v}.dup; #{v}.setbyte(#{pk(0, -1)}, #{pk('0x61', '0xc3', '0xa9', '0xff')}) unless #{v}.empty?"
       when 10 then "#{v} = #{v}.dup; #{v}[#{pk('0', '0, 1', '-1', '0, 0', '1..')}] = #{value}"
       when 11 then "log << #{var}.#{pk('index', 'include?', 'start_with?', 'end_with?', 'eql?', 'casecmp', 'count')}(#{value})"
       when 12 then "log << (#{var} =~ #{pk('/a/', '/é/', '/./', '/\w+/', '/[^a]/', '/\xff/n')})"
-      when 13 then "#{v} = #{v}.dup; #{v}.#{pk('clear', 'concat("x", "é")', 'force_encoding("UTF-8")', 'force_encoding("BINARY")', 'insert(0, "é")', 'prepend("a")', 'chop!', 'upcase!', 'replace("é")')}"
+      when 13 then "#{v} = #{v}.dup; #{v}.#{pk('clear', 'concat("x", "é")', 'force_encoding("UTF-8")', 'force_encoding("BINARY")', 'insert(0, "é")', 'prepend("a")', 'chop!', 'upcase!', 'replace("é")', '<< 200', 'bytesplice(0, 1, "é")', 'insert(-1, "\x81")')}"
       when 14 then "if #{pk("#{var}.ascii_only?", "#{var}.valid_encoding?", 'i.odd?', "#{var} == #{var}")}\n#{body(d + 1)}else\n#{body(d + 1)}end"
       when 15 then "#{var}.each_char { |x| #{v} = #{pk('x', "#{v} + x", '"é#{x}"')} }"
       else "2.times do |j|\n#{body(d + 1)}end"
@@ -82,7 +87,14 @@ module JitFuzz
 
     def generate
       @out << "# jitfuzz seed=#{@seed} family=strings_mix"
-      @out << "def show(x) = x.is_a?(String) ? [x.b[0, 40], x.encoding.to_s, x.size, x.bytesize, x.valid_encoding?, x.ascii_only?].inspect : x.inspect"
+      @out << <<~'RUBY'.chomp
+        def seen(s) = [s.valid_encoding?, s.ascii_only?, s.size, s.hash, (s.upcase rescue 0), (s =~ /[a\xff]/n rescue 0), (s + "é" rescue 0)]
+        def stale(x)
+          f = x.bytes.pack("C*").force_encoding(x.encoding)
+          " STALE" unless f == x && seen(f) == seen(x)
+        end
+        def show(x) = x.is_a?(String) ? "#{[x.b[0, 40], x.encoding.to_s, x.size, x.bytesize, x.valid_encoding?, x.ascii_only?].inspect}#{stale(x)}" : x.inspect
+      RUBY
       n = @r.rand(1..2)
       n.times do |k|
         @out << "def m#{k}(a, b, i, log, h)\nc = #{lit}\nd = #{lit}\n#{Array.new(@r.rand(2..4)) { body(0) }.join}[a, b, c, d]\nend"

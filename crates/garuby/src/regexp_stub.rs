@@ -30,8 +30,6 @@ pub const MULTILINE: u8 = 4;
 pub const FIXED: u8 = 16;
 /// `/../n`
 pub const NOENC: u8 = 32;
-/// `Regexp.new(pieces, options)` of a literal with interpolations: an Array (compile.rs).
-pub const PIECES: u8 = 64;
 
 // ---------------------------------------------------------------- the engine
 
@@ -156,6 +154,19 @@ fn fold(c: char) -> char {
         (Some(l), None) => l,
         _ => c,
     }
+}
+
+/// Where the text `a..b` of `s`, in any case, ends if it is at `pos` too: by characters.
+fn same_text(s: Sub, mut a: usize, b: usize, mut pos: usize) -> Option<usize> {
+    while a < b {
+        let ((x, n), (y, k)) = (decode(s, a)?, decode(s, pos)?);
+        // (a byte that is no character is only itself)
+        if fold(x) != fold(y) || x == char::REPLACEMENT_CHARACTER && s.b[a..a + n] != s.b[pos..pos + k] {
+            return None;
+        }
+        (a, pos) = (a + n, pos + k);
+    }
+    Some(pos)
 }
 
 fn upper(c: char) -> char {
@@ -811,18 +822,13 @@ impl Prog {
                     if a == UNSET || b == UNSET || a > b {
                         false
                     } else {
-                        let group = &s[a..b];
-                        let hit = if *ic {
-                            let (x, y) = (String::from_utf8_lossy(group).to_lowercase(), s.get(pos..pos + group.len()).map(|t| String::from_utf8_lossy(t).to_lowercase()));
-                            y.is_some_and(|y| x == y)
-                        } else {
-                            s.get(pos..pos + group.len()) == Some(group)
-                        };
-                        if hit {
-                            pos += group.len();
+                        // The end of the same text at `pos`, if it is there.
+                        let end = if *ic { same_text(sub, a, b, pos) } else { s[pos..].starts_with(&s[a..b]).then(|| pos + b - a) };
+                        if let Some(end) = end {
+                            pos = end;
                             pc += 1;
                         }
-                        hit
+                        end.is_some()
                     }
                 }
                 Inst::Look { neg, end } => {
@@ -972,8 +978,9 @@ fn compile_cached(src: Str, flags: u8) -> Result<Re> {
             }
             Err(e) => {
                 let shown = String::from_utf8(expr_bytes(src, Enc::UTF8)).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+                let opts: String = [(MULTILINE, 'm'), (IGNORECASE, 'i'), (EXTENDED, 'x')].iter().filter(|o| flags & o.0 != 0).map(|o| o.1).collect();
                 return match e {
-                    ParseError::Syntax(m) => err(ClassId::REGEXP_ERROR, format!("{m}: /{shown}/")),
+                    ParseError::Syntax(m) => err(ClassId::REGEXP_ERROR, format!("{m}: /{shown}/{opts}")),
                     ParseError::Unsupported(m) => err(ClassId::NOT_IMPLEMENTED_ERROR, format!("Regexp stopgap does not support {m}: /{shown}/")),
                 };
             }
@@ -1031,7 +1038,9 @@ fn preprocess(s: &[u8], e: Enc, flags: u8) -> PResult<(Vec<u8>, Option<Enc>)> {
             _ => None,
         }
     };
-    let (mut i, mut in_class) = (0, false);
+    // `in_class`: how many `[` are open; `extended`: the option x of each open group.
+    let (mut i, mut in_class) = (0, 0usize);
+    let mut extended = vec![flags & EXTENDED != 0];
     while i < s.len() {
         let Some(n) = e.precise_len(&s[i..]) else { return syntax("invalid multibyte character") };
         if n > 1 || s[i] >= 0x80 {
@@ -1041,18 +1050,40 @@ fn preprocess(s: &[u8], e: Enc, flags: u8) -> PResult<(Vec<u8>, Option<Enc>)> {
             continue;
         }
         // What is in a comment is not looked at (`(?#..)`, and `# ..` with the option x).
-        if s[i..].starts_with(b"(?#") && !in_class && let Some(k) = s[i..].iter().position(|c| *c == b')') {
+        if s[i..].starts_with(b"(?#") && in_class == 0 && let Some(k) = s[i..].iter().position(|c| *c == b')') {
             out.extend_from_slice(b"(?#)");
             i += k + 1;
             continue;
         }
-        if s[i] == b'#' && !in_class && flags & EXTENDED != 0 {
+        if s[i] == b'#' && in_class == 0 && extended.last() == Some(&true) {
             i += s[i..].iter().position(|c| *c == b'\n').map_or(s.len() - i, |k| k + 1);
             out.extend_from_slice(b"(?#)");
             continue;
         }
         if s[i] != b'\\' || i + 1 == s.len() {
-            in_class = s[i] == b'[' || in_class && s[i] != b']';
+            match s[i] {
+                b'[' => in_class += 1,
+                b']' => in_class = in_class.saturating_sub(1),
+                b'(' if in_class == 0 => {
+                    // `(?x-i:..)` is a group with other options, `(?x)` changes those of the one it is in.
+                    let x = extended.last() == Some(&true);
+                    let opts = s[i + 1..].strip_prefix(b"?").map_or(&[][..], |r| &r[..r.iter().take_while(|c| c.is_ascii_lowercase() || **c == b'-').count()]);
+                    let on = opts.split(|c| *c == b'-').next().is_some_and(|o| o.contains(&b'x'));
+                    let off = opts.iter().position(|c| *c == b'-').is_some_and(|p| opts[p..].contains(&b'x'));
+                    let new = (x || on) && !off;
+                    match s.get(i + 2 + opts.len()) {
+                        Some(b')') if !opts.is_empty() => {
+                            // (its `)` closes nothing)
+                            *extended.last_mut().expect("a group") = new;
+                            extended.push(new);
+                        }
+                        Some(b':') if !opts.is_empty() => extended.push(new),
+                        _ => extended.push(x),
+                    }
+                }
+                b')' if in_class == 0 && extended.len() > 1 => { extended.pop(); }
+                _ => {}
+            }
             out.push(s[i]);
             i += 1;
             continue;
@@ -1193,7 +1224,8 @@ fn prepare(vm: &mut Vm, re: &Re, s: Str, top: usize) -> Result<Enc> {
     if cr == enc::CR_BROKEN {
         return crate::strings::broken(e);
     }
-    let ascii = cr == CR_ASCII;
+    // (CR_VALID may be ASCII too: `"é"[0, 0]`)
+    let ascii = s.is_ascii();
     if re.enc == e || ascii && re.enc == Enc::US_ASCII {
         return Ok(if ascii { Enc::BINARY } else { e });
     }
@@ -1343,6 +1375,8 @@ fn subject(vm: &Vm, v: Value) -> Result<Option<Own>> {
         return Ok(None);
     }
     if vm.str(v).is_some() {
+        // (counted once, not at each match)
+        vm.heap.coderange(v);
         return Ok(Some(own(vm, v)));
     }
     if let Kind::Symbol(s) = v.kind() {
@@ -1576,16 +1610,22 @@ pub fn define(vm: &mut Vm) {
             return new_regexp(vm, src, flags);
         }
         let flags = if a.argc > 1 { flags_arg(vm, vm.arg(&a, 1))? } else { 0 };
-        if vm.array(x).is_some() && a.argc == 2 && vm.arg(&a, 1).is_fixnum() && vm.arg(&a, 1).as_fixnum() & PIECES as i64 != 0 {
-            let src = dynamic_source(vm, x, flags, a.top())?;
-            return new_regexp(vm, src, flags);
-        }
         vm.str_arg(&a, 0)?;
         let src = own(vm, x);
         new_regexp(vm, src, flags)
     };
     vm.def(meta, "new", -1, new);
     vm.def(meta, "compile", -1, new);
+    // A literal with interpolations: the Strings of its pieces, and the flags (compile.rs).
+    vm.def_private(meta, "__dynamic", 2, |vm, a| {
+        let x = vm.arg(&a, 0);
+        if !vm.array(x).is_some_and(|x| x.iter().all(|&s| vm.str(s).is_some())) {
+            return err(ClassId::TYPE_ERROR, "not the pieces of a regexp");
+        }
+        let flags = flags_arg(vm, vm.arg(&a, 1))?;
+        let src = dynamic_source(vm, x, flags, a.top())?;
+        new_regexp(vm, src, flags)
+    });
     let escape: Builtin = |vm, a| {
         let s = match vm.arg(&a, 0).kind() {
             Kind::Symbol(sym) => crate::builtins::sym_own(sym),

@@ -2,7 +2,7 @@
 //! (`Args`); after anything that may run Ruby code (a call, `yield`) it reads them again, and it
 //! keeps other heap values in `Vm::roots` across such calls (vm.rs, docs/gc.md).
 
-use crate::enc::{CR_ASCII, CR_UNKNOWN, CR_VALID, Enc, RAW, Str, Tag};
+use crate::enc::{CR_ASCII, CR_BROKEN, CR_UNKNOWN, CR_VALID, Enc, RAW, Str, Tag};
 use crate::vm_str::Builder;
 use crate::hash::RHash;
 use crate::heap::{ExceptionData, Kind as HeapKind};
@@ -471,7 +471,10 @@ fn kernel(vm: &mut Vm) {
         }
         let name = match vm.arg(&a, 0).kind() {
             Kind::Symbol(s) => s,
-            _ => intern(&vm.str_arg(&a, 0)?),
+            _ => {
+                vm.str_arg(&a, 0)?;
+                vm.intern_string(vm.arg(&a, 0))?
+            }
         };
         let all = a.argc == 2 && vm.arg(&a, 1).truthy();
         if vm.lookup_entry(vm.class_of(vm.recv(&a)), name).is_none() {
@@ -1189,22 +1192,26 @@ fn attr(vm: &mut Vm, a: &Args, reader: bool, writer: bool) -> Result {
 }
 
 /// The names `private` and the others are given: Symbols or Strings, or one Array of them.
-fn visibility_names(vm: &Vm, a: &Args) -> Result<Vec<Sym>> {
+fn visibility_names(vm: &mut Vm, a: &Args) -> Result<Vec<Sym>> {
     if a.argc == 1
         && let Some(names) = vm.array(vm.arg(a, 0))
     {
-        return names.iter().map(|&n| name_of(vm, n)).collect();
+        return names.to_vec().into_iter().map(|n| name_of(vm, n)).collect();
     }
     (0..a.argc).map(|i| vm.name_arg(a, i)).collect()
 }
 
-fn name_of(vm: &Vm, v: Value) -> Result<Sym> {
+fn name_of(vm: &mut Vm, v: Value) -> Result<Sym> {
     match v.kind() {
         Kind::Symbol(s) => Ok(s),
-        _ => match vm.string_bytes(v) {
-            Some(b) => Ok(intern(&text_or_raw(b))),
-            None => err(ClassId::TYPE_ERROR, format!("{} is not a symbol nor a string", inspect_plain(vm, v))),
-        },
+        _ if vm.str(v).is_some() => {
+            // (looked up, not made: a broken US-ASCII one is no name)
+            if vm.heap.coderange(v) == CR_BROKEN {
+                return vm.broken_name(v);
+            }
+            vm.intern_string(v)
+        }
+        _ => err(ClassId::TYPE_ERROR, format!("{} is not a symbol nor a string", inspect_plain(vm, v))),
     }
 }
 
@@ -1527,6 +1534,7 @@ fn string(vm: &mut Vm) {
             return err(ClassId::TYPE_ERROR, format!("can't convert {} into Integer", operand_name(vm, x)));
         };
         let text = String::from_utf8_lossy(b).into_owned();
+        crate::strings::must_ascii(vm, x, a.top())?;
         let t = text.trim_matches(|c: char| c.is_ascii_whitespace());
         let (neg, t) = match t.strip_prefix('-') {
             Some(r) => (true, r),
@@ -1593,9 +1601,10 @@ fn string(vm: &mut Vm) {
             return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..1)", a.argc));
         }
         let base = if a.argc == 1 { int_at(vm, &a, 0)? } else { 10 };
-        if !(2..=36).contains(&base) {
+        if base != 0 && !(2..=36).contains(&base) {
             return err(ClassId::ARGUMENT_ERROR, format!("invalid radix {base}"));
         }
+        crate::strings::must_ascii(vm, vm.recv(&a), a.top())?;
         let s = String::from_utf8_lossy(vm.string_bytes(vm.recv(&a)).unwrap()).into_owned();
         let t = s.trim_start();
         let (neg, t) = match t.as_bytes().first() {
@@ -1605,12 +1614,28 @@ fn string(vm: &mut Vm) {
         };
         // A prefix that matches the base is skipped (`"0x1f".to_i(16)`).
         let low = t.to_ascii_lowercase();
-        let t = match (base, low.get(..2)) {
-            (16, Some("0x")) | (2, Some("0b")) | (8, Some("0o")) => &t[2..],
-            _ => t,
+        // Base 0 takes the prefix's.
+        let (base, t) = match (base, low.get(..2)) {
+            (0 | 16, Some("0x")) => (16, &t[2..]),
+            (0 | 2, Some("0b")) => (2, &t[2..]),
+            (0 | 8, Some("0o")) => (8, &t[2..]),
+            (0 | 10, Some("0d")) => (10, &t[2..]),
+            (0, _) if low.starts_with('0') => (8, t),
+            (0, _) => (10, t),
+            _ => (base, t),
         };
-        let end = t.char_indices().take_while(|&(_, c)| c.to_digit(36).is_some_and(|d| (d as i64) < base)).map(|(i, c)| i + c.len_utf8()).last().unwrap_or(0);
-        match crate::bigint::BigInt::parse(&t[..end], base as u32) {
+        // (a single `_` may be between two digits)
+        let mut digits = String::new();
+        let digit = |c: &u8| (*c as char).to_digit(36).is_some_and(|d| (d as i64) < base);
+        let b = t.as_bytes();
+        for (i, c) in b.iter().enumerate() {
+            if digit(c) {
+                digits.push(*c as char);
+            } else if *c != b'_' || i == 0 || b[i - 1] == b'_' || !b.get(i + 1).is_some_and(digit) {
+                break;
+            }
+        }
+        match crate::bigint::BigInt::parse(&digits, base as u32) {
             Some(n) => Ok(vm.new_integer(if neg { n.neg() } else { n })),
             None => Ok(Value::fixnum(0).unwrap()),
         }
@@ -1668,8 +1693,12 @@ fn string(vm: &mut Vm) {
         if start < 0 || start > n || len < 0 {
             return Ok(Value::NIL);
         }
-        let end = start.saturating_add(len).min(n);
-        Ok(vm.new_string_part(ClassId::STRING, vm.recv(&a), start as usize, end as usize, (start, end) == (0, n)))
+        let (start, end) = (start as usize, start.saturating_add(len).min(n) as usize);
+        // (what is known of a UTF-8 text stays known if the cut is between characters: a scan by pieces)
+        let s = vm.recv_str(&a);
+        let head = |i: usize| s.b.get(i).is_none_or(|c| c & 0xc0 != 0x80);
+        let chars = s.enc() == Enc::UTF8 && head(start) && head(end) || (start, end) == (0, s.b.len());
+        Ok(vm.new_string_part(ClassId::STRING, vm.recv(&a), start, end, chars))
     });
     vm.def(string, "empty?", 0, |vm, a| Ok(Value::bool(vm.string_bytes(vm.recv(&a)).unwrap().is_empty())));
     fn eql(vm: &mut Vm, a: Args) -> Result {
@@ -1732,7 +1761,7 @@ fn string(vm: &mut Vm) {
         Ok(s)
     });
     // The codepoint `x` (an Integer) after the text `out` (rb_str_concat): a byte over 127 makes a US-ASCII one BINARY.
-    fn push_code(out: &mut Builder, x: Value, broken: bool) -> Result<()> {
+    fn push_code(out: &mut Builder, x: Value, broken: impl Fn() -> bool) -> Result<()> {
         if !x.is_fixnum() {
             return err(ClassId::RANGE_ERROR, "bignum out of char range");
         }
@@ -1742,13 +1771,21 @@ fn string(vm: &mut Vm) {
         if e == Enc::BINARY || e == Enc::US_ASCII && c > 127 {
             let Ok(b) = u8::try_from(c) else { return err(ClassId::RANGE_ERROR, format!("{c} out of char range")) };
             out.b.push(b);
-            // (a broken one stays as it is, as in CRuby)
-            out.tag = Tag::new(if broken { e } else { Enc::BINARY }, CR_UNKNOWN);
+            out.tag = if c < 0x80 && out.tag.ascii() {
+                Tag::new(e, CR_ASCII)
+            } else if e == Enc::US_ASCII && broken() {
+                // (a broken one stays as it is, as in CRuby)
+                Tag::new(e, CR_BROKEN)
+            } else {
+                Tag::new(Enc::BINARY, CR_VALID)
+            };
             return Ok(());
         }
         let b = crate::strings::chr(c, e)?;
         out.b.extend_from_slice(&b);
-        out.tag = Tag::new(e, if c < 0x80 && out.tag.ascii() { CR_ASCII } else { CR_UNKNOWN });
+        // (known: it stays known, or a loop of them would count the whole text at each)
+        let one = if c < 0x80 { CR_ASCII } else { e.scan(&b) };
+        out.tag = Tag::new(e, if out.tag.valid() && one & CR_VALID != 0 && e.ascii_compat() { out.tag.cr() & one } else { CR_UNKNOWN });
         Ok(())
     }
     // `s << x`
@@ -1757,7 +1794,7 @@ fn string(vm: &mut Vm) {
         if vm.is_integer(x) {
             let t = vm.heap.tag(vm.recv(a));
             let mut out = Builder { b: Vec::new(), tag: t };
-            push_code(&mut out, x, vm.recv_str(a).is_broken())?;
+            push_code(&mut out, x, || vm.heap.coderange(vm.recv(a)) == CR_BROKEN)?;
             let s = vm.recv_mut(a)?;
             vm.with_string(s, |bytes| bytes.extend_from_slice(&out.b));
             vm.heap.set_tag(s, out.tag);
@@ -1783,7 +1820,7 @@ fn string(vm: &mut Vm) {
         for i in 0..a.argc {
             let x = vm.arg(&a, i);
             if vm.is_integer(x) {
-                push_code(&mut all, x, false)?;
+                push_code(&mut all, x, || false)?;
             } else {
                 let x = str_value_at(vm, &a, i)?;
                 crate::strings::add(vm, &mut all, x, a.top())?;
@@ -2711,6 +2748,10 @@ fn module_const_get(vm: &mut Vm) {
             return const_get_or_missing(vm, c, &n, inherit, true, a.top());
         }
         let path = vm.str_arg(&a, 0)?;
+        if vm.str(vm.arg(&a, 0)).is_some_and(|s| s.enc() != Enc::UTF8 && !s.is_ascii()) {
+            // (every constant that is not ASCII has a name in UTF-8)
+            return err(ClassId::NAME_ERROR, format!("wrong constant name {path}"));
+        }
         let wrong = || err(ClassId::NAME_ERROR, format!("wrong constant name {path}"));
         let (mut m, rest, mut first) = match path.strip_prefix("::") {
             Some(r) => (Value::class(ClassId::OBJECT), r, false),
@@ -3046,6 +3087,7 @@ pub(crate) fn time_stub(vm: &mut Vm) {
     // Encoding (encoding.rb) loads at the first class method or constant, or `String#encoding` (`encoding_stubs`).
     vm.new_class(ClassId::OBJECT, intern("EncodingError"), Some(ClassId::STANDARD_ERROR), false);
     let enc = vm.new_class(ClassId::OBJECT, intern("Encoding"), Some(ClassId::OBJECT), false);
+    vm.encoding = Some(enc);
     let sc = vm.singleton_class(Value::class(enc)).expect("Encoding has a singleton class");
     vm.def_private(sc, "method_missing", -1, |vm, a| {
         let Kind::Symbol(name) = vm.arg(&a, 0).kind() else { return err(ClassId::ARGUMENT_ERROR, "no method name given") };
@@ -3081,7 +3123,7 @@ fn encoding_load(vm: &mut Vm, a: &Args, name: Sym, skip: usize) -> Result {
 #[inline(never)]
 pub(crate) fn load_encoding(vm: &mut Vm, top: usize) -> Result<()> {
     vm.make_lazy_classes();
-    let class = vm.classes[ClassId::OBJECT.0 as usize].constants[&intern("Encoding")];
+    let class = Value::class(vm.encoding.expect("made by make_lazy_classes"));
     let sc = vm.singleton_class(class)?;
     if !vm.methods.contains_key(&(sc, intern("const_missing"))) {
         return Ok(());
@@ -3106,13 +3148,10 @@ pub(crate) fn to_enc(vm: &mut Vm, v: Value, top: usize) -> Result<Enc> {
     let loaded = load_encoding(vm, top);
     let v = vm.pop_root();
     loaded?;
-    let class = vm.classes[ClassId::OBJECT.0 as usize].constants[&intern("Encoding")];
+    let class = Value::class(vm.encoding.expect("made by make_lazy_classes"));
     let i = vm.send(class, intern("__index"), &[v], top)?;
     Ok(Enc::at(i.as_fixnum() as usize).expect("an encoding's number"))
 }
-
-/// The bytes of a name as a text: those that are no UTF-8 as escapes.
-fn text_or_raw(b: &[u8]) -> String { crate::vm_str::text(Str { b, tag: Tag::UTF8 }) }
 
 /// The methods that make the first Complex: each loads complex.rb (which redefines them all) and calls itself again.
 fn complex_stubs(vm: &mut Vm) {
@@ -3226,7 +3265,16 @@ pub(crate) fn ext_natives(vm: &mut Vm) {
     // setbyte(index, byte) with the index checked in ext.rb.
     vm.def_private(ClassId::STRING, "__setbyte", 2, |vm, a| {
         let (i, b) = (vm.arg(&a, 0).as_fixnum() as usize, vm.arg(&a, 1).as_fixnum() as u8);
-        vm.heap.string_mut(vm.recv(&a)).expect("not a String")[i] = b;
+        let s = vm.recv(&a);
+        let t = vm.heap.tag(s);
+        let Some(x) = vm.heap.string_mut(s).expect("not a String").get_mut(i) else {
+            return err(ClassId::INDEX_ERROR, format!("index {i} out of string"));
+        };
+        *x = b;
+        // (an ASCII text stays one: a loop of them does not count it again at each)
+        if t.ascii() && b < 0x80 {
+            vm.heap.set_tag(s, t);
+        }
         Ok(Value::NIL)
     });
     // exit!: no at_exit, no ensure.
@@ -4032,7 +4080,7 @@ fn warning(vm: &mut Vm) {
         let c = keyword_arg(vm, &a, "category");
         if c.truthy() {
             let c = match vm.string_bytes(c) {
-                Some(b) => Value::symbol(intern(&text_or_raw(b))),
+                Some(_) => Value::symbol(vm.intern_string(c)?),
                 None => c,
             };
             if !matches!(c.kind(), Kind::Symbol(_)) {
@@ -4223,15 +4271,7 @@ impl Vm<'_> {
     }
 
     /// Argument `i` as a name: a Symbol or a String.
-    pub(crate) fn name_arg(&self, a: &Args, i: usize) -> Result<Sym> {
-        match self.arg(a, i).kind() {
-            Kind::Symbol(s) => Ok(s),
-            _ => match self.string_bytes(self.arg(a, i)) {
-                Some(b) => Ok(intern(&text_or_raw(b))),
-                None => err(ClassId::TYPE_ERROR, format!("{} is not a symbol nor a string", inspect_plain(self, self.arg(a, i)))),
-            },
-        }
-    }
+    pub(crate) fn name_arg(&mut self, a: &Args, i: usize) -> Result<Sym> { name_of(self, self.arg(a, i)) }
 }
 
 /// SystemCallError and the Errno classes File.binread can give (Linux values); made here because each
@@ -4604,7 +4644,7 @@ fn case_conv(vm: &Vm, a: &Args, kind: u8) -> Result<Vec<u8>> {
     if st.is_broken() {
         return err(ClassId::ARGUMENT_ERROR, "input string invalid");
     }
-    let s: String = if e == Enc::UTF8 { String::from_utf8(st.b.to_vec()).expect("valid UTF-8") } else { e.chars(st.b).filter_map(char::from_u32).collect() };
+    let s: String = if e == Enc::UTF8 { std::str::from_utf8(st.b).map_err(|_| ()).or_else(|()| err(ClassId::ARGUMENT_ERROR, "input string invalid"))?.to_owned() } else { e.chars(st.b).filter_map(char::from_u32).collect() };
     let out: String = match kind {
         0 => s.to_uppercase(),
         1 => s.to_lowercase(),
@@ -4717,6 +4757,25 @@ pub(crate) fn inspect(vm: &mut Vm, v: Value, top: usize) -> Result {
     if vm.string_bytes(s).is_some() { Ok(s) } else { to_s(vm, s, top) }
 }
 
+/// `inspect`, and what is in another encoding than its is escaped (`rb_inspect`).
+pub(crate) fn rb_inspect(vm: &mut Vm, v: Value, top: usize) -> Result {
+    let s = inspect(vm, v, top)?;
+    let res = vm.inspect_enc();
+    match vm.str(s).and_then(|s| escaped(s, res)) {
+        Some(t) => Ok(vm.new_text(t)),
+        None => Ok(s),
+    }
+}
+
+/// `s` escaped (`rb_str_escape`: what `inspect` escapes, but for the quotes), if it is not ASCII and not of `res`.
+pub(crate) fn escaped(s: Str, res: Enc) -> Option<String> {
+    if s.enc() == res || s.is_ascii() {
+        return None;
+    }
+    let t = string_inspect(s, res);
+    Some(t[1..t.len() - 1].replace("\\\"", "\"").replace("\\\\", "\\"))
+}
+
 /// `#<Foo:0x000...>`: the address-like part is made of the object's id (CRuby shows the address, 16 hex digits).
 pub(crate) fn addr_to_s(vm: &Vm, v: Value) -> String {
     if !v.is_object() {
@@ -4744,7 +4803,7 @@ fn object_inspect(vm: &mut Vm, v: Value, top: usize) -> Result<String> {
     let mut parts = Vec::new();
     for n in names {
         let x = vm.get_ivar(vm.ec.roots[vm.ec.roots.len() - 1], n);
-        let s = match inspect(vm, x, top) {
+        let s = match rb_inspect(vm, x, top) {
             Ok(s) => s,
             Err(e) => {
                 vm.pop_root();

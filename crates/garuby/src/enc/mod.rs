@@ -378,6 +378,13 @@ impl Enc {
         })
     }
 
+    /// A character of `s` ends before byte `i` (`at_char_right_boundary`): one starts there, or the
+    /// one before is whole.
+    pub fn ends_at(self, s: &[u8], i: usize) -> bool {
+        let h = self.head(s, i);
+        h == i || h + self.step(&s[h..]) == i
+    }
+
     /// Where the character that has byte `i` of `s` starts (`rb_enc_left_char_head`).
     pub fn head(self, s: &[u8], i: usize) -> usize {
         if i >= s.len() || self.single() || self.ascii_compat() && s[i] < 0x80 && matches!(self.kind(), Utf8 | EucJp | Euc2 | EucTw | Cesu8 | Mule) {

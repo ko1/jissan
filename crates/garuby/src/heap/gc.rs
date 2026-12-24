@@ -187,6 +187,8 @@ impl Collector {
                     self.scan_values(rd(a + INDEXED_PTR), rd::<Value>(a + INDEXED_LEN).as_len(), marking);
                 } else if h.kind == Kind::String as u8 {
                     // (nothing to trace; its `words` has the encoding in it)
+                    #[cfg(any(debug_assertions, feature = "gc_check"))]
+                    super::object::check_string(a);
                     words = INDEXED_BYTES / 8;
                 } else if h.flags & EXTERNAL != 0 {
                     let ops = external_index(h.kind).and_then(|k| self.ops[k]).expect("an external object of no type");

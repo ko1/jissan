@@ -280,11 +280,12 @@ class String
 
   def setbyte(i, b)
     __check_frozen
-    i = Integer(i)
+    i = __iconv(i)
+    c = Integer === b ? b : __iconv(b)
+    __check_frozen
     n = bytesize
     raise IndexError, "index #{i} out of string" if i >= n || i < -n
-    i += n if i < 0
-    __setbyte(i, Integer(b) & 0xff)
+    __setbyte(i < 0 ? i + n : i, c & 0xff)
     b
   end
 
@@ -339,7 +340,10 @@ class String
       i = a < 0 ? a + size : a
       raise IndexError, "negative length #{len}" if len && len < 0
       val = __sconv(val)
-      raise IndexError, "index #{a} out of string" if i < 0 || i > size
+      if i < 0 || i > size
+        self + val # (a CompatibilityError comes first)
+        raise IndexError, "index #{a} out of string"
+      end
       __splice(i, len || 1, val)
     when Range
       s = __range_end(a.begin || 0)
@@ -445,7 +449,7 @@ class String
   def chr = byteslice(0, 0) + (self[0] || "")
 
   def oct
-    s = b.strip.delete("_")
+    s = __number.b.sub(/\A\s+/, "").delete("_")
     neg = s.start_with?("-")
     s = s.sub(/\A[-+]/, "")
     base = 8
@@ -496,7 +500,31 @@ class String
     raise IndexError, "offset #{pos} does not land on character boundary" unless __at_char?(pos)
     pos
   end
-  private :__byte_pos
+
+  # The bytes `r` names, for `bytesplice`.
+  def __byte_range(r)
+    raise TypeError, "wrong argument type #{__tname(r)} (expected Range)" unless r.is_a?(Range)
+    b = r.begin ? __iconv(r.begin) : 0
+    e = r.end ? __iconv(r.end) : -1
+    t = bytesize
+    b += t if b < 0
+    raise RangeError, "#{r} out of range" if b < 0 || b > t
+    e += t if e < 0
+    e += 1 unless r.exclude_end? && r.end
+    e = t if e > t
+    [b, e > b ? e - b : 0]
+  end
+
+  # `len` bytes from `i`, inside the String and between characters (`str_check_beg_len`).
+  def __byte_span(i, len)
+    raise IndexError, "negative length #{len}" if len < 0
+    t = bytesize
+    raise IndexError, "index #{i} out of string" if i > t || i < -t
+    i += t if i < 0
+    len = t - i if len > t - i
+    [__byte_pos(i), __byte_pos(i + len) - i]
+  end
+  private :__byte_pos, :__byte_range, :__byte_span
 
   def byteindex(pat, pos = 0)
     pos = __iconv(pos)
@@ -523,41 +551,18 @@ class String
     n = a.size
     raise ArgumentError, "wrong number of arguments (given #{n}, expected 2..5)" if n < 2 || n > 5
     raise ArgumentError, "wrong number of arguments (given #{n}, expected 2, 3, or 5)" if n == 4
-    span = lambda do |s, i, len|
-      if len.nil?
-        raise TypeError, "wrong argument type #{__tname(i)} (expected Range)" unless i.is_a?(Range)
-        b = i.begin ? __iconv(i.begin) : 0
-        e = i.end ? __iconv(i.end) : -1
-        t = s.bytesize
-        b += t if b < 0
-        raise RangeError, "#{i} out of range" if b < 0 || b > t
-        e += t if e < 0
-        e += 1 unless i.exclude_end? && i.end
-        e = t if e > t
-        i, len = b, e > b ? e - b : 0
-      else
-        i, len = __iconv(i), __iconv(len)
-        raise IndexError, "negative length #{len}" if len < 0
-        t = s.bytesize
-        raise IndexError, "index #{i} out of string" if i > t || i < -t
-        i += t if i < 0
-        len = t - i if len > t - i
-      end
-      s.__send__(:__byte_pos, i)
-      s.__send__(:__byte_pos, i + len)
-      [i, len]
-    end
     if n == 2 || n == 3 && !a[0].is_a?(Integer)
+      i, len = __byte_range(a[0])
       val = __sconv(a[1])
-      i, len = span.(self, a[0], nil)
-      from = span.(val, a[2], nil) if n == 3
+      from = val.__send__(:__byte_range, a[2]) if n == 3
     else
+      i, len = __iconv(a[0]), __iconv(a[1])
       val = __sconv(a[2])
-      i, len = span.(self, a[0], a[1])
-      from = span.(val, a[3], a[4]) if n == 5
+      from = [__iconv(a[3]), __iconv(a[4])] if n == 5
     end
-    val = val.byteslice(*from) if from
-    __bsplice(i, len, val)
+    # (after every conversion: one may have changed either String)
+    i, len = __byte_span(i, len)
+    __bsplice(i, len, val, *(from ? val.__send__(:__byte_span, *from) : [0, val.bytesize]))
   end
 
   def append_as_bytes(*objs)
@@ -656,7 +661,7 @@ class String
   end
 
   def hex
-    s = b.strip
+    s = __number.b.sub(/\A\s+/, "")
     neg = s.start_with?("-")
     s = s.sub(/\A[-+]/, "")
     s = s.sub(/\A0[xX]/, "")
@@ -675,6 +680,8 @@ class Symbol
   def downcase = to_s.downcase.to_sym
   def capitalize = to_s.capitalize.to_sym
   def swapcase = to_s.swapcase.to_sym
+  def casecmp(o) = Symbol === o ? to_s.casecmp(o.to_s) : nil
+  def casecmp?(o) = Symbol === o ? to_s.casecmp?(o.to_s) : nil
   def [](*a) = to_s[*a]
 end
 

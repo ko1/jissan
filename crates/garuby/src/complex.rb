@@ -114,6 +114,8 @@ class Complex < Numeric
 
     # String#to_c (strict: nil unless all of s is a Complex).
     def __parse(s, strict)
+      s = s.__send__(:__number).b
+      return nil if strict && s.include?("\0")
       s = s.strip if strict
       s = s.lstrip
       n = s.size

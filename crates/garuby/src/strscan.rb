@@ -85,7 +85,8 @@ class StringScanner
 
   def getch
     return (@m = nil) if eos?
-    c = rest[/\A./m]
+    # (by bytes: the character at the position, or the byte that is of none)
+    c = @string.__send__(:__piece, @pos)
     __set_literal(c)
     @pos += c.bytesize
     c

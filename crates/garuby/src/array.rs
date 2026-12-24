@@ -1098,11 +1098,8 @@ impl Pieces {
             return Ok(());
         }
         let res = vm.inspect_enc();
-        let s = vm.str(v).unwrap();
-        if s.enc() != res && !s.is_ascii() {
-            // (`rb_str_escape`: what `inspect` escapes, but for the quotes)
-            let t = crate::builtins::string_inspect(s, res);
-            let v = vm.new_text(t[1..t.len() - 1].replace("\\\"", "\"").replace("\\\\", "\\"));
+        if let Some(t) = crate::builtins::escaped(vm.str(v).unwrap(), res) {
+            let v = vm.new_text(t);
             return self.piece(vm, v, top);
         }
         self.piece(vm, v, top)

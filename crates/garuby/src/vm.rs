@@ -794,6 +794,8 @@ pub struct Vm<'p> {
     pub(crate) any_private_consts: bool,
     /// Time, Dir and Random are made (at the first reference, `lazy_names`).
     lazy_made: bool,
+    /// Encoding, once it is made (`make_lazy_classes`).
+    pub(crate) encoding: Option<ClassId>,
     ext_loaded: bool,
     /// late.rb is loaded: a stub kept by an alias (lazy.rb `SUPER_METHODS`) does not load it again.
     pub(crate) late_loaded: bool,
@@ -882,6 +884,7 @@ impl<'p> Vm<'p> {
             out,
             any_private_consts: false,
             lazy_made: false,
+            encoding: None,
             ext_loaded: false,
             late_loaded: false,
             pack_loaded: false,

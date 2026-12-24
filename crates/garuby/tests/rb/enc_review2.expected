@@ -1,0 +1,65 @@
+ascii part: [nil, ["a_b", "UTF-8", true, 3], true, 0]
+no warning: [0, nil, true, ["", "UTF-8", true, 0]]
+prefix: [[true, false, ["\x81", "ASCII-8BIT", true, 1], ["a\x81", "ASCII-8BIT", true, 2]], [false, false, ["a\x81", "ASCII-8BIT", true, 2], ["a\x81", "ASCII-8BIT", true, 2]], [false, false, ["a\x81", "ASCII-8BIT", true, 2], ["a\x81", "ASCII-8BIT", true, 2]], [false, false, ["a\x81", "ASCII-8BIT", true, 2], ["a\x81", "ASCII-8BIT", true, 2]], [false, false, ["a\x81", "ASCII-8BIT", true, 2], ["a\x81", "ASCII-8BIT", true, 2]], [false, false, ["\xE3\x81\x82\x81", "ASCII-8BIT", true, 4], ["\xE3\x81\x82\x81", "ASCII-8BIT", true, 4]], [true, false, ["\x81", "ASCII-8BIT", true, 1], ["\xE3\x81\x82\x81", "ASCII-8BIT", true, 4]], [false, false, ["\xE3\x81\x82\x81", "ASCII-8BIT", true, 4], ["\xE3\x81\x82\x81", "ASCII-8BIT", true, 4]], [false, false, ["\xE3\x81\x82\x81", "ASCII-8BIT", true, 4], ["\xE3\x81\x82\x81", "ASCII-8BIT", true, 4]], [false, false, ["\xE3\x81\x82\x81", "ASCII-8BIT", true, 4], ["\xE3\x81\x82\x81", "ASCII-8BIT", true, 4]], [false, false, ["\xE3\x81\xE3x", "ASCII-8BIT", true, 4], ["\xE3\x81\xE3x", "ASCII-8BIT", true, 4]], [false, false, ["\xE3\x81\xE3x", "ASCII-8BIT", true, 4], ["\xE3\x81\xE3x", "ASCII-8BIT", true, 4]], [true, false, ["\x81\xE3x", "ASCII-8BIT", true, 3], ["\xE3\x81\xE3x", "ASCII-8BIT", true, 4]], [false, false, ["\xE3\x81\xE3x", "ASCII-8BIT", true, 4], ["\xE3\x81\xE3x", "ASCII-8BIT", true, 4]], [true, false, ["\xE3x", "ASCII-8BIT", true, 2], ["\xE3\x81\xE3x", "ASCII-8BIT", true, 4]], [false, false, ["\x80\x80", "ASCII-8BIT", true, 2], ["\x80\x80", "ASCII-8BIT", true, 2]], [false, false, ["\x80\x80", "ASCII-8BIT", true, 2], ["\x80\x80", "ASCII-8BIT", true, 2]], [false, false, ["\x80\x80", "ASCII-8BIT", true, 2], ["\x80\x80", "ASCII-8BIT", true, 2]], [true, false, ["\x80", "ASCII-8BIT", true, 1], ["\x80\x80", "ASCII-8BIT", true, 2]], [false, false, ["\x80\x80", "ASCII-8BIT", true, 2], ["\x80\x80", "ASCII-8BIT", true, 2]], [false, false, ["\xE3\x81\x82", "ASCII-8BIT", true, 3], ["\xE3\x81\x82", "ASCII-8BIT", true, 3]], [true, true, ["", "ASCII-8BIT", true, 0], ["", "ASCII-8BIT", true, 0]], [false, false, ["\xE3\x81\x82", "ASCII-8BIT", true, 3], ["\xE3\x81\x82", "ASCII-8BIT", true, 3]], [false, false, ["\xE3\x81\x82", "ASCII-8BIT", true, 3], ["\xE3\x81\x82", "ASCII-8BIT", true, 3]], [false, false, ["\xE3\x81\x82", "ASCII-8BIT", true, 3], ["\xE3\x81\x82", "ASCII-8BIT", true, 3]]]
+Integer: nil
+Integer 16: nil
+Float: nil
+Rational: nil
+Complex: nil
+to: [12, 12.0, 18, 10, (12/1), (12+0i)]
+Integer: nil
+Integer 16: nil
+Float: nil
+Rational: nil
+Complex: nil
+to: [0, 0.0, 0, 0, (0/1), (0+0i)]
+Integer: nil
+Integer 16: nil
+Float: nil
+Rational: nil
+Complex: nil
+to: [1, 1.0, 1, 1, (1/1), (1+0i)]
+Integer: 12
+Integer 16: 18
+Float: 12.0
+Rational: (12/1)
+Complex: (12+0i)
+to: [12, 12.0, 18, 10, (12/1), (12+0i)]
+Integer: 31
+Integer 16: 31
+Float: 31.0
+Rational: nil
+Complex: nil
+to: [0, 0.0, 31, 31, (0/1), (0+0i)]
+Integer: 12
+Integer 16: 18
+Float: 12.0
+Rational: (12/1)
+Complex: (12+0i)
+to: [12, 12.0, 18, 10, (12/1), (12+0i)]
+message: ArgumentError: invalid value for Integer(): "12\xFF"
+message c: ArgumentError: invalid value for convert(): "1\xFF"
+to_i: Encoding::CompatibilityError: ASCII incompatible encoding: UTF-16LE
+to_f: Encoding::CompatibilityError: ASCII incompatible encoding: UTF-16LE
+to_r: Encoding::CompatibilityError: ASCII incompatible encoding: UTF-16LE
+to_c: Encoding::CompatibilityError: ASCII incompatible encoding: UTF-16LE
+hex: Encoding::CompatibilityError: ASCII incompatible encoding: UTF-16LE
+oct: Encoding::CompatibilityError: ASCII incompatible encoding: UTF-16LE
+Integer: Encoding::CompatibilityError: ASCII incompatible encoding: UTF-16LE
+Float: Encoding::CompatibilityError: ASCII incompatible encoding: UTF-16LE
+Rational: Encoding::CompatibilityError: ASCII incompatible encoding: UTF-16LE
+Complex: Encoding::CompatibilityError: ASCII incompatible encoding: UTF-16LE
+hex: [0, 11, -11, 0, 7]
+format: [false, ArgumentError]
+format %d: false
+format %.1s: [["a", "ASCII-8BIT", true, 1], ["\xC3\xA9", "UTF-8", true, 1], ["\xC3\xA9a", "UTF-8", true, 2], Encoding::CompatibilityError, ["", "ASCII-8BIT", true, 0]]
+clusters: [[["\r", "ASCII-8BIT", true, 1], ["\n", "ASCII-8BIT", true, 1], ["\xFF", "ASCII-8BIT", true, 1]], [["\r", "US-ASCII", true, 1], ["\n", "US-ASCII", true, 1]], [["\r\n", "UTF-8", true, 2], ["\xC3\xA9", "UTF-8", true, 1]]]
+aset: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+bytesplice: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+lines wide: [[["\n\x00\n\x00", "UTF-16LE", true, 2], ["a", "UTF-16LE", false, 1], ["\n\x00\n\x00a", "UTF-32BE", false, 2]], [["a", "UTF-16LE", false, 1], ["a", "UTF-32BE", false, 1]], [["\n\x00\x00", "UTF-16LE", false, 2], ["\n\x00\x00", "UTF-32BE", false, 1]]]
+StringIO: ["a\xC3\xA9", "UTF-8", true, 2]
+StringIO 2: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and UTF-16LE
+StringIO 3: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and US-ASCII
+StringIO 4: [nil, ["", "ASCII-8BIT", true, 0]]
+x: [["(?=(?-x)a #b) c", "ASCII-8BIT", true, 15], ["(?=(?-x)a #b)", "ASCII-8BIT", true, 13], ["(?=(?-x)a #b)\n(?=c)", "ASCII-8BIT", true, 19], ["(?x: a # \xC3\xA9)\n )\xC3\xA9", "ASCII-8BIT", true, 17], ["end pattern with unmatched parenthesis: /(?<n>a # (\n)(?=b)(?-x)#(c/x", "ASCII-8BIT", true, 68], ["[[:space:]#\xC3\xA9]", "ASCII-8BIT", true, 14], ["a#(\n(b)", "ASCII-8BIT", true, 7], ["end pattern with unmatched parenthesis: /(?x-i:a #) \n)#(/", "ASCII-8BIT", true, 57]]
+x match: [0, 0, 0]

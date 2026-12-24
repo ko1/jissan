@@ -114,12 +114,12 @@ fn bytes_hash(b: &[u8]) -> u64 {
     mix(h)
 }
 
-/// A String's hash: equal Strings may be of two encodings only if they are ASCII.
+/// A String's hash: equal Strings may be of two encodings only if they are ASCII or empty.
 /// (`Object#hash` drops the low bits.)
 #[inline]
 fn str_hash(s: Str) -> u64 {
     let h = bytes_hash(s.b);
-    if s.enc() == Enc::UTF8 || s.is_ascii() { h } else { h ^ (s.enc().0 as u64) << 8 }
+    if s.enc() == Enc::UTF8 || s.b.is_empty() || s.is_ascii() { h } else { h ^ (s.enc().0 as u64) << 8 }
 }
 
 impl Vm<'_> {
@@ -274,7 +274,7 @@ impl Vm<'_> {
             return Ok(crate::enc::equal(x, y));
         }
         if let (Some(x), Some(y)) = (self.heap.external::<RegexpData>(a), self.heap.external::<RegexpData>(b)) {
-            return Ok(x.source == y.source && x.flags == y.flags);
+            return Ok(x.source == y.source && x.enc == y.enc && x.flags == y.flags);
         }
         if let (Some(x), Some(y)) = (self.array(a), self.array(b)) {
             if x.len() != y.len() {
@@ -639,7 +639,7 @@ pub fn define(vm: &mut Vm) {
             return Ok(vm.arg(&a, 1));
         }
         let k = vm.arg(&a, 0);
-        let s = vm.send(k, intern("inspect"), &[], a.top())?;
+        let s = crate::builtins::rb_inspect(vm, k, a.top())?;
         err(ClassId::KEY_ERROR, format!("key not found: {}", String::from_utf8_lossy(vm.string_bytes(s).unwrap_or(b"?"))))
     });
     let has: Builtin = |vm, a| {

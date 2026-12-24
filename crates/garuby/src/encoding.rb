@@ -255,9 +255,35 @@ class String
       r = dup.force_encoding(enc.list[to])
       return invalid && from == to && !args.empty? || invalid && args.empty? ? r.scrub(opts[:replace]) : r
     end
+    # UTF-16 and UTF-32: the big endian one after a byte order mark, or what the mark says.
+    if %w[UTF-16 UTF-32].include?(enc.list[from].name)
+      name = enc.list[from].name
+      big, little = name == "UTF-16" ? ["\xFE\xFF".b, "\xFF\xFE".b] : ["\0\0\xFE\xFF".b, "\xFF\xFE\0\0".b]
+      r = b
+      return __encode_from(r.byteslice(big.size..), "#{name}BE", to, opts) if r.start_with?(big)
+      return __encode_from(r.byteslice(little.size..), "#{name}LE", to, opts) if r.start_with?(little)
+      return "".dup.force_encoding(enc.list[to]) if r.empty?
+      n = big.size
+      head = r.byteslice(0, n)
+      kind = [nil, r.size < n ? 2 : 1, 0, head, ""]
+      raise enc.__send__(:__conversion_error, kind, from, to)
+    end
+    if %w[UTF-16 UTF-32].include?(enc.list[to].name)
+      name = enc.list[to].name
+      r = __encode(["#{name}BE", src], opts).b
+      return (r.empty? ? r : (name == "UTF-16" ? "\xFE\xFF".b : "\0\0\xFE\xFF".b) << r).force_encoding(name)
+    end
     s = self
     # (by bytes: what is broken is the conversion's to say)
     own = Encoding.__send__(:__enc_of, self)
+    if decorated && !(own.ascii_compatible? && enc.list[from].ascii_compatible?)
+      # By UTF-8, where the text is ASCII compatible.
+      plain = opts.reject { |k, _| %i[universal_newline crlf_newline cr_newline lf_newline newline xml].include?(k) }
+      s = __encode([Encoding::UTF_8, src], plain)
+      s = s.__encode([Encoding::UTF_8], { newline: newline, xml: xml }.compact)
+      plain[:fallback] = ->(c) { "&#x#{c.ord.to_s(16).upcase};" } if xml
+      return s.__encode([enc.list[to]], plain)
+    end
     if own.ascii_compatible?
       s = s.b.gsub(/\r\n?/, "\n").force_encoding(own) if newline == :universal || newline == :lf
       s = s.__xml(xml) if xml
@@ -305,13 +331,15 @@ class String
     end
   end
 
+  private def __encode_from(s, name, to, opts) = s.force_encoding(name).__encode([Encoding.list[to]], opts)
+
   def __xml(how)
     # (by bytes: a broken String is escaped too)
     r = b.gsub(/[&<>]/, "&" => "&amp;", "<" => "&lt;", ">" => "&gt;")
     r = "\"".b << r.gsub("\"", "&quot;") << "\"" if how == :attr
     r.force_encoding(Encoding.__send__(:__enc_of, self))
   end
-  protected :__xml, :__convert
+  protected :__xml, :__convert, :__encode
 
   def scrub(repl = nil, &blk)
     raise ArgumentError, "both of block and replacement given" if blk && !repl.nil?
