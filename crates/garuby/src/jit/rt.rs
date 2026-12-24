@@ -478,6 +478,14 @@ impl<'p> Vm<'p> {
             DIRECT_CONST => self.get_constant(code, base, top, pc),
             DIRECT_YIELD => self.invoke_block_op(code, base, top, pc),
             DIRECT_BUILTIN => self.send_builtin(code, base, top, pc),
+            // (a receiver that is no object may need `opt_float`)
+            DIRECT_BINARY
+                if let op = code.ops[pc - 1].get().unfused()
+                    && let Op::OptPlus(_, a, ..) | Op::OptEq(_, a, ..) | Op::OptNeq(_, a, ..) = op
+                    && self.ec.regs[base + a as usize].is_object() =>
+            {
+                self.opt_str(op, base, top)
+            }
             _ => self.other_op(code, base, top, pc),
         };
         self.jit_done(r, depth)
@@ -505,14 +513,17 @@ impl<'p> Vm<'p> {
         let r = self.ec.regs[base + recv as usize];
         let class = if r.is_object() { self.heap.class(r) } else { self.class_of(r) };
         let c = &self.caches[site as usize];
-        if c.fast == 1 && c.serial == self.serial && c.class == class && let m @ Method::Builtin(..) = c.method {
+        if c.fast == 1 && c.serial == self.serial && c.class == class && let Method::Builtin(f, arity, owner, mid) = c.method {
             let args = &code.pool[c.args as usize..][..c.nargs as usize];
             self.reserve(top + 1 + args.len())?;
             for (i, a) in args.iter().enumerate() {
                 self.ec.regs[top + 1 + i] = self.ec.regs[base + a.index()];
             }
             self.ec.regs[top] = r;
-            let v = self.invoke(m, Args { at: top, argc: args.len(), blk: NO_BLOCK, kw: false })?;
+            let a = Args { at: top, argc: args.len(), blk: NO_BLOCK, kw: false };
+            #[cfg(any(debug_assertions, feature = "gc_check"))]
+            self.gc_point_regs(a.at, a.top());
+            let v = self.invoke_builtin(f, arity, owner, mid, a)?;
             self.ec.regs[base + d as usize] = v;
             return Ok(false);
         }
@@ -1715,11 +1726,7 @@ impl<'p> Vm<'p> {
 
     /// `jit_profile` of an op on two Strings that `opt_str` did without its send.
     #[inline(always)]
-    pub(crate) fn jit_saw_other(&mut self, op: Op) {
-        if let Some(site) = op.binary_site() {
-            self.jit_record(site, crate::jit::SAW_OTHER);
-        }
-    }
+    pub(crate) fn jit_saw_other(&mut self, site: u32) { self.jit_record(site, crate::jit::SAW_OTHER) }
 
     /// `jit_profile` of a Fixnum and a flonum (or two flonums, for an operator that is not
     /// `==` or `!=`): for `==` and `!=`, a Fixnum that a double holds (comparing the doubles

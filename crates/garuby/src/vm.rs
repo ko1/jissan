@@ -3505,29 +3505,7 @@ impl<'p> Vm<'p> {
                 self.enter_func(id, owner, mid, cref, a, 0, ENTRY)?;
                 self.run()
             }
-            Method::Builtin(f, arity, owner, mid) => {
-                self.push_frame(Frame { func: NO_FUNC, base: a.at as u32, pc: 0, dst: 0, blk: a.blk, own: NO_BLOCK, cref: 0, flags: BUILTIN, method: (owner, mid), home: 0 })?;
-                // Its receiver and arguments are roots while it runs.
-                let outer = std::mem::replace(&mut self.ec.sp, a.top());
-                let r = if arity >= 0 { Self::check_arity(a.argc, arity as u32, arity as u32).and_then(|()| f(self, a)) } else { f(self, a) };
-                self.ec.sp = outer;
-                // A checking build: what a builtin returns is current (a value kept across a GC
-                // point would be caught only where it is followed, or as "a stale root").
-                if let Ok(v) = r && !self.heap.is_current(v) {
-                    panic!("{} returned a stale reference {:#x}", self.method_label(owner, mid), v.raw());
-                }
-                let r = match r {
-                    // The backtrace from where it was raised: here, unless it is `raise` or the
-                    // default `method_missing` (CRuby pops its frame), which are not in it.
-                    Err(mut e) if e.jump.is_none() && e.backtrace.is_empty() => {
-                        self.fill_backtrace(&mut e, mid == self.raise_sym || mid == self.missing_sym);
-                        Err(e)
-                    }
-                    r => r,
-                };
-                self.ec.frames.pop();
-                r
-            }
+            Method::Builtin(f, arity, owner, mid) => self.invoke_builtin(f, arity, owner, mid, a),
             Method::AttrReader(name) => {
                 Self::check_arity(a.argc, 0, 0)?;
                 Ok(self.get_ivar(self.ec.regs[a.at], name))
@@ -3542,6 +3520,32 @@ impl<'p> Vm<'p> {
             Method::Missing(mid, why) => self.invoke_missing(mid, why, a),
             Method::Undef | Method::ZSuper => unreachable!("a call of an entry that is not a method"),
         }
+    }
+
+    /// `invoke` of `Method::Builtin`.
+    #[inline(always)]
+    fn invoke_builtin(&mut self, f: Builtin, arity: i32, owner: ClassId, mid: Sym, a: Args) -> Result {
+        self.push_frame(Frame { func: NO_FUNC, base: a.at as u32, pc: 0, dst: 0, blk: a.blk, own: NO_BLOCK, cref: 0, flags: BUILTIN, method: (owner, mid), home: 0 })?;
+        // Its receiver and arguments are roots while it runs.
+        let outer = std::mem::replace(&mut self.ec.sp, a.top());
+        let r = if arity >= 0 { Self::check_arity(a.argc, arity as u32, arity as u32).and_then(|()| f(self, a)) } else { f(self, a) };
+        self.ec.sp = outer;
+        // A checking build: what a builtin returns is current (a value kept across a GC
+        // point would be caught only where it is followed, or as "a stale root").
+        if let Ok(v) = r && !self.heap.is_current(v) {
+            panic!("{} returned a stale reference {:#x}", self.method_label(owner, mid), v.raw());
+        }
+        let r = match r {
+            // The backtrace from where it was raised: here, unless it is `raise` or the
+            // default `method_missing` (CRuby pops its frame), which are not in it.
+            Err(mut e) if e.jump.is_none() && e.backtrace.is_empty() => {
+                self.fill_backtrace(&mut e, mid == self.raise_sym || mid == self.missing_sym);
+                Err(e)
+            }
+            r => r,
+        };
+        self.ec.frames.pop();
+        r
     }
 
     /// `invoke` of `Method::Proc`: its Proc as a lambda with the receiver as self, given the
@@ -5079,6 +5083,8 @@ impl<'p> Vm<'p> {
             Op::InvokeBlock(.., false) => self.invoke_block_op(code, base, top, pc),
             Op::Enter(n) if n >= crate::code::ENTER_JIT => self.enter_jit((n - crate::code::ENTER_JIT) as usize),
             Op::Enter(_) => self.count_op(code, pc),
+            Op::ConcatStrings(..) => self.concat_strings(code, base, top, pc),
+            Op::ToS(..) => self.op_to_s(code, base, top, pc),
             _ => self.other_op(code, base, top, pc),
         }
     }
@@ -5149,7 +5155,7 @@ impl<'p> Vm<'p> {
     /// itself, whose builtin is not redefined; the others go to `opt_send`.
     #[inline(never)]
     fn opt_str(&mut self, op: Op, base: usize, top: usize) -> Result<bool> {
-        let (Op::OptPlus(d, a, b, _) | Op::OptEq(d, a, b, _) | Op::OptNeq(d, a, b, _)) = op else { unreachable!("no String case") };
+        let (Op::OptPlus(d, a, b, site) | Op::OptEq(d, a, b, site) | Op::OptNeq(d, a, b, site)) = op else { unreachable!("no String case") };
         let (r, x) = (self.ec.regs[base + a as usize], self.ec.regs[base + b as usize]);
         let bop = op.binary_op().expect("a binary op");
         if r.is_object()
@@ -5163,12 +5169,61 @@ impl<'p> Vm<'p> {
                 _ => Value::bool(s != t),
             };
             if self.jit.opts.on {
-                self.jit_saw_other(op);
+                self.jit_saw_other(site.get());
             }
             self.ec.regs[base + d as usize] = v;
             return Ok(false);
         }
         self.opt_send(op, base, top)
+    }
+
+    /// `concat_strings`: the literals of the template `t` between the Strings in the registers
+    /// `pool[start..][..len]`.  Not in `other_op`, as `op_to_s`: they use few of its registers.
+    #[inline(never)]
+    fn concat_strings(&mut self, code: &Code, base: usize, _top: usize, pc: usize) -> Result<bool> {
+        let Op::ConcatStrings(d, start, len, t) = code.ops[pc - 1].get() else { unreachable!("not concat_strings") };
+        let parts = &code.pool[start as usize..][..len.get() as usize];
+        let mut lits = self.strings[t as usize];
+        // The template is a length (4 bytes) and the bytes before, between and after the parts.
+        let mut n = lits.len() - 4 * (parts.len() + 1);
+        for a in parts {
+            n += self.heap.string(self.ec.regs[base + a.index()]).expect("a part of an interpolation that is not a String").len();
+        }
+        // The parts are read after the collection, if there is one: they are in registers.
+        if self.heap.due(Heap::string_bytes(n)) {
+            self.collect(ClassId::STRING, &mut ());
+        }
+        let regs = &self.ec.regs;
+        let s = self.heap.new_string_filled(ClassId::STRING, n, |f| {
+            for a in parts {
+                let (n, rest) = lits.split_first_chunk::<4>().expect("a template");
+                let (l, rest) = rest.split_at(u32::from_le_bytes(*n) as usize);
+                f.bytes(l);
+                f.string(regs[base + a.index()]);
+                lits = rest;
+            }
+            f.bytes(&lits[4..]);
+        });
+        self.ec.regs[base + d as usize] = s;
+        Ok(false)
+    }
+
+    /// `to_s`: a part of an interpolation as a String.
+    #[inline(never)]
+    fn op_to_s(&mut self, code: &Code, base: usize, top: usize, pc: usize) -> Result<bool> {
+        let Op::ToS(d, v) = code.ops[pc - 1].get() else { unreachable!("not to_s") };
+        let x = self.ec.regs[base + v as usize];
+        let s = if self.string_bytes(x).is_some() {
+            x
+        } else if let Some(s) = self.to_s_fast(x) {
+            s
+        } else {
+            self.set_pc(pc);
+            let s = self.send(x, crate::insn::TO_S, &[], top)?;
+            if self.string_bytes(s).is_some() { s } else { self.new_string(self.any_to_s(self.ec.regs[base + v as usize]).into_bytes()) }
+        };
+        self.ec.regs[base + d as usize] = s;
+        Ok(false)
     }
 
     /// `opt_ltlt` on an Array (the builtin's push) and on a String; the others go to `opt_send`.  Not in `run`:
@@ -5414,47 +5469,9 @@ impl<'p> Vm<'p> {
                 }
                 (d, s)
             }
-            Op::ConcatStrings(d, start, len, t) => {
-                let parts = &pool[start as usize..(start + len.get()) as usize];
-                let mut lits = self.strings[t as usize];
-                // The template is a length (4 bytes) and the bytes before, between and after the parts.
-                let mut len = lits.len() - 4 * (parts.len() + 1);
-                for a in parts {
-                    len += self.heap.string(reg!(a.0)).expect("a part of an interpolation that is not a String").len();
-                }
-                // The parts are read after the collection, if there is one: they are in registers.
-                if self.heap.due(Heap::string_bytes(len)) {
-                    self.collect(ClassId::STRING, &mut ());
-                }
-                let regs = &self.ec.regs;
-                let s = self.heap.new_string_filled(ClassId::STRING, len, |f| {
-                    let mut lit = |f: &mut crate::heap::Filler| {
-                        let (n, rest) = lits.split_first_chunk::<4>().expect("a template");
-                        let (l, rest) = rest.split_at(u32::from_le_bytes(*n) as usize);
-                        if !l.is_empty() {
-                            f.bytes(l);
-                        }
-                        lits = rest;
-                    };
-                    lit(f);
-                    for a in parts {
-                        f.string(regs[base + a.index()]);
-                        lit(f);
-                    }
-                });
-                (d, s)
-            }
-            Op::ToS(d, v) => {
-                let x = reg!(v);
-                if self.string_bytes(x).is_some() {
-                    (d, x)
-                } else if let Some(s) = self.to_s_fast(x) {
-                    (d, s)
-                } else {
-                    let s = self.send(x, crate::insn::TO_S, &[], top)?;
-                    if self.string_bytes(s).is_some() { (d, s) } else { (d, self.new_string(self.any_to_s(reg!(v)).into_bytes())) }
-                }
-            }
+            // `opt_op` sends these two to their functions itself.
+            Op::ConcatStrings(..) => return self.concat_strings(code, base, top, pc),
+            Op::ToS(..) => return self.op_to_s(code, base, top, pc),
             Op::Intern(d, v) => {
                 let name = String::from_utf8_lossy(self.string_bytes(reg!(v)).expect("intern of something that is not a String"));
                 (d, Value::symbol(intern(&name)))
