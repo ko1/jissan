@@ -11,7 +11,7 @@ false
 3
 ArgumentError
 "important"
-0
+true
 Errno::ENOENT
 epipe Errno::EPIPE
 alive

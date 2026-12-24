@@ -54,7 +54,7 @@ Dir.mktmpdir do |dir|
     p File.read("keep")
     n = Dir.children("/proc/self/fd").size
     50.times { begin; system("true", out: "x", bogus: 1); rescue ArgumentError; end }
-    p Dir.children("/proc/self/fd").size - n
+    p Dir.children("/proc/self/fd").size <= n  # (fewer: a collection closed some of before)
   end
 end
 

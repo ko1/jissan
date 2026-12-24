@@ -179,7 +179,7 @@
 1 builtins.rs caller: `r` new_string
 1 builtins.rs case_bang: `s` set
 1 builtins.rs check_funcall: `call` call
-1 builtins.rs check_funcall: `recv` (param impl Fn(&Vm) -> Value) -> 3612 send -> use 3613
+1 builtins.rs check_funcall: `recv` (param impl Fn(&Vm) -> Value) -> 3621 send -> use 3622
 1 builtins.rs class_method_visibility: `meta` visibility_names
 1 builtins.rs classes: `class` new_array
 1 builtins.rs classes: `inherit` load_ext_for
@@ -260,6 +260,7 @@
 1 builtins.rs kernel: `all` load_ext_for
 1 builtins.rs kernel: `argc` send
 1 builtins.rs kernel: `args` method_missing
+1 builtins.rs kernel: `at` io_flush
 1 builtins.rs kernel: `at` io_write_line
 1 builtins.rs kernel: `at` puts
 1 builtins.rs kernel: `basic` send

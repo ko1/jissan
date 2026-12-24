@@ -10,7 +10,7 @@ class Dir
     # The names in the directory, but "." and "..".
     def __names(path, encoding = nil)
       r = __dir_children(path)
-      __fail(r, path, "dir_initialize") if r.is_a?(Integer)
+      __fail(r, path, "dir_initialize") if Integer === r
       r.each { |x| x.force_encoding(encoding) } if encoding
       r
     end
@@ -87,10 +87,10 @@ class Dir
       flags = IO.__int(flags)
       base = base.is_a?(Dir) ? base.path : IO.__path(base) unless base.nil?
       base = nil if base && base.empty?
-      patterns = pattern.is_a?(Array) || !pattern.is_a?(String) && pattern.respond_to?(:to_ary, true) ? pattern.to_ary : [pattern]
+      patterns = Array === pattern || !(String === pattern) && IO.__has?(pattern, :to_ary) ? pattern.to_ary : [pattern]
       r = []
       patterns.each do |pat|
-        raise ArgumentError, "nul-separated glob pattern is deprecated" if pat.is_a?(String) && pat.include?("\0")
+        raise ArgumentError, "nul-separated glob pattern is deprecated" if String === pat && pat.include?("\0")
         r.concat(__dir_glob(IO.__path(pat), flags, base, sort))
       end
       return r unless block_given?
@@ -102,7 +102,7 @@ class Dir
 
     def pwd
       r = __dir_pwd
-      raise (Errno.__class_of(r) || SystemCallError).new("getcwd") if r.is_a?(Integer)
+      raise (Errno.__class_of(r) || SystemCallError).new("getcwd") if Integer === r
       r
     end
     alias getwd pwd
@@ -130,7 +130,7 @@ class Dir
     def empty?(path)
       path = IO.__path(path)
       r = __dir_children(path)
-      return r.empty? unless r.is_a?(Integer)
+      return r.empty? unless Integer === r
       r == 20 ? false : __fail(r, path, "rb_dir_s_empty_p")
     end
   end

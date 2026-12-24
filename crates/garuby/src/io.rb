@@ -22,23 +22,23 @@ class IO
 
     # (a keyword that it does not know is no matter, as in CRuby)
     def initialize(mode, perm, opts)
-      @given = !mode.nil?
+      @given = !(nil == mode)
       if opts
         if opts.key?(:mode) && !opts[:mode].nil?
-          raise ArgumentError, "mode specified twice" unless mode.nil?
+          raise ArgumentError, "mode specified twice" unless nil == mode
           mode = opts[:mode]
           @given = true
         end
         if opts.key?(:perm) && !opts[:perm].nil?
-          raise ArgumentError, "perm specified twice" unless perm.nil?
+          raise ArgumentError, "perm specified twice" unless nil == perm
           perm = opts[:perm]
         end
       end
-      @perm = perm.nil? ? 0o666 : IO.__int(perm)
+      @perm = nil == perm ? 0o666 : IO.__int(perm)
       text = false
-      if mode.nil?
+      if nil == mode
         @flags = 0
-      elsif !mode.is_a?(String) && !(i = IO.__try_int(mode)).nil?
+      elsif !(String === mode) && !(i = IO.__try_int(mode)).nil?
         @flags = i
       else
         text = parse(IO.__str(mode))
@@ -105,7 +105,7 @@ class IO
     end
 
     def self.find(n)
-      return n if n.is_a?(Encoding)
+      return n if Encoding === n
       Encoding.find(n)
     rescue ArgumentError
       warn("Unsupported encoding #{n} ignored", uplevel: 0)
@@ -137,34 +137,36 @@ class IO
         raise ArgumentError, "encoding specified twice" if @encs
       end
       if e
-        e.is_a?(Encoding) ? (@ext = e; @encs = true) : encodings(IO.__str(e))
+        Encoding === e ? (@ext = e; @encs = true) : encodings(IO.__str(e))
       else
         if x
           @encs = true
-          @ext = x.is_a?(Encoding) ? x : Encoding.find(IO.__str(x))
+          @ext = Encoding === x ? x : Encoding.find(IO.__str(x))
         end
         if opts.key?(:internal_encoding)
           @encs_int = true
           if i && i != "-"
-            @int = i.is_a?(Encoding) ? i : Encoding.find(IO.__str(i))
+            @int = Encoding === i ? i : Encoding.find(IO.__str(i))
             @ext ||= Encoding.default_external
             @int = nil if @int == @ext
           end
         end
       end
-      %i[cr_newline invalid undef replace fallback xml].each { |k| raise NotImplementedError, "the option #{k}: of an IO is not implemented" if opts[k] }
+      raise NotImplementedError, "the option xml: :attr of an IO is not implemented" if opts[:xml] == :attr
+      @options = opts.slice(:invalid, :undef, :replace, :fallback, :xml).compact
       nl = opts[:newline]
-      nl = nl.to_sym if nl.is_a?(String)
+      nl = nl.to_sym if String === nl
       unless nl.nil? || %i[universal crlf cr lf].include?(nl)
-        raise ArgumentError, nl.is_a?(Symbol) ? "unexpected value for newline option: #{nl}" : "unexpected value for newline option"
+        raise ArgumentError, Symbol === nl ? "unexpected value for newline option: #{nl}" : "unexpected value for newline option"
       end
       nl = :universal if opts[:universal_newline]
       nl = :crlf if opts[:crlf_newline]
       nl = :lf if opts[:lf_newline]
-      raise NotImplementedError, "the option newline: :cr of an IO is not implemented" if nl == :cr
-      raise ArgumentError, "ASCII-8BIT with newline conversion" if nl && nl != :lf && @bin && false
+      nl = :cr if opts[:cr_newline]
       @newline = nl == :universal || text && nl.nil?
       @crlf = nl == :crlf
+      @cr = nl == :cr
+      raise ArgumentError, "newline decorator with binary mode" if @bin && (@crlf || @cr || nl == :universal)
     end
     private :parse, :encodings, :options
 
@@ -182,6 +184,9 @@ class IO
       io.__send__(:__io_setflag, io, 16, true) if @bin
       io.__send__(:__io_setflag, io, 2048, true) if @newline
       io.__send__(:__io_setflag, io, 4096, true) if @crlf
+      io.__send__(:__io_setflag, io, 262144, true) if @cr
+      io.__send__(:__io_set_options, io, @options) if @options && !@options.empty?
+      io.__send__(:__io_setflag, io, 524288, true) if @options && @options[:xml]
       io.__send__(:__encs=, @ext, @int) if @ext || @int
       io.__send__(:__skip_bom) if @bom && (@flags & 3) != 1
     end
@@ -190,39 +195,33 @@ class IO
 
   def self.__mode(mode, perm, opts) = Mode__.new(mode, perm, opts)
 
-  def self.__name(x) = x.nil? ? "nil" : x == true ? "true" : x == false ? "false" : x.class
+  # (a BasicObject has no `respond_to?`)
+  def self.__has?(x, name) = Kernel === x && x.respond_to?(name, true)
+
+  def self.__name(x) = __io_class_of(x)
 
   # nil: `x` has no `to_int`.
   def self.__try_int(x)
-    return x if x.is_a?(Integer)
-    return nil unless x.respond_to?(:to_int, true)
-    r = x.to_int
-    raise TypeError, "can't convert #{x.class} to Integer (#{x.class}#to_int gives #{r.class})" unless r.is_a?(Integer)
+    return x if Integer === x
+    r = __io_ask(x, :to_int)
+    return nil if r == false
+    raise TypeError, "can't convert #{__name(x)} into Integer (#{__name(x)}#to_int gives #{__name(r)})" unless Integer === r
     r
   end
 
   def self.__int(x)
-    r = __try_int(x)
-    raise TypeError, "no implicit conversion of #{__name(x)} into Integer" if r.nil?
+    r = Integer === x ? x : __io_int(x)
     raise RangeError, "bignum too big to convert into 'long'" unless r.bit_length < 64
     r
   end
 
-  def self.__str(x)
-    return x if x.is_a?(String)
-    if x.respond_to?(:to_str, true)
-      r = x.__send__(:to_str)
-      return r if r.is_a?(String)
-      raise TypeError, "can't convert #{x.class} to String (#{x.class}#to_str gives #{r.class})"
-    end
-    raise TypeError, "no implicit conversion of #{__name(x)} into String"
-  end
+  def self.__str(x) = String === x ? x : __io_str(x)
 
   # The String of a path (CRuby's rb_get_path): no NUL in it.
   def self.__path(path)
-    unless path.is_a?(String)
-      path = path.__send__(:to_path) if path.respond_to?(:to_path, true)
-      path = __str(path)
+    unless String === path
+      r = __io_ask(path, :to_path)
+      path = __str(r == false ? path : r)
     end
     raise Encoding::CompatibilityError, "path name must be ASCII-compatible string (#{path.encoding}): #{path.inspect}" unless path.encoding.ascii_compatible?
     raise ArgumentError, "path name contains null byte" if path.include?("\0")
@@ -230,19 +229,19 @@ class IO
   end
 
   def self.__io(x)
-    return x if x.is_a?(IO)
-    raise TypeError, "no implicit conversion of #{__name(x)} into IO" unless x.respond_to?(:to_io, true)
-    r = x.__send__(:to_io)
-    raise TypeError, "can't convert #{x.class} to IO (#{x.class}#to_io gives #{r.class})" unless r.is_a?(IO)
+    return x if IO === x
+    r = __io_ask(x, :to_io)
+    raise TypeError, "no implicit conversion of #{__name(x)} into IO" if r == false
+    raise TypeError, "can't convert #{__name(x)} into IO (#{__name(x)}#to_io gives #{__name(r)})" unless IO === r
     r
   end
 
   # Seconds, or nil.
   def self.__time(t)
     return nil if t.nil?
-    raise TypeError, "can't convert #{t.class} into time interval" unless t.is_a?(Numeric)
+    raise TypeError, "can't convert #{t.class} into time interval" unless Numeric === t
     raise ArgumentError, "time interval must not be negative" if t < 0
-    t.is_a?(Integer) ? t : t.to_f
+    Integer === t ? t : t.to_f
   end
 
   def initialize(fd, mode = nil, **opts)
@@ -265,7 +264,7 @@ class IO
     end
   end
 
-  def self.try_convert(obj) = obj.is_a?(IO) ? obj : obj.respond_to?(:to_io) ? __io(obj) : nil
+  def self.try_convert(obj) = IO === obj ? obj : obj.respond_to?(:to_io) ? __io(obj) : nil
 
   def self.sysopen(path, mode = nil, perm = nil)
     m = __mode(mode, perm, nil)
@@ -283,7 +282,7 @@ class IO
         r.binmode
         w.binmode
       end
-      r.set_encoding(ext, int) unless ext.nil?
+      r.set_encoding(ext, int) unless nil == ext
     rescue Exception
       r.close
       w.close
@@ -303,7 +302,7 @@ class IO
     all = []
     lists = [[r, 1], [w, 4], [e, 2]].map do |list, ev|
       next [] if list.nil?
-      raise TypeError, "wrong argument type #{__name(list)} (expected Array)" unless list.is_a?(Array)
+      raise TypeError, "wrong argument type #{__name(list)} (expected Array)" unless Array === list
       list.each do |x|
         io = __io(x)
         raise IOError, "closed stream" if io.closed?
@@ -333,8 +332,8 @@ class IO
   end
 
   def self.__check_span(length, offset)
-    raise ArgumentError, "negative length #{length} given" if !length.nil? && __int(length) < 0
-    raise ArgumentError, "negative offset #{offset} given" if !offset.nil? && __int(offset) < 0
+    raise ArgumentError, "negative length #{length} given" if !(nil == length) && __int(length) < 0
+    raise ArgumentError, "negative offset #{offset} given" if !(nil == offset) && __int(offset) < 0
   end
 
   def self.binread(path, length = nil, offset = nil)
@@ -348,6 +347,7 @@ class IO
 
   def self.__writing(path, data, offset, bin, mode: nil, perm: nil, open_args: nil, **opts)
     path = __path(path)
+    mode_given = !(nil == mode)
     unless mode || open_args
       mode = File::WRONLY | File::CREAT
       mode |= File::TRUNC if offset.nil?
@@ -355,6 +355,7 @@ class IO
     end
     File.__kopen(path, mode, perm, **opts) do |f|
       f.seek(offset) unless offset.nil?
+      f.binmode if bin && mode_given
       f.write(data)
     end
   end
@@ -380,7 +381,7 @@ class IO
   end
 
   def self.__check_lines(args, name)
-    raise ArgumentError, "invalid limit: 0 for #{name}" if args.last.is_a?(Integer) && args.last == 0
+    raise ArgumentError, "invalid limit: 0 for #{name}" if Integer === args.last && args.last == 0
   end
 
   # Of an IO, a path, or what has `read` / `readpartial` (`write`).
@@ -399,12 +400,12 @@ class IO
   end
 
   def self.__copy_end(x, mode, mine, *names)
-    return x if x.is_a?(IO)
-    if x.respond_to?(:to_io, true) && !x.is_a?(String)
+    return x if IO === x
+    if IO.__has?(x, :to_io) && !(String === x)
       io = x.__send__(:to_io)
-      return io if io.is_a?(IO)
+      return io if IO === io
     end
-    return x if !x.is_a?(String) && !x.respond_to?(:to_path, true)
+    return x if !(String === x) && !IO.__has?(x, :to_path)
     f = File.new(x, mode)
     mine << f
     f
@@ -412,14 +413,14 @@ class IO
 
   def self.__copy(s, d, n, offset)
     total = 0
-    if offset && !s.is_a?(IO)
+    if offset && !(IO === s)
       raise ArgumentError, "cannot specify src_offset for non-IO"
     end
     while n.nil? || total < n
       want = n ? [16384, n - total].min : 16384
       if offset
         b = __io_pread(s, want, offset + total)
-      elsif s.is_a?(IO)
+      elsif IO === s
         b = __io_read_some(s, want, 0)
       elsif s.respond_to?(:readpartial, true)
         b = begin
@@ -432,9 +433,9 @@ class IO
       end
       break if b.nil? || b.empty?
       k = d.write(b)
-      total += d.is_a?(IO) ? b.bytesize : IO.__int(k)
+      total += IO === d ? b.bytesize : IO.__int(k)
     end
-    d.flush if d.is_a?(IO) && d.respond_to?(:flush)
+    d.flush if IO === d && d.respond_to?(:flush)
     total
   end
   private_class_method :__copy, :__copy_end, :__writing, :__reading, :__check_lines, :__check_span
@@ -504,7 +505,7 @@ class IO
   def timeout = __io_timeout(self)
   def timeout=(t)
     raise ArgumentError, "time interval must not be negative" if t && t < 0
-    __io_set_timeout(self, t && (t.is_a?(Integer) ? t : t.to_f))
+    __io_set_timeout(self, t && (Integer === t ? t : t.to_f))
     t
   end
 
@@ -527,14 +528,14 @@ class IO
 
   def set_encoding(ext, int = nil, **opts)
     __io_fd(self)
-    if int.nil? && !ext.nil? && !ext.is_a?(Encoding)
+    if nil == int && !(nil == ext) && !(Encoding === ext)
       ext, int = Mode__.pair(IO.__str(ext))
     else
-      ext = Mode__.find(ext) unless ext.nil?
-      int = int == "-" ? nil : Mode__.find(int) unless int.nil?
+      ext = Mode__.find(ext) unless nil == ext
+      int = int == "-" ? nil : Mode__.find(int) unless nil == int
       int = nil if int == ext || ext == Encoding::BINARY
     end
-    __check_encs(ext) if int.nil?
+    __check_encs(ext) if nil == int
     __send__(:__encs=, ext, int)
     self
   end
@@ -580,19 +581,19 @@ class IO
 
   def fcntl(cmd, arg = 0)
     arg = arg.nil? || arg == false ? 0 : arg == true ? 1 : arg
-    raise NotImplementedError, "fcntl with a buffer is not implemented" if arg.is_a?(String)
+    raise NotImplementedError, "fcntl with a buffer is not implemented" if String === arg
     __io_fcntl(self, IO.__int(cmd), IO.__int(arg))
   end
 
   def ioctl(cmd, arg = 0)
     arg = arg.nil? || arg == false ? 0 : arg == true ? 1 : arg
     n, buf = __io_ioctl(self, IO.__int(cmd), arg)
-    arg.replace(buf) if arg.is_a?(String)
+    arg.replace(buf) if String === arg
     n
   end
 
   def advise(advice, offset = 0, len = 0)
-    raise TypeError, "no implicit conversion of #{IO.__name(advice)} into Symbol" unless advice.is_a?(Symbol)
+    raise TypeError, "no implicit conversion of #{IO.__name(advice)} into Symbol" unless Symbol === advice
     IO.__int(offset)
     IO.__int(len)
     raise NotImplementedError, "Unsupported advice: #{advice.inspect}" unless %i[normal sequential random willneed dontneed noreuse].include?(advice)
@@ -666,7 +667,7 @@ class IO
   end
 
   private def __buf(b)
-    return nil if b.nil?
+    return nil if NilClass === b
     b = IO.__str(b)
     raise FrozenError, "can't modify frozen String: #{b.inspect}" if b.frozen?
     b
@@ -679,7 +680,7 @@ class IO
   end
 
   def read(length = nil, outbuf = nil)
-    length = __len(length) unless length.nil?
+    length = __len(length) unless nil == length
     outbuf = __buf(outbuf)
     s = __io_read(self, length)
     return s unless outbuf
@@ -739,14 +740,14 @@ class IO
     when 0 then [$/, nil]
     when 1
       a = args[0]
-      if a.nil? then [nil, nil]
-      elsif a.is_a?(String) then [a, nil]
-      elsif a.respond_to?(:to_str, true) then [IO.__str(a), nil]
+      if NilClass === a then [nil, nil]
+      elsif String === a then [a, nil]
+      elsif IO.__has?(a, :to_str) then [IO.__str(a), nil]
       else __limit($/, a)
       end
     when 2
       sep = args[0]
-      sep = IO.__str(sep) unless sep.nil?
+      sep = IO.__str(sep) unless nil == sep
       args[1].nil? ? [sep, nil] : __limit(sep, args[1])
     else
       raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0..2)"
@@ -830,7 +831,7 @@ class IO
 
   def ungetc(c)
     raise IOError, "not opened for reading" if (__io_fd(self); __io_flags(self) & 1 == 0)
-    c = c.is_a?(Integer) ? c.chr(internal_encoding || external_encoding || Encoding.default_external) : IO.__str(c)
+    c = Integer === c ? c.chr(internal_encoding || external_encoding || Encoding.default_external) : IO.__str(c)
     __io_unget(self, c, true)
     nil
   end
@@ -838,14 +839,14 @@ class IO
   def ungetbyte(c)
     raise IOError, "not opened for reading" if (__io_fd(self); __io_flags(self) & 1 == 0)
     return nil if c.nil?
-    c = c.is_a?(Integer) ? [c & 0xff].pack("C") : IO.__str(c)
+    c = Integer === c ? [c & 0xff].pack("C") : IO.__str(c)
     __io_unget(self, c, false)
     nil
   end
 
   def reopen(other, mode = nil, **opts)
-    io = other.is_a?(String) ? nil : other.is_a?(IO) ? other : (other.respond_to?(:to_io, true) ? IO.__io(other) : nil)
-    if io && mode.nil? && opts.empty?
+    io = String === other ? nil : IO === other ? other : (IO.__has?(other, :to_io) ? IO.__io(other) : nil)
+    if io && nil == mode && opts.empty?
       __io_reopen_io(self, io)
       return self
     end
@@ -869,7 +870,7 @@ class IO
 
   # wait(events, timeout) -> events or nil; wait(timeout = nil, mode = :read) -> self or nil
   def wait(*args)
-    if args.size == 2 && args[0].is_a?(Integer) && !args[1].is_a?(Symbol)
+    if args.size == 2 && Integer === args[0] && !(Symbol === args[1])
       raise ArgumentError, "Events must be positive integer!" if args[0] <= 0
       return __io_wait(self, args[0], IO.__time(args[1]))
     end
@@ -907,9 +908,9 @@ end
 
 class File < IO
   def initialize(path, mode = nil, perm = nil, **opts)
-    unless path.is_a?(String)
-      if (fd = path.respond_to?(:to_path, true) ? nil : IO.__try_int(path))
-        raise ArgumentError, "wrong number of arguments (given 3, expected 1..2)" unless perm.nil?
+    unless String === path
+      if (fd = IO.__has?(path, :to_path) ? nil : IO.__try_int(path))
+        raise ArgumentError, "wrong number of arguments (given 3, expected 1..2)" unless nil == perm
         return super(fd, mode, **opts)
       end
     end
@@ -963,7 +964,7 @@ module Kernel
   end
 
   private def open(path, *args, **opts, &blk)
-    if !path.is_a?(String) && path.respond_to?(:to_open, true)
+    if !(String === path) && IO.__has?(path, :to_open)
       r = path.__send__(:to_open, *args, **opts)
       return blk ? blk.call(r) : r
     end

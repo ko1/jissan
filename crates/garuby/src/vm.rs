@@ -858,6 +858,8 @@ pub struct Vm<'p> {
     pub(crate) embedded: Vec<u32>,
     /// `$_`, by the frame's home (as `matches`; what ended is dropped now and then).
     last_lines: crate::insn::FxMap<u64, Value>,
+    /// The names that the program removed from the module Kernel itself (`kernel_function`).
+    pub(crate) kernel_gone: Vec<Sym>,
     /// The checks that found a signal, and the side exits for one.
     int_served: u64,
     int_exits: u64,
@@ -993,6 +995,7 @@ impl<'p> Vm<'p> {
             blop: None,
             embedded: Vec::new(),
             last_lines: Default::default(),
+            kernel_gone: Vec::new(),
             int_served: 0,
             int_exits: 0,
             methods: Default::default(),
@@ -2832,7 +2835,7 @@ impl<'p> Vm<'p> {
 
     /// `Kernel.puts`, `Kernel.format`: the functions of Kernel are public methods of the module too.
     #[cold]
-    pub(super) fn kernel_function(&self, class: ClassId, owner: ClassId, mid: Sym) -> bool { self.classes[ClassId::KERNEL.0 as usize].meta == Some(class) && owner == ClassId::KERNEL && !self.user_defined(owner, mid) && !mid.name().starts_with("__") }
+    pub(super) fn kernel_function(&self, class: ClassId, owner: ClassId, mid: Sym) -> bool { self.classes[ClassId::KERNEL.0 as usize].meta == Some(class) && owner == ClassId::KERNEL && !self.kernel_gone.contains(&mid) && !self.user_defined(owner, mid) && !mid.name().starts_with("__") }
 
     /// The method a send site calls when its inline cache misses: a private method only
     /// without a receiver (or with `self`), a protected one only from an instance of its
@@ -3814,7 +3817,12 @@ impl<'p> Vm<'p> {
             // (its block: the caller of the method, not what yields to the block)
             i = frames[..=at].iter().rposition(|h| h.flags & (IS_HOME | BUILTIN) == IS_HOME && h.home == f.home).unwrap_or(at);
         };
-        let mut home = self.frame_match_home(f);
+        let home = self.outer_home(self.frame_match_home(f));
+        if home == self.ec.root_home && self.ec.root_match != 0 { self.ec.root_match } else { home }
+    }
+
+    fn outer_home(&self, mut home: u64) -> u64 {
+        let frames = &self.ec.frames;
         // A block in a lambda: its home is the lambda's frame, while that runs.
         while let Some(l) = frames.iter().rev().find(|l| l.flags & (IS_HOME | BUILTIN) == IS_HOME && l.home == home) {
             let outer = self.frame_match_home(l);
@@ -3823,7 +3831,7 @@ impl<'p> Vm<'p> {
             }
             home = outer;
         }
-        if home == self.ec.root_home && self.ec.root_match != 0 { self.ec.root_match } else { home }
+        home
     }
 
     /// `$_` of the method running (of the program's, for one of the core).
@@ -3840,7 +3848,7 @@ impl<'p> Vm<'p> {
 
     fn line_home(&self) -> u64 {
         let f = self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0 && !self.files[self.codes[f.func.0 as usize].file as usize].starts_with("<internal:") && !self.embedded.contains(&self.codes[f.func.0 as usize].file));
-        f.map_or(0, |f| self.frame_match_home(f))
+        f.map_or(0, |f| self.outer_home(self.frame_match_home(f)))
     }
 
     fn frame_match_home(&self, f: &Frame) -> u64 {
@@ -5442,13 +5450,15 @@ impl<'p> Vm<'p> {
         let mut places = Vec::with_capacity(frames.len());
         // As CRuby since 3.4: a method of the core that is written in Ruby is where it was called, and what it calls is not
         // shown (until a block of the program).
-        let mut inside = false;
+        // (but the `each` that a method of Enumerable calls: both are C in CRuby)
+        let (mut inside, mut each) = (false, false);
         for (i, f) in frames.iter().enumerate() {
             let internal = f.flags & BUILTIN == 0 && self.files[self.codes[f.func.0 as usize].file as usize].starts_with("<internal:");
             if f.flags & BUILTIN == 0 && !internal {
                 inside = false;
             } else {
-                let hidden = inside || internal && self.codes[f.func.0 as usize].block_level > 0;
+                let hidden = inside && !(each && !internal && f.method.1 == intern("each")) || internal && self.codes[f.func.0 as usize].block_level > 0;
+                each = internal && self.classes.get(f.method.0.0 as usize).is_some_and(|c| c.name == "Enumerable");
                 inside |= internal;
                 if hidden {
                     continue;

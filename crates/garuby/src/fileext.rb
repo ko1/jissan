@@ -11,8 +11,9 @@ class File
     end
 
     def initialize(path, follow = true)
-      r = follow ? __file_stat(IO.__path(path)) : __file_lstat(IO.__path(path))
-      File.__fail(r, IO.__path(path), "rb_file_s_#{"l" unless follow}stat") if r.is_a?(Integer)
+      path = IO.__path(path)
+      r = follow ? __file_stat(path) : __file_lstat(path)
+      File.__fail(r, path, "rb_file_s_#{"l" unless follow}stat") if Integer === r
       __set(r)
     end
 
@@ -103,15 +104,15 @@ class File
 
     # A file's Stat, or nil: of a path or an IO.
     def __st(x, follow = true)
-      if !x.is_a?(String) && (io = x.respond_to?(:to_io, true) ? IO.__io(x) : nil)
+      if !(String === x) && (io = IO.__has?(x, :to_io) ? IO.__io(x) : nil)
         return Stat.__from(io.__send__(:__io_stat, io))
       end
       path = IO.__path(x)
       r = follow ? __file_stat(path) : __file_lstat(path)
-      r.is_a?(Integer) ? nil : Stat.__from(r)
+      Integer === r ? nil : Stat.__from(r)
     end
 
-    def path(path) = IO.__path(path).then { |s| s.instance_of?(String) ? s.dup : String.new(s) }
+    def path(path) = IO.__path(path).dup
     def stat(path) = Stat.new(path)
     def lstat(path) = Stat.new(path, false)
 
@@ -137,8 +138,8 @@ class File
       raise ArgumentError, "recursive array" if seen.any? { |x| x.equal?(parts) }
       seen.push(parts)
       r = parts.map do |x|
-        next x if x.is_a?(String)
-        next __file_join(__join_parts(x, seen)) if x.is_a?(Array)
+        next x if String === x
+        next __file_join(__join_parts(x, seen)) if Array === x
         IO.__path(x)
       end
       seen.pop
@@ -173,10 +174,10 @@ class File
 
     # The Stat of a path or an IO, else the error with `func`.
     def __stat!(x, func)
-      return __st(x) if !x.is_a?(String) && x.respond_to?(:to_io, true)
+      return __st(x) if !(String === x) && IO.__has?(x, :to_io)
       path = IO.__path(x)
       r = __file_stat(path)
-      r.is_a?(Integer) ? __fail(r, path, func) : Stat.__from(r)
+      Integer === r ? __fail(r, path, func) : Stat.__from(r)
     end
     private :__stat!
 
@@ -189,7 +190,7 @@ class File
     def ftype(path)
       path = IO.__path(path)
       r = __file_lstat(path)
-      r.is_a?(Integer) ? __fail(r, path, "rb_file_s_ftype") : Stat.__from(r).ftype
+      Integer === r ? __fail(r, path, "rb_file_s_ftype") : Stat.__from(r).ftype
     end
 
     def identical?(a, b)
@@ -204,7 +205,7 @@ class File
       __fail(2, p, "rb_check_realpath_internal") if p.empty? && strict
       p = "." if p.empty?
       r = __file_realpath(__chop(p))
-      return r unless r.is_a?(Integer)
+      return r unless Integer === r
       return __realdir(p) unless strict
       __fail(r, r == 20 ? expand_path(p) : p, r == 20 ? "realpath_rec" : "rb_check_realpath_internal")
     end
@@ -226,7 +227,7 @@ class File
         next at = __file_dirname(at, 1) if c == ".."
         to = at == "/" ? "/#{c}" : "#{at}/#{c}"
         st = __file_lstat(to)
-        if st.is_a?(Integer)
+        if Integer === st
           return to if st == 2 && todo.empty?
           __fail(st, to, "realpath_rec")
         end
@@ -249,7 +250,7 @@ class File
     def readlink(path)
       path = IO.__path(path)
       r = __file_readlink(path)
-      r.is_a?(Integer) ? __fail(r, path, "rb_readlink") : r
+      Integer === r ? __fail(r, path, "rb_readlink") : r
     end
 
     def __two(from, to, func)
@@ -311,7 +312,7 @@ class File
         s = t.floor
         [s, ((t - s) * 1_000_000_000).to_i]
       else
-        raise TypeError, "can't convert #{t.class} into time" if t.is_a?(String) || !t.respond_to?(:divmod)
+        raise TypeError, "can't convert #{t.class} into time" if String === t || !t.respond_to?(:divmod)
         s, f = t.divmod(1)
         [s, (f * 1_000_000_000).to_i]
       end.then do |s, n|

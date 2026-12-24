@@ -1,0 +1,84 @@
+[[{undef: :replace}, "w", :w], 13]
+"a\xE3\x81\x82\xF0\x9F\x98\x80<&\">\nx\xFFq\n"
+[[{undef: :replace}, "w:iso-8859-1", :w], 8]
+[[{undef: :replace}, "w:iso-8859-1"], Encoding::InvalidByteSequenceError, "\"\\xFF\" on UTF-8"]
+[[{undef: :replace}, "w:utf-16le", :w], 18]
+[[{undef: :replace}, "w:utf-16le"], Encoding::InvalidByteSequenceError, "\"\\xFF\" on UTF-8"]
+[[{undef: :replace, replace: "?!"}, "w", :w], 13]
+"a\xE3\x81\x82\xF0\x9F\x98\x80<&\">\nx\xFFq\n"
+[[{undef: :replace, replace: "?!"}, "w:iso-8859-1", :w], 10]
+[[{undef: :replace, replace: "?!"}, "w:iso-8859-1"], Encoding::InvalidByteSequenceError, "\"\\xFF\" on UTF-8"]
+[[{undef: :replace, replace: "?!"}, "w:utf-16le", :w], 18]
+[[{undef: :replace, replace: "?!"}, "w:utf-16le"], Encoding::InvalidByteSequenceError, "\"\\xFF\" on UTF-8"]
+[[{invalid: :replace}, "w", :w], 13]
+"a\xE3\x81\x82\xF0\x9F\x98\x80<&\">\nx\xFFq\n"
+[[{invalid: :replace}, "w:iso-8859-1"], Encoding::UndefinedConversionError, "U+3042 from UTF-8 to ISO-8859-1"]
+[[{invalid: :replace}, "w:utf-16le", :w], 18]
+"a\x00B0=\xD8\x00\xDE<\x00&\x00\"\x00>\x00\n\x00x\x00\xFD\xFFq\x00\n\x00"
+[[{invalid: :replace, undef: :replace}, "w", :w], 13]
+"a\xE3\x81\x82\xF0\x9F\x98\x80<&\">\nx\xFFq\n"
+[[{invalid: :replace, undef: :replace}, "w:iso-8859-1", :w], 8]
+"a??<&\">\nx?q\n"
+[[{invalid: :replace, undef: :replace}, "w:utf-16le", :w], 18]
+"a\x00B0=\xD8\x00\xDE<\x00&\x00\"\x00>\x00\n\x00x\x00\xFD\xFFq\x00\n\x00"
+[[{xml: :text}, "w", :w], 23]
+"a\xE3\x81\x82\xF0\x9F\x98\x80&lt;&amp;\"&gt;\nx\xFFq\n"
+[[{xml: :text}, "w:iso-8859-1", :w], 33]
+[[{xml: :text}, "w:iso-8859-1"], Encoding::InvalidByteSequenceError, "\"\\xFF\" on UTF-8"]
+[[{xml: :text}, "w:utf-16le", :w], 38]
+[[{xml: :text}, "w:utf-16le"], Encoding::InvalidByteSequenceError, "\"\\xFF\" on UTF-8"]
+[[{fallback: {"あ" => "A", "😀" => "S"}}, "w", :w], 13]
+"a\xE3\x81\x82\xF0\x9F\x98\x80<&\">\nx\xFFq\n"
+[[{fallback: {"あ" => "A", "😀" => "S"}}, "w:iso-8859-1", :w], 8]
+[[{fallback: {"あ" => "A", "😀" => "S"}}, "w:iso-8859-1"], Encoding::InvalidByteSequenceError, "\"\\xFF\" on UTF-8"]
+[[{fallback: {"あ" => "A", "😀" => "S"}}, "w:utf-16le", :w], 18]
+[[{fallback: {"あ" => "A", "😀" => "S"}}, "w:utf-16le"], Encoding::InvalidByteSequenceError, "\"\\xFF\" on UTF-8"]
+[[{newline: :cr}, "w", :w], 13]
+"a\xE3\x81\x82\xF0\x9F\x98\x80<&\">\rx\xFFq\r"
+[[{newline: :cr}, "w:iso-8859-1"], Encoding::UndefinedConversionError, "U+3042 from UTF-8 to ISO-8859-1"]
+[[{newline: :cr}, "w:utf-16le"], ArgumentError, "newline decorator with binary mode"]
+[[{cr_newline: true}, "w", :w], 13]
+"a\xE3\x81\x82\xF0\x9F\x98\x80<&\">\rx\xFFq\r"
+[[{cr_newline: true}, "w:iso-8859-1"], Encoding::UndefinedConversionError, "U+3042 from UTF-8 to ISO-8859-1"]
+[[{cr_newline: true}, "w:utf-16le"], ArgumentError, "newline decorator with binary mode"]
+[[{crlf_newline: true}, "w", :w], 14]
+"a\xE3\x81\x82\xF0\x9F\x98\x80<&\">\r\nx\xFFq\r\n"
+[[{crlf_newline: true}, "w:iso-8859-1"], Encoding::UndefinedConversionError, "U+3042 from UTF-8 to ISO-8859-1"]
+[[{crlf_newline: true}, "w:utf-16le"], ArgumentError, "newline decorator with binary mode"]
+[[{invalid: :replace}, "r:utf-8:iso-8859-1"], Encoding::UndefinedConversionError, "U+3042 from UTF-8 to ISO-8859-1"]
+[{invalid: :replace}, "r:utf-8:utf-16le", "a\uFFFDb\uFFFD\n", "\u3042", "z\n"]
+[{invalid: :replace}, "r", "a\xFFb\xE3\x81\n", "あ", "z\n"]
+[{invalid: :replace}, "r:iso-8859-1:utf-8", "aÿbã\u0081\n", "ã", "\u0081\u0082z\n"]
+[[{undef: :replace}, "r:utf-8:iso-8859-1"], Encoding::InvalidByteSequenceError, "\"\\xFF\" on UTF-8"]
+[[{undef: :replace}, "r:utf-8:utf-16le"], Encoding::InvalidByteSequenceError, "\"\\xFF\" on UTF-8"]
+[{undef: :replace}, "r", "a\xFFb\xE3\x81\n", "あ", "z\n"]
+[{undef: :replace}, "r:iso-8859-1:utf-8", "aÿbã\u0081\n", "ã", "\u0081\u0082z\n"]
+[{invalid: :replace, undef: :replace, replace: "?"}, "r:utf-8:iso-8859-1", "a?b?\n", "?", "z\n"]
+[{invalid: :replace, undef: :replace, replace: "?"}, "r:utf-8:utf-16le", "a?b?\n", "\u3042", "z\n"]
+[{invalid: :replace, undef: :replace, replace: "?"}, "r", "a\xFFb\xE3\x81\n", "あ", "z\n"]
+[{invalid: :replace, undef: :replace, replace: "?"}, "r:iso-8859-1:utf-8", "aÿbã\u0081\n", "ã", "\u0081\u0082z\n"]
+[[{xml: :text}, "r:utf-8:iso-8859-1"], Encoding::InvalidByteSequenceError, "\"\\xFF\" on UTF-8"]
+[[{xml: :text}, "r:utf-8:utf-16le"], Encoding::InvalidByteSequenceError, "\"\\xFF\" on UTF-8"]
+[{xml: :text}, "r", "a\xFFb\xE3\x81\n", "あ", "z\n"]
+[{xml: :text}, "r:iso-8859-1:utf-8", "aÿbã\u0081\n", "ã", "\u0081\u0082z\n"]
+[[{fallback: {"あ" => "A"}}, "r:utf-8:iso-8859-1"], Encoding::InvalidByteSequenceError, "\"\\xFF\" on UTF-8"]
+[[{fallback: {"あ" => "A"}}, "r:utf-8:utf-16le"], Encoding::InvalidByteSequenceError, "\"\\xFF\" on UTF-8"]
+[{fallback: {"あ" => "A"}}, "r", "a\xFFb\xE3\x81\n", "あ", "z\n"]
+[{fallback: {"あ" => "A"}}, "r:iso-8859-1:utf-8", "aÿbã\u0081\n", "ã", "\u0081\u0082z\n"]
+[[{}, "r:utf-8:iso-8859-1"], Encoding::InvalidByteSequenceError, "\"\\xFF\" on UTF-8"]
+[[{}, "r:utf-8:utf-16le"], Encoding::InvalidByteSequenceError, "\"\\xFF\" on UTF-8"]
+[{}, "r", "a\xFFb\xE3\x81\n", "あ", "z\n"]
+[{}, "r:iso-8859-1:utf-8", "aÿbã\u0081\n", "ã", "\u0081\u0082z\n"]
+"nested"
+[:mine, ["%d", 1]]
+"private method 'format' called for module Kernel"
+["Range#each", "Enumerable#to_h", "<main>"]
+"no implicit conversion of BasicObject into String"
+"no implicit conversion of BasicObject into String"
+"no implicit conversion of BasicObject into String"
+"no implicit conversion of BasicObject into String"
+"no implicit conversion of BasicObject into String"
+"no implicit conversion of BasicObject into Integer"
+"no implicit conversion of BasicObject into IO"
+1
+2

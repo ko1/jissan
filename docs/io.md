@@ -94,7 +94,7 @@ koruby の **blop**（BLocking OPeration。user 2026-12-24）を、saruby が Ru
 - handler が、いま待っている IO を閉じると `stream closed in another thread` の IOError（CRuby は `deadlock; recursive locking` の ThreadError）。
 - `ungetc` はいくらでも戻せる（CRuby は buffer の大きさを超えると IOError）。壊れた文字の `getc` が buffer の境目で 2 byte になることは無い。
 - `write` の途中で `to_s` が自分を閉じたとき、IOError になる（CRuby は残りを黙って落とす）。
-- `invalid:`・`undef:`・`replace:`・`cr_newline:` などの変換の option、`fcntl` に String、`rlimit_*:`、`fork`（`popen("-")`）は NotImplementedError。
+- `xml: :attr`、`fcntl` に String、`rlimit_*:`、`fork`（`popen("-")`）は NotImplementedError。ほかの変換の option（`invalid:`・`undef:`・`replace:`・`fallback:`・`xml: :text`・改行）は `String#encode` に渡す。
 - `Process.detach` が返すのは Thread でない（子を待つのは `value`・`join` のとき）。`pos` は改行を変換しながら読む IO では正しくない（CRuby でも決まっていない）。
 - `f.write "X"; f.sync = true; f.close` は書いた分を書き出す。CRuby master は捨てる（1c391ebaeb、#18902 の変更。4.0 は書く）。照合で出る違いはこれ。
 - `system` は、子を始めた所で終わりまで待つ。CRuby は SIGCHLD の handler が先に `wait` すると、まれに true（status 0）になる。

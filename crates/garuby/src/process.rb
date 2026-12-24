@@ -13,7 +13,7 @@ module Process
 
       def wait(pid = -1, flags = 0)
         r = Process.__send__(:__wait, IO.__int(pid), IO.__int(flags))
-        r.is_a?(Array) ? __make(*r) : r.nil? ? nil : __make(-1, 0)
+        Array === r ? __make(*r) : r.nil? ? nil : __make(-1, 0)
       end
     end
 
@@ -59,7 +59,7 @@ module Process
       return @value if @done
       r = Process.__send__(:__wait, @pid, 0)
       @done = true
-      @value = r.is_a?(Array) ? Status.__make(*r) : nil
+      @value = Array === r ? Status.__make(*r) : nil
     end
 
     def join(limit = nil)
@@ -79,7 +79,7 @@ module Process
       r = Process.__send__(:__wait, @pid, WNOHANG)
       return true if r.nil?
       @done = true
-      @value = r.is_a?(Array) ? Status.__make(*r) : nil
+      @value = Array === r ? Status.__make(*r) : nil
       false
     end
 
@@ -98,10 +98,10 @@ module Process
       @loose = loose
       args = args.dup
       env = nil
-      if !args.empty? && !args[0].is_a?(String) && !args[0].is_a?(Array) && args[0].respond_to?(:to_hash, true)
+      if !args.empty? && !(String === args[0]) && !(Array === args[0]) && IO.__has?(args[0], :to_hash)
         env = args.shift.to_hash
       end
-      if args.size > 0 && args[-1].is_a?(Hash)
+      if args.size > 0 && Hash === args[-1]
         opts = args.pop.merge(opts)
       end
       raise ArgumentError, "wrong number of arguments (given 0, expected 1+)" if args.empty?
@@ -110,7 +110,7 @@ module Process
         k = IO.__str(k)
         raise ArgumentError, "string contains null byte" if k.include?("\0")
         raise ArgumentError, "environment name contains a equal : #{k}" if k.include?("=")
-        v = IO.__str(v) unless v.nil?
+        v = IO.__str(v) unless nil == v
         raise ArgumentError, "string contains null byte" if v&.include?("\0")
         @env << k << v
       end
@@ -125,7 +125,7 @@ module Process
 
     def command(args)
       first = args[0]
-      if !first.is_a?(String) && (first.is_a?(Array) || first.respond_to?(:to_ary, true))
+      if !(String === first) && (Array === first || IO.__has?(first, :to_ary))
         first = first.to_ary
         raise ArgumentError, "wrong first argument" unless first.size == 2
         @prog = word(first[0])
@@ -200,7 +200,7 @@ module Process
         x
       when Symbol then raise ArgumentError, "wrong exec redirect symbol: #{x}"
       else
-        raise ArgumentError, "wrong exec redirect action" unless x.respond_to?(:to_io, true)
+        raise ArgumentError, "wrong exec redirect action" unless IO.__has?(x, :to_io)
         io = IO.__io(x)
         io.__send__(:__io_blocking, io)
         n = IO.instance_method(:fileno).bind_call(io)
@@ -211,7 +211,7 @@ module Process
     def redirect(keys, v)
       case v
       when :close, nil
-        raise ArgumentError, "wrong exec redirect action" if v.nil?
+        raise ArgumentError, "wrong exec redirect action" if nil == v
         keys.each { |k| @fds << k << nil }
       when Array
         if v[0] == :child && v.size == 2
@@ -225,11 +225,11 @@ module Process
         n = number(v)
         keys.each { |k| @fds << k << n }
       else
-        if !v.is_a?(String) && !v.respond_to?(:to_path, true) && v.respond_to?(:to_io, true)
+        if !(String === v) && !IO.__has?(v, :to_path) && IO.__has?(v, :to_io)
           n = number(v)
           keys.each { |k| @fds << k << n }
         else
-          raise ArgumentError, "wrong exec redirect action" unless v.is_a?(String) || v.respond_to?(:to_path, true) || v.respond_to?(:to_str, true)
+          raise ArgumentError, "wrong exec redirect action" unless String === v || IO.__has?(v, :to_path) || IO.__has?(v, :to_str)
           open(keys, v, keys.all? { |k| k == 1 || k == 2 } ? 0o1101 : 0, 0o644)
         end
       end
@@ -244,7 +244,7 @@ module Process
     def open_files(fds)
       made = {}.compare_by_identity
       fds.map do |x|
-        next x unless x.is_a?(Array)
+        next x unless Array === x
         made[x] ||= begin
           fd = Kernel.__send__(:__fd_open, *x)
           @opened << fd
@@ -301,7 +301,7 @@ module Process
 
     def wait(pid = -1, flags = 0)
       r = __wait(IO.__int(pid), flags.nil? ? 0 : IO.__int(flags))
-      if r.is_a?(Integer)
+      if Integer === r
         __set_status(nil)
         raise Errno.__class_of(r)
       end
@@ -352,17 +352,17 @@ end
 
 class IO
   def self.popen(*args, **opts)
-    env = !args.empty? && !args[0].is_a?(String) && !args[0].is_a?(Array) && args[0].respond_to?(:to_hash, true) ? args.shift : nil
+    env = !args.empty? && !(String === args[0]) && !(Array === args[0]) && IO.__has?(args[0], :to_hash) ? args.shift : nil
     raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 1..2)" unless (1..2).cover?(args.size)
     cmd, mode = args
     own = opts.slice(*Mode__::OPTS)
     rest = opts.reject { |k, _| Mode__::OPTS.include?(k) }
-    cmd = cmd.is_a?(Array) || !cmd.is_a?(String) && cmd.respond_to?(:to_ary, true) ? cmd.to_ary.dup : IO.__str(cmd)
+    cmd = Array === cmd || !(String === cmd) && IO.__has?(cmd, :to_ary) ? cmd.to_ary.dup : IO.__str(cmd)
     raise NotImplementedError, "fork() function is unimplemented on this machine" if cmd == "-"
-    if cmd.is_a?(Array)
-      env = cmd.shift if cmd[0].is_a?(Hash)
-      raise ArgumentError, "wrong number of arguments (given 0, expected 1+)" if cmd.empty? || cmd.size == 1 && cmd[0].is_a?(Hash)
-      cmd[0] = [cmd[0], cmd[0]] if cmd.count { |x| !x.is_a?(Hash) } == 1 && !cmd[0].is_a?(Array)
+    if Array === cmd
+      env = cmd.shift if Hash === cmd[0]
+      raise ArgumentError, "wrong number of arguments (given 0, expected 1+)" if cmd.empty? || cmd.size == 1 && Hash === cmd[0]
+      cmd[0] = [cmd[0], cmd[0]] if cmd.count { |x| !(Hash === x) } == 1 && !(Array === cmd[0])
     else
       cmd = [cmd]
     end
@@ -403,14 +403,14 @@ end
 
 module Kernel
   # `$?`, of [pid, raw status], nil, or (true) a child that is gone.
-  private def __set_status(r) = __set_status_obj(r.is_a?(Array) ? Process::Status.__make(*r) : nil)
+  private def __set_status(r) = __set_status_obj(Array === r ? Process::Status.__make(*r) : nil)
 
   # Runs the command and waits: true if it exited 0, false if not, nil if it could not start.
   private def system(*args, exception: false, **opts)
     s = Process.__spec(args, opts, true)
     ex = exception || s.exception
     r = s.run(:__spawn_wait)
-    if r.is_a?(Integer)
+    if Integer === r
       __set_status([$$, 127 << 8])
       raise s.error(-r) if ex
       return nil

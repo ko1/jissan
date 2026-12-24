@@ -1673,16 +1673,6 @@ class Fiber
 end
 
 class Regexp
-  def self.union(*pats)
-    pats = pats[0] if pats.size == 1 && pats[0].is_a?(Array)
-    return /(?!)/ if pats.empty?
-    if pats.size == 1
-      return pats[0] if pats[0].is_a?(Regexp)
-      return Regexp.new(Regexp.escape(pats[0].is_a?(Symbol) ? pats[0].to_s : String.try_convert(pats[0]) || raise(TypeError, "no implicit conversion of #{pats[0].nil? ? "nil" : pats[0].class} into String")))
-    end
-    Regexp.new(pats.map { |x| x.is_a?(Regexp) ? x.to_s : Regexp.escape(String.try_convert(x) || raise(TypeError, "no implicit conversion of #{x.nil? ? "nil" : x.class} into String")) }.join("|"))
-  end
-
   def self.timeout = @timeout
 
   def self.timeout=(t)
@@ -1760,6 +1750,8 @@ class Enumerator
       return self unless block_given?
       @recv.__send__(@meth, *@args, **@kw, &)
     end
+
+    def size = @size.is_a?(Proc) ? @size.call(*@args, **@kw) : super
 
     def inspect
       a = @args.map(&:inspect) + @kw.map { |k, v| "#{k}: #{v.inspect}" }

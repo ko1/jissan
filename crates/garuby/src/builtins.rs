@@ -284,6 +284,12 @@ fn kernel(vm: &mut Vm) {
             }
             with_stdout(vm, |vm, io| crate::stdio::write_line(vm, io, s, true, a.top()))?;
         }
+        // (as CRuby's: what `p` prints is out when it returns)
+        if a.argc > 0 && let Some(at) = plain_stdout(vm) {
+            let r = vm.io_flush(crate::io::At::Root(at), a.top());
+            vm.ec.roots.truncate(at);
+            r?;
+        }
         match a.argc {
             0 => Ok(Value::NIL),
             1 => Ok(vm.arg(&a, 0)),
@@ -830,6 +836,9 @@ fn classes(vm: &mut Vm) {
                 Some(_) => {
                     vm.methods.remove(&(c, name));
                     vm.visibility.remove(&(c, name));
+                    if vm.classes[ClassId::KERNEL.0 as usize].meta == Some(c) {
+                        vm.kernel_gone.push(name);
+                    }
                     vm.methods_changed(Some(name));
                 }
             }
@@ -3811,10 +3820,11 @@ fn fileext_helpers(vm: &mut Vm) {
         let dir = if vm.arg(&a, 1) == Value::NIL { None } else { Some(vm.bytes_arg(&a, 1)?) };
         // (an ASCII path takes the encoding of what it is under)
         let p = vm.str(vm.arg(&a, 0)).expect("a String");
+        let below = !matches!(p.b.first(), Some(b'/')) && !(vm.arg(&a, 2).truthy() && p.b.first() == Some(&b'~'));
         let e = match vm.str(vm.arg(&a, 1)) {
             _ if !p.is_ascii() => p.enc(),
-            Some(d) if !d.is_ascii() => d.enc(),
-            None if p.enc() == crate::enc::Enc::US_ASCII => vm.default_external(),
+            Some(d) if below => d.enc(),
+            None if below || p.enc() == crate::enc::Enc::US_ASCII => vm.default_external(),
             _ => p.enc(),
         };
         match expand_path(vm, &path, dir.as_deref(), vm.arg(&a, 2).truthy()) {

@@ -37,6 +37,12 @@ const NO_SEEK: u32 = 16384;
 const COPY: u32 = 32768;
 /// (UTF-16, UTF-32) The byte order mark is written.
 const MARKED: u32 = 65536;
+/// It has options of the conversion: the hidden variable `ecopts` (a Hash for `String#encode`).
+const OPTIONS: u32 = 131072;
+/// Writing, "\n" is "\r".
+const CR: u32 = 262144;
+/// `xml: :text`: what `OPTIONS` does to a text that stays in its encoding.
+const XML: u32 = 524288;
 
 /// CRuby's IO_RBUF_CAPA_MIN and IO_WBUF_CAPA_MIN.  Seen by who shares the descriptor.
 const BUF: usize = 8192;
@@ -442,6 +448,9 @@ impl Vm<'_> {
         let bytes = if d.is(CRLF) && bytes.contains(&b'\n') {
             crlf = bytes.split_inclusive(|&c| c == b'\n').flat_map(|l| l.strip_suffix(b"\n").map_or([l, b""], |l| [l, b"\r\n"])).flatten().copied().collect();
             &crlf[..]
+        } else if d.is(CR) && bytes.contains(&b'\n') {
+            crlf = bytes.iter().map(|&c| if c == b'\n' { b'\r' } else { c }).collect();
+            &crlf[..]
         } else {
             bytes
         };
@@ -475,17 +484,20 @@ impl Vm<'_> {
         if !self.is_frozen(self.at(s)) && self.io_append(s, x, None) {
             return Ok(self.string_bytes(x).unwrap_or(&[]).len());
         }
+        let d = self.io(s, WRITABLE)?;
+        let (options, xml) = (d.is(OPTIONS), d.is(XML) && d.ext.is_none());
+        if xml {
+            let t = self.str(x).expect("a String");
+            let (b, e) = (t.b.iter().flat_map(|c| match c { b'&' => &b"&amp;"[..], b'<' => b"&lt;", b'>' => b"&gt;", _ => std::slice::from_ref(c) }).copied().collect::<Vec<u8>>(), t.enc());
+            x = self.new_str(b, e);
+        }
         if let Some(e) = self.io(s, WRITABLE)?.ext
             && let Some(t) = self.str(x)
             && e != Enc::BINARY
             && t.enc() != e
-            && !(t.is_ascii() && e.ascii_compat())
+            && (options || !(t.is_ascii() && e.ascii_compat()))
         {
-            let name = self.push_root(x);
-            let to = self.new_ascii(e.name());
-            x = self.root(name);
-            self.pop_root();
-            x = self.send(x, intern("encode"), &[to], top)?;
+            x = self.io_encode(s, x, e, top)?;
         }
         let mut b = self.string_bytes(x).unwrap_or(&[]).to_vec();
         // (one byte order mark, at the start)
@@ -509,7 +521,7 @@ impl Vm<'_> {
     fn io_append(&mut self, s: At, x: Value, line: Option<bool>) -> bool {
         let v = self.at(s);
         let Some(d) = self.heap.external_mut::<IoData>(v) else { return false };
-        if d.mode & (INITED | WRITABLE | CLOSED | SYNC | TTY | CRLF) != INITED | WRITABLE || d.ext.is_some() || !d.rbuf.is_empty() {
+        if d.mode & (INITED | WRITABLE | CLOSED | SYNC | TTY | CRLF | CR | OPTIONS) != INITED | WRITABLE || d.ext.is_some() || !d.rbuf.is_empty() {
             return false;
         }
         let mut w = std::mem::take(&mut d.wbuf);
@@ -627,17 +639,30 @@ impl Vm<'_> {
         }
     }
 
-    /// The exception of `String#encode` for the `n` bytes that are next, which are gone then.
+    /// `x.encode(to)`, with the IO's options.
+    fn io_encode(&mut self, s: At, x: Value, to: Enc, top: usize) -> Result {
+        self.push_root(x);
+        let to = self.new_ascii(to.name());
+        let x = self.pop_root();
+        if self.heap.external::<IoData>(self.at(s)).is_some_and(|d| d.is(OPTIONS)) {
+            let h = self.get_ivar(self.at(s), intern("ecopts"));
+            return self.send_kw(x, intern("encode"), &[to, h], crate::vm::NO_BLOCK, true, top);
+        }
+        self.send(x, intern("encode"), &[to], top)
+    }
+
+    /// The exception of `String#encode` for the `n` bytes that are next, which are gone then; or what its options say.
     fn io_bad_text(&mut self, s: At, from: Enc, to: Enc, n: usize, top: usize) -> Result<bool> {
         let d = self.io(s, READABLE)?;
-        let b = d.ahead()[..d.unread().min(n + 4)].to_vec();
+        // (the bytes after it are in the message)
+        let more = if d.is(OPTIONS) { 0 } else { 4 };
+        let b = d.ahead()[..d.unread().min(n + more)].to_vec();
         d.take(n);
         let b = self.new_str(b, from);
-        self.push_root(b);
-        let to = self.new_ascii(to.name());
-        let b = self.pop_root();
-        self.send(b, intern("encode"), &[to], top)?;
-        Ok(false)
+        let b = self.io_encode(s, b, to, top)?;
+        let b = self.string_bytes(b).unwrap_or(&[]).to_vec();
+        self.io(s, READABLE)?.cbuf.extend_from_slice(&b);
+        Ok(true)
     }
 
     /// At most `n` bytes, waiting for all of them (CRuby's io_fread: nothing is read ahead).
@@ -992,6 +1017,18 @@ fn open_error<T>(vm: &mut Vm, e: std::io::Error, path: &[u8]) -> Result<T> { err
 
 pub fn define_helpers(vm: &mut Vm) {
     let k = ClassId::KERNEL;
+    // The conversions of arguments, as CRuby's StringValue and NUM2LONG do them (of a BasicObject too).
+    vm.def_private(k, "__io_str", 1, |vm, a| crate::builtins::implicit(vm, &a, 0, "to_str", "String"));
+    vm.def_private(k, "__io_int", 1, |vm, a| crate::builtins::implicit(vm, &a, 0, "to_int", "Integer"));
+    // __io_ask(x, name): `x.name`, false if it has no such method.
+    vm.def_private(k, "__io_ask", 2, |vm, a| {
+        let name = vm.name_arg(&a, 1)?.name().to_string();
+        Ok(crate::builtins::check_funcall_arg(vm, &a, 0, &name, |_| [])?.unwrap_or(Value::FALSE))
+    });
+    vm.def_private(k, "__io_class_of", 1, |vm, a| {
+        let n = crate::builtins::operand_name(vm, vm.arg(&a, 0));
+        Ok(vm.new_ascii(n))
+    });
     // __io_open(io, path, flags, perm): the file `path`, opened as open(2) does with the flags.
     vm.def_private(k, "__io_open", 4, |vm, a| {
         let path = path_arg(vm, &a, 1)?;
@@ -1074,7 +1111,12 @@ pub fn define_helpers(vm: &mut Vm) {
     vm.def_private(k, "__io_setflag", 3, |vm, a| {
         let bit = int(vm, &a, 1)? as u32;
         let on = vm.arg(&a, 2).truthy();
-        open_io(vm, vm.arg(&a, 0), 0)?.set(bit & (SYNC | BINMODE | AUTOCLOSE | UNIVERSAL | CRLF), on);
+        open_io(vm, vm.arg(&a, 0), 0)?.set(bit & (SYNC | BINMODE | AUTOCLOSE | UNIVERSAL | CRLF | CR | XML), on);
+        Ok(Value::NIL)
+    });
+    vm.def_private(k, "__io_set_options", 2, |vm, a| {
+        open_io(vm, vm.arg(&a, 0), 0)?.set(OPTIONS, true);
+        vm.set_ivar_unchecked(vm.arg(&a, 0), intern("ecopts"), vm.arg(&a, 1))?;
         Ok(Value::NIL)
     });
     vm.def_private(k, "__io_fd", 1, |vm, a| Ok(fix(open_io(vm, vm.arg(&a, 0), 0)?.fd as i64)));
@@ -1093,6 +1135,7 @@ pub fn define_helpers(vm: &mut Vm) {
         let events = int(vm, &a, 1)? as i16;
         let time = seconds(vm, vm.arg(&a, 2))?;
         let d = open_io(vm, vm.arg(&a, 0), 0)?;
+        let time = time.or(d.timeout);
         if events & 1 != 0 && d.waiting() > 0 {
             return Ok(fix(1));
         }
