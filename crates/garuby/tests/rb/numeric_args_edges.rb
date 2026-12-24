@@ -35,3 +35,7 @@ t(:big7) { (2**64)[Float::NAN] }
 t(:big8) { (-2**64)[-Float::INFINITY] }
 t(:big9) { 5[Float::NAN] }
 t(:big10) { 5[1e30] }
+t(:w1) { "abc".ljust(-(2.0**63)) }
+t(:w2) { "abc".center(-(2**63)) }
+t(:w3) { Array.new(Float::NAN) }
+t(:w4) { [[1, [2]]].flatten(Float::INFINITY) }

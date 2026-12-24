@@ -32,3 +32,7 @@ big7: "RangeError: float NaN out of range of integer"
 big8: "RangeError: float -Inf out of range of integer"
 big9: "FloatDomainError: NaN"
 big10: 0
+w1: "abc"
+w2: "abc"
+w3: "RangeError: float NaN out of range of integer"
+w4: "RangeError: float Inf out of range of integer"

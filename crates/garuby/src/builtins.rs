@@ -1806,13 +1806,14 @@ fn string_aref(vm: &mut Vm, a: Args) -> Result {
 /// String#ljust / rjust / center: pad on the left, the right or both to `width` characters.
 fn pad(vm: &mut Vm, a: &Args, left: bool, right: bool) -> Result {
     Vm::check_args(a, 1, 2)?;
-    let width = int_at(vm, a, 0)?;
+    // (NUM2LONG: a Float's NaN is a RangeError, not `to_int`'s FloatDomainError)
+    let width = num2long(vm, a, 0)?;
     let fill: Vec<char> = if a.argc > 1 { str_at(vm, a, 1)?.chars().collect() } else { vec![' '] };
     if fill.is_empty() {
         return err(ClassId::ARGUMENT_ERROR, "zero width padding");
     }
     let s = String::from_utf8_lossy(vm.string_bytes(vm.recv(a)).unwrap()).into_owned();
-    let total = (width - s.chars().count() as i64).max(0) as usize;
+    let total = width.saturating_sub(s.chars().count() as i64).max(0) as usize;
     let (l, r) = match (left, right) {
         (true, true) => (total / 2, total - total / 2),
         (true, false) => (total, 0),
@@ -4454,10 +4455,6 @@ pub(crate) fn int_at(vm: &mut Vm, a: &Args, i: usize) -> Result<i64> {
     let x = vm.arg(a, i);
     if x.is_fixnum() {
         return Ok(x.as_fixnum());
-    }
-    // NUM2LONG takes a Float itself: a NaN or an Infinity is a RangeError, not `to_int`'s FloatDomainError.
-    if vm.float_of(x).is_some() {
-        return num2long_slow(vm, a, i);
     }
     let r = implicit(vm, a, i, "to_int", "Integer")?;
     if !r.is_fixnum() {
