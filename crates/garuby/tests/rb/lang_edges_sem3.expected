@@ -1,0 +1,69 @@
+frz: [true, true, true, true, true, true, true, true, true, true]
+nilsplat: [[], {}]
+nilsplat2: [[[1], {}], {}, {a: 1}, [[], {a: 1}]]
+nilsplat3: [[[1], {}], {}, {a: 1, b: 2}, [[], {a: 1}]]
+nilsplat4: [[[], {b: 1}], {b: 1}]
+nilsplat5: [TypeError, "no implicit conversion of Integer into Hash"]
+nilsplat6: [TypeError, "no implicit conversion of Integer into Hash"]
+nilsplat7: [[[], {q: 1}], {q: 1}]
+c1: [TypeError, "CV is not a class"]
+c2: [TypeError, "MO is not a class"]
+c3: [TypeError, "CC is not a module"]
+c4: [TypeError, "CV is not a module"]
+c5: [TypeError, "superclass mismatch for class CC"]
+c5m: "superclass mismatch for class CC"
+c3m: "CC is not a module\nlang_edges_sem3.rb:16: previous definition of CC was here"
+c1m: "CV is not a class\nlang_edges_sem3.rb:16: previous definition of CV was here"
+c1s: "superclass mismatch for class Integer"
+c1i: "String is not a module\n:: previous definition of String was here"
+zs: [[1, 2], [9, 2], [7, 2, nil], [1, 2, 3]]
+ya: [[1, 2], {}]
+yb: [[[1, 2]], {}]
+yc: [1, 2, {}]
+yd: [[1, 2], {}]
+ye: [1, 2, {}]
+yf: [[1, 2], 1]
+yg: [[1, {a: 1}], {}]
+yh: [1, [{a: 1}], {}]
+yi: 1
+yj: 1
+yk: [[1], 2, {}]
+yl: [1, 2]
+ym: [1, 2, {}]
+yn: [[1, 2], {}]
+yo: [[[1, 2]], {}]
+yp: [[1, {b: 2}], {}]
+[[1, 2], {}]
+yq: [[1, 2]]
+yr: [[[1, 2], 2]]
+ys: [[[:a, 1], {}]]
+yt: [1, 2]
+yu: [[1, 2]]
+yv: {}
+yw: 1
+yx: [[[1, 2], {}]]
+lb: 1
+pc1: [:cm, :Foo]
+pc4: NC::Bar
+pc5: [NameError, "private constant ND::Bar referenced"]
+pc6: [NameError, "private constant ND::Bar referenced"]
+cv1: [RuntimeError, "class variable access from toplevel"]
+cv2: [RuntimeError, "class variable @@ov of CVb is overtaken by CVa"]
+ma1: [RN, nil, [:to_ary, true]]
+ma2: [1, [:to_a, true]]
+ma3: [RN, nil, [:to_ary, true]]
+ma4: [5, 6]
+ma5: ["method", nil, true]
+res1: [TypeError, "class or module required for rescue clause"]
+res2: [TypeError, "class or module required for rescue clause"]
+res3: [TypeError, "class or module required for rescue clause"]
+vis1: [:vv]
+vis2: [:z2, :zz]
+al: [[:value, :__value], [:value, :__value], [:value, :__value], [:value, :__value]]
+num: [NameError, "numbered parameter '_1' is not a local variable"]
+num2: [NameError, "numbered parameter '_1' is not a local variable"]
+num3: [NameError, "numbered parameter '_1' is not a local variable"]
+ur2: [NameError, "uninitialized constant #<Module:XX>::NOPE"]
+ur3: [NameError, "uninitialized constant #<Class:XX>::NOPE"]
+dyn: :foo
+#<Encoding:UTF-8>

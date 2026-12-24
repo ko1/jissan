@@ -1,0 +1,25 @@
+1: 1
+2: 5
+3: [3, 5]
+4: 7
+5: [1, 2, 4, 3]
+6: "main"
+7: nil
+8: nil
+9: ["(eval at eval_begin_yield_flipflop.rb:11)", 1]
+10: [SyntaxError, "(eval at eval_begin_yield_flipflop.rb:12):1: Invalid yield"]
+11: [SyntaxError, "(eval at eval_begin_yield_flipflop.rb:13):1: Invalid yield"]
+12: [SyntaxError, "(eval at eval_begin_yield_flipflop.rb:14):1: Invalid yield"]
+13: [SyntaxError, "(eval at eval_begin_yield_flipflop.rb:15):1: Invalid yield"]
+14: [SyntaxError, "(eval at eval_begin_yield_flipflop.rb:16):1: Invalid yield"]
+15: [SyntaxError, "(eval at eval_begin_yield_flipflop.rb:17):1: Invalid yield"]
+16: 3
+17: [3]
+18: [SyntaxError, "(eval at eval_begin_yield_flipflop.rb:22):1: Invalid yield"]
+19: "nil"
+20: [SyntaxError, "(eval at eval_begin_yield_flipflop.rb:25):1: Invalid yield"]
+21: 4
+22: [2]
+23: [2, 3, 4]
+24: [2, 3, 4, 5, 6]
+25: 9

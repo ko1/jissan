@@ -2845,7 +2845,7 @@ fn module_const_get(vm: &mut Vm) {
     vm.def(ClassId::MODULE, "const_missing", 1, |vm, a| {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
         let name = vm.name_arg(&a, 0)?;
-        let msg = if c == ClassId::OBJECT { format!("uninitialized constant {}", name.name()) } else { format!("uninitialized constant {}::{}", vm.class_name(c), name.name()) };
+        let msg = if c == ClassId::OBJECT { format!("uninitialized constant {}", name.name()) } else { format!("uninitialized constant {}::{}", vm.class_display(c), name.name()) };
         err_named(ClassId::NAME_ERROR, msg, name, Value::class(c))
     });
     vm.def(ClassId::MODULE, "const_set", 2, |vm, a| {
@@ -2963,7 +2963,7 @@ fn method_list(vm: &mut Vm, owners: &[ClassId], vis: &[Visibility]) -> Value {
             }
             seen.push(mid);
             let n = mid.name();
-            if v.is_some_and(|v| vis.contains(&v)) && (!n.starts_with("__") || REAL.contains(&n.as_str())) {
+            if v.is_some_and(|v| vis.contains(&v)) && (!n.starts_with("__") || REAL.contains(&n.as_str()) || vm.user_defined(k, mid)) {
                 out.push(Value::symbol(mid));
             }
         }
@@ -4288,7 +4288,7 @@ fn const_get_in(vm: &Vm, c: ClassId, name: &str, inherit: bool, first: bool) -> 
     match const_lookup(vm, c, intern(name), inherit, first) {
         Some(v) => Ok(v),
         None if c == ClassId::OBJECT => err_named(ClassId::NAME_ERROR, format!("uninitialized constant {name}"), intern(name), Value::class(c)),
-        None => err_named(ClassId::NAME_ERROR, format!("uninitialized constant {}::{name}", vm.class_name(c)), intern(name), Value::class(c)),
+        None => err_named(ClassId::NAME_ERROR, format!("uninitialized constant {}::{name}", vm.class_display(c)), intern(name), Value::class(c)),
     }
 }
 

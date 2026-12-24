@@ -1896,7 +1896,7 @@ impl<'p> Vm<'p> {
         match self.const_in_ancestors(head, name) {
             Some(v) => Ok(v),
             None if head == ClassId::OBJECT => err_named(ClassId::NAME_ERROR, format!("uninitialized constant {}", name.name()), name, Value::class(head)),
-            None => err_named(ClassId::NAME_ERROR, format!("uninitialized constant {}::{}", self.class_name(head), name.name()), name, Value::class(head)),
+            None => err_named(ClassId::NAME_ERROR, format!("uninitialized constant {}::{}", self.class_display(head), name.name()), name, Value::class(head)),
         }
     }
 
@@ -2064,6 +2064,14 @@ impl<'p> Vm<'p> {
         false
     }
 
+    /// The TypeError of `class name` / `module name` where `under::name` is something else.
+    #[cold]
+    fn not_reopened<T>(&self, under: ClassId, name: Sym, what: &str) -> Result<T> {
+        let n = name.name();
+        let place = self.const_places.get(&(under, name)).map_or(":".to_string(), |&(file, line)| format!("{}:{line}", self.files[file as usize]));
+        err(ClassId::TYPE_ERROR, format!("{n} is not a {what}\n{place}: previous definition of {n} was here"))
+    }
+
     /// `module name` in `under`: the module, new or existing.
     fn open_module(&mut self, under: ClassId, name: Sym, top: usize) -> Result<ClassId> {
         // `module Math` reopens the Math of CRuby: make ours first (not inside an internal source).
@@ -2072,7 +2080,7 @@ impl<'p> Vm<'p> {
         }
         match self.classes[under.0 as usize].constants.get(&name).map(|v| v.kind()) {
             Some(Kind::Class(c)) if self.classes[c.0 as usize].is_module => Ok(c),
-            Some(_) => err(ClassId::TYPE_ERROR, format!("{} is not a module", name.name())),
+            Some(_) => self.not_reopened(under, name, "module"),
             None => Ok(self.new_class(under, name, None, true)),
         }
     }
@@ -2104,7 +2112,7 @@ impl<'p> Vm<'p> {
                 }
                 Ok(c)
             }
-            Some(_) => err(ClassId::TYPE_ERROR, format!("{} is not a class", name.name())),
+            Some(_) => self.not_reopened(under, name, "class"),
             None => {
                 let sup = sup.unwrap_or(ClassId::OBJECT);
                 let c = self.new_class(under, name, Some(sup), false);
@@ -2333,6 +2341,9 @@ impl<'p> Vm<'p> {
         crate::builtins::ext_natives(self);
         crate::require::load_source(self, "<internal:ext>", include_bytes!("ext.rb"), top).map(|_| ())
     }
+
+    /// The program defined the method `mid` of `c`.
+    pub(crate) fn user_defined(&self, c: ClassId, mid: Sym) -> bool { self.user_defs.contains_key(&(c, mid)) }
 
     /// The method `mid` of `v` is one the program defined.
     pub(crate) fn program_defines(&self, v: Value, mid: Sym) -> bool { self.lookup_entry(self.class_of(v), mid).is_some_and(|(_, _, c)| self.user_defs.contains_key(&(c, mid))) }
@@ -2831,6 +2842,15 @@ impl<'p> Vm<'p> {
         v
     }
 
+    /// The program's `respond_to_missing?` of `recv` answers true for `name` (`defined?(recv.name)`;
+    /// what it raises is "not defined").
+    fn responds_missing(&mut self, recv: Value, name: Sym, private: bool) -> bool {
+        match self.lookup(self.class_of(recv), intern("respond_to_missing?")) {
+            None | Some(Method::Builtin(..)) => false,
+            Some(m) => self.call(m, recv, &[Value::symbol(name), Value::bool(private)], NO_BLOCK, self.ec.sp).is_ok_and(Value::truthy),
+        }
+    }
+
     /// `defined?`: never raises (an error looking is "not defined").  Not inlined: in `slow_op` it
     /// cost fib about 10 instructions a call (the registers of the send path).
     #[cold]
@@ -2863,12 +2883,13 @@ impl<'p> Vm<'p> {
                 }
                 _ => false,
             },
-            DefinedType::Func => self.lookup(self.class_of(recv), name).is_some(),
+            DefinedType::Func => self.lookup(self.class_of(recv), name).is_some() || self.responds_missing(recv, name, true),
             // With a receiver (`self` too): public, or protected and asked from its class.
             DefinedType::Method => match self.lookup_entry(self.class_of(recv), name) {
                 Some((_, Visibility::Public, _)) => true,
                 Some((_, Visibility::Protected, owner)) => self.subclass_of(self.class_of(self_v), owner),
-                _ => false,
+                Some(_) => false,
+                None => self.responds_missing(recv, name, false),
             },
             DefinedType::Super => self.find_super(recv, fr.method(), self.super_skip()).is_ok_and(|m| !matches!(m.0, Method::Missing(..))),
             DefinedType::Yield => fr.blk != NO_BLOCK,
@@ -3973,11 +3994,12 @@ impl<'p> Vm<'p> {
         if br.lambda {
             Self::check_arity(given.len(), min as u32, max.min(u32::MAX as usize) as u32)?;
         } else {
-            // `|a, &b|` takes the Array as `a`, as `|a|` does; so does `|a, k: 1|`.
+            // `|a, &b|` takes the Array as `a`, as `|a|` does; so do `|a, k: 1|` and `|a = 1, k: 1|`
+            // (vm_callee_setup_block_arg; `|*a, k: 1|` gets it in `a`).
             let one_param = min == 1 && code.npost == 0 && nopt == 0 && !rest;
             if let [one] = given[..]
                 && !kw
-                && (min > 0 || nopt > 1 || code.kw)
+                && (min > 0 || nopt > 1)
                 && !one_param
             {
                 given = match self.array(one) {
@@ -4392,7 +4414,12 @@ impl<'p> Vm<'p> {
                 CheckMatchType::When => e.truthy(),
                 _ => {
                     if kind == CheckMatchType::Rescue && !matches!(e.kind(), Kind::Class(_)) {
-                        return err(ClassId::TYPE_ERROR, "class or module required for rescue clause");
+                        // `$!` is the exception being rescued: the cause.
+                        let mut e = err::<()>(ClassId::TYPE_ERROR, "class or module required for rescue clause").unwrap_err();
+                        let old = std::mem::replace(&mut self.ec.errinfo, self.ec.regs[target]);
+                        self.fill_backtrace(&mut e, false);
+                        self.ec.errinfo = old;
+                        return Err(e);
                     }
                     self.send(e, intern("==="), &[self.ec.regs[target]], top)?.truthy()
                 }
@@ -5306,7 +5333,13 @@ impl<'p> Vm<'p> {
             Op::DefineClass(d, superclass, def) => {
                 let def = self.class_defs[def as usize];
                 let under = match def.under {
-                    Some(u) => self.scope_class(reg!(u))?,
+                    Some(u) => {
+                        let c = self.scope_class(reg!(u))?;
+                        if self.any_private_consts {
+                            self.check_private_const(c, def.name)?;
+                        }
+                        c
+                    }
                     None => self.crefs[self.cur().cref as usize].0,
                 };
                 let c = if def.module { self.open_module(under, def.name, top)? } else { self.open_class(under, def.name, reg!(superclass), top)? };
@@ -5368,8 +5401,16 @@ impl<'p> Vm<'p> {
             }
             Op::GetConstantFrom(d, scope, name) => {
                 let c = self.scope_class(reg!(scope))?;
-                if self.any_private_consts {
-                    self.check_private_const(c, name)?;
+                if self.any_private_consts
+                    && let Err(e) = self.check_private_const(c, name)
+                {
+                    // (a `const_missing` of the program is asked first)
+                    if !self.lookup(self.class_of(Value::class(c)), intern("const_missing")).is_some_and(|m| !matches!(m, Method::Builtin(..))) {
+                        return Err(e);
+                    }
+                    let v = self.const_missing(c, name, e, top)?;
+                    self.ec.regs[base + d as usize] = v;
+                    return Ok(false);
                 }
                 if self.any_deprecated_consts && self.const_from(c, name).is_some() {
                     self.warn_deprecated_const(self.const_owner_from(c, name, true), name, true, top)?;
@@ -5383,7 +5424,7 @@ impl<'p> Vm<'p> {
                     None if self.lazy_file_const(c, name, top)?.is_some() => (d, self.const_from(c, name).unwrap()),
                     // Thread::Mutex and friends (sync.rb defines them in Thread).
                     None if self.class_name(c) == "Thread" && self.lazy_lib_const(name, top).transpose()?.is_some() && self.const_from(c, name).is_some() => (d, self.const_from(c, name).unwrap()),
-                    None => match err_named(ClassId::NAME_ERROR, format!("uninitialized constant {}::{}", self.class_name(c), name.name()), name, Value::class(c)) {
+                    None => match err_named(ClassId::NAME_ERROR, format!("uninitialized constant {}::{}", self.class_display(c), name.name()), name, Value::class(c)) {
                         Err(e) => (d, self.const_missing(c, name, e, top)?),
                         Ok(v) => (d, v),
                     },
@@ -5573,13 +5614,12 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     pub(crate) fn splat_to_a(&mut self, x: Value, top: usize) -> Result<Vec<Value>> {
         gc_point!(self, x);
-        let Some(m) = self.lookup(self.class_of(x), intern("to_a")) else { return Ok(vec![x]) };
         let c = self.class_name(self.real_class(self.class_of(x))).to_string();
         let r = self.push_root(x);
-        let a = self.call(m, x, &[], NO_BLOCK, top);
+        let a = self.check_conversion(x, "to_a", top);
         let x = self.root(r);
         self.pop_root();
-        let a = a?;
+        let Some(a) = a? else { return Ok(vec![x]) };
         match a {
             _ if self.array(a).is_some() => Ok(self.array(a).unwrap().to_vec()),
             _ if a == Value::NIL => Ok(vec![x]),
@@ -5605,18 +5645,32 @@ impl<'p> Vm<'p> {
         })
     }
 
+    /// `x.to_ary` / `x.to_a` (rb_check_funcall: a `respond_to?` or `method_missing` of the
+    /// program is asked), None if `x` has none.  A GC point.
+    fn check_conversion(&mut self, x: Value, name: &str, top: usize) -> Result<Option<Value>> {
+        let builtin = |vm: &Self, name: &str| matches!(vm.lookup(vm.class_of(x), intern(name)), None | Some(Method::Builtin(..)));
+        let m = self.lookup(self.class_of(x), intern(name));
+        if builtin(self, if m.is_some() { "respond_to?" } else { "method_missing" }) {
+            return m.map(|m| self.call(m, x, &[], NO_BLOCK, top)).transpose();
+        }
+        let r = self.push_root(x);
+        let v = crate::builtins::check_funcall(self, |vm| vm.root(r), name, |_| [], top);
+        self.pop_root();
+        v
+    }
+
     /// `x.to_ary` if it has one that gives an Array (`None` if not, or nil): CRuby's
     /// rb_check_array_type of something that is not an Array.  A GC point.
     pub(crate) fn check_array_type(&mut self, x: Value, top: usize) -> Result<Option<Value>> {
         gc_point!(self, x);
-        let Some(m) = self.lookup(self.class_of(x), intern("to_ary")) else { return Ok(None) };
-        let c = self.class_name(self.real_class(self.class_of(x))).to_string();
-        let a = self.call(m, x, &[], NO_BLOCK, top)?;
+        let class = self.real_class(self.class_of(x));
+        let Some(a) = self.check_conversion(x, "to_ary", top)? else { return Ok(None) };
         match a {
             _ if self.array(a).is_some() => Ok(Some(a)),
             _ if a == Value::NIL => Ok(None),
             _ => {
-                let g = crate::builtins::operand_name(self, a);
+                // `x` may have moved: its class has not.
+                let (g, c) = (crate::builtins::operand_name(self, a), self.class_name(class).to_string());
                 err(ClassId::TYPE_ERROR, format!("can't convert {c} into Array ({c}#to_ary gives {g})"))
             }
         }

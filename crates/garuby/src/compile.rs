@@ -229,7 +229,7 @@ pub fn compile_unit(st: &mut CompileState, pr: &ParseResult, file: u32, path: &s
     let mut c = Compiler::new(st, pr, file);
     c.internal |= path.starts_with("<internal:");
     let Kind::ProgramNode { locals, statements } = &pr.root.kind else { panic!("the root is not a ProgramNode") };
-    c.begin_in_file = file != PRELUDE && matches!(&statements.kind, Kind::StatementsNode { body } if body.iter().any(|s| matches!(s.kind, Kind::PreExecutionNode { .. })));
+    c.begin_in_file = file != PRELUDE && has_begin(statements);
     let main = c.new_func();
     let r = c.function(main, label, Scope::Method, 0, Definee::Object, &[], locals, Some(statements), false);
     st.strings = std::mem::take(&mut c.strings);
@@ -238,6 +238,9 @@ pub fn compile_unit(st: &mut CompileState, pr: &ParseResult, file: u32, path: &s
     assert!(c.envs.is_empty() && c.method_params.is_empty(), "compiler state left after a top level");
     Ok(c.finish(st, path, main, first_string))
 }
+
+/// The top level `statements` has a `BEGIN { }`.
+fn has_begin(statements: &Node) -> bool { matches!(&statements.kind, Kind::StatementsNode { body } if body.iter().any(|s| matches!(s.kind, Kind::PreExecutionNode { .. }))) }
 
 /// The scopes around the code of an `eval` (docs/eval.md 3.3).
 pub struct EvalOuter {
@@ -328,6 +331,7 @@ pub fn compile_eval(st: &mut CompileState, pr: &ParseResult, file: u32, path: &s
         }
     }
     let Kind::ProgramNode { locals, statements } = &pr.root.kind else { panic!("the root is not a ProgramNode") };
+    c.begin_in_file = has_begin(statements);
     let main = c.new_func();
     let r = c.function(main, &outer.name, Scope::Block, outer.block_level, Definee::Unknown, &[], locals, Some(statements), false);
     st.strings = std::mem::take(&mut c.strings);
@@ -336,7 +340,8 @@ pub fn compile_eval(st: &mut CompileState, pr: &ParseResult, file: u32, path: &s
     c.put_func(main, f);
     let info = c.scopes.get_mut(&main.0).expect("eval's top level has its ScopeInfo");
     info.parent = Some(outer.parent);
-    let size = info.locals.len() as u32;
+    let hidden = if c.flip_flop_in_file { flip_flops(Some(statements)).len() } else { 0 };
+    let size = (info.locals.len() + hidden) as u32;
     info.own_env = size > 0;
     c.envs.clear();
     c.for_envs.clear();
@@ -650,7 +655,8 @@ impl<'a> Compiler<'a> {
         let outer = if scope == Scope::Method { (std::mem::take(&mut self.envs), std::mem::take(&mut self.for_envs)) } else { Default::default() };
         let mut env = HashMap::new();
         // The state of each flip-flop of a method (a block's too) lives in the method's environment.
-        let flip_flops = if scope == Scope::Method && self.flip_flop_in_file { flip_flops(body) } else { Vec::new() };
+        // (Of an eval's code: in the environment the caller makes for it.)
+        let flip_flops = if (scope == Scope::Method || self.eval_top) && self.flip_flop_in_file { flip_flops(body) } else { Vec::new() };
         let with_flip_flops: Vec<Cst>;
         let locals = if flip_flops.is_empty() {
             locals
@@ -1316,6 +1322,24 @@ impl<'a> Compiler<'a> {
         Ok((Vec::new(), false, false))
     }
 
+    /// `h.update(v)` for `**v`: nothing if `v` is nil.
+    fn update_unless_nil(&mut self, cx: &mut Cx<'a>, h: Value, v: Value) {
+        let (some, falsy, join) = (cx.b.new_block(), cx.b.new_block(), cx.b.new_block());
+        cx.b.branch(v, some, falsy);
+        cx.b.seal(falsy);
+        cx.b.switch_to(falsy);
+        let nil = cx.nil();
+        // (`false` is the TypeError of `update`)
+        let is_nil = self.send_fc(cx, nil, intern("equal?"), &[v], true);
+        cx.b.branch(is_nil, join, some);
+        cx.b.seal(some);
+        cx.b.switch_to(some);
+        self.send(cx, h, intern("update"), &[v], false, false, BlockArg::None);
+        cx.b.jump(join);
+        cx.b.seal(join);
+        cx.b.switch_to(join);
+    }
+
     /// A new Hash of the `AssocNode`s (and `**h`) of a Hash literal or keyword arguments.
     fn hash_of(&mut self, cx: &mut Cx<'a>, elements: &'a [Node]) -> Result<Value> {
         if !elements.iter().any(|e| matches!(e.kind, Kind::AssocSplatNode { .. })) {
@@ -1339,11 +1363,13 @@ impl<'a> Compiler<'a> {
                     self.send(cx, h, intern("[]="), &[k, v], false, false, BlockArg::None);
                 }
                 Kind::AssocSplatNode { value } => {
-                    let v = match value {
+                    let v = match value.as_deref() {
+                        // `**nil` is `**{}`
+                        Some(Node { kind: Kind::NilNode, .. }) => continue,
                         Some(v) => self.expr(cx, v)?,
                         None => self.anonymous(cx, e, ANON_KWREST)?,
                     };
-                    self.send(cx, h, intern("update"), &[v], false, false, BlockArg::None);
+                    self.update_unless_nil(cx, h, v);
                 }
                 k => return self.unsupported(e, pa::kind_name(k)),
             }
@@ -1753,8 +1779,8 @@ impl<'a> Compiler<'a> {
                         let Kind::PreExecutionNode { statements } = &s.kind else { unreachable!() };
                         self.opt(cx, statements.as_deref())?;
                     }
-                    for s in body.iter().filter(|s| !is_begin(s)) {
-                        v = Some(self.expr(cx, s)?);
+                    for s in body.iter() {
+                        v = if is_begin(s) { None } else { Some(self.expr(cx, s)?) };
                     }
                     return Ok(v.unwrap_or_else(|| cx.nil()));
                 }
@@ -2215,8 +2241,13 @@ impl<'a> Compiler<'a> {
                     None => x,
                     Some(a) => cx.ins(|d| Insn::ConcatArray(d, a, x)),
                 };
-                for p in &params {
+                for (i, p) in params.iter().enumerate() {
                     let v = match (p.kind, p.name) {
+                        // The second `_` of `def m(_, _)` is not the variable `_`: as it was given.
+                        (k, Some(name)) if k != ParamKind::Keywords && cx.scope == Scope::Method && params[..i].iter().any(|q| q.name == Some(name)) => {
+                            let v = cx.b.param(1 + i);
+                            if p.default.is_none() { v } else { self.given_or_nil(cx, v) }
+                        }
                         (ParamKind::Keywords, _) => {
                             let mut pairs = Vec::new();
                             for &(name, _) in &p.keywords {
@@ -2370,6 +2401,10 @@ impl<'a> Compiler<'a> {
                 Ok(self.send(cx, c, intern("each"), &[], false, false, BlockArg::Literal(id, env)))
             }
             Kind::YieldNode { arguments } => {
+                // CRuby's check_yield_place (prism tells it, but not of an eval's code).
+                if cx.definee != Definee::Unknown || self.method_params.is_empty() && self.eval_zsuper.is_none() {
+                    return Err(CompileError { too_deep: false, syntax: true, line: self.pr.line_of(n.loc.start), msg: "Invalid yield".into() });
+                }
                 let (args, splat, kw) = self.call_args(cx, arguments.as_deref())?;
                 let args = cx.b.list(&args);
                 Ok(cx.ins(|d| Insn::InvokeBlock(d, args, kw, splat)))
@@ -2508,7 +2543,7 @@ impl<'a> Compiler<'a> {
         let what = self.defined_check(cx, n, fail);
         cx.handlers.pop();
         let what = what?;
-        let s = self.string(cx, what.as_bytes());
+        let s = self.string_lit(cx, what.as_bytes(), true);
         cx.b.def_var(tmp, s);
         let join = cx.b.new_block();
         cx.b.jump(join);
@@ -2815,8 +2850,8 @@ impl<'a> Compiler<'a> {
         let loc = if cx.vars.contains_key(&name) || self.envs.last().unwrap().contains_key(&name) {
             self.local(cx, name)
         } else {
-            match self.envs.first().filter(|e| e.contains_key(&name)) {
-                Some(_) => self.var_in(cx, 0, name),
+            match self.envs.iter().rposition(|e| e.contains_key(&name)) {
+                Some(scope) => self.var_in(cx, scope, name),
                 None => return self.unsupported(n, "a flip-flop outside of the body of a method"),
             }
         };
@@ -3589,6 +3624,12 @@ impl<'a> Compiler<'a> {
             for (i, e) in exceptions.iter().enumerate() {
                 let m = if matches!(e.kind, Kind::SplatNode { .. }) {
                     self.check_match(cx, e, exc, CheckMatchType::Rescue)?
+                } else if !matches!(e.kind, Kind::ConstantReadNode { .. } | Kind::ConstantPathNode { .. }) {
+                    // It may be no class (a TypeError).
+                    let class = self.expr(cx, e)?;
+                    let list = cx.b.list(&[class]);
+                    let pattern = cx.ins(|d| Insn::NewArray(d, list));
+                    cx.ins(|dst| Insn::CheckMatch { dst, target: exc, pattern, kind: CheckMatchType::Rescue })
                 } else {
                     let class = self.expr(cx, e)?;
                     self.send_fc(cx, class, eqq, &[exc], true)
