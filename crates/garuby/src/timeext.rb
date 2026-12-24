@@ -131,13 +131,10 @@ class Time
   end
 
   # (and the ten arguments of Time#to_a)
-  def self.local(year, mon = nil, day = nil, hour = nil, min = nil, sec = nil, *rest)
-    if rest.size == 4
-      year, mon, day, hour, min, sec = sec, min, hour, day, mon, year
-      rest = []
-    end
-    raise ArgumentError, "wrong number of arguments (given #{6 + rest.size}, expected 1..8)" if rest.size > 2
-    __make(__civil_total(year, mon, day, hour, min, sec, rest[0]), nil)
+  def self.local(*a)
+    raise ArgumentError, "wrong number of arguments (given #{a.size}, expected 1..8)" unless a.size.between?(1, 8) || a.size == 10
+    a = a[0, 6].reverse if a.size == 10
+    __make(__civil_total(a[0], a[1], a[2], a[3], a[4], a[5], a[6]), nil)
   end
 
   class << self
