@@ -92,9 +92,14 @@ module Enumerable
     [v, f, c]
   end
 
+  def __zip_list(o)
+    return o.to_a if o.respond_to?(:each)
+    raise TypeError, "wrong argument type #{o.class} (must respond to :each)"
+  end
+
   def zip(*others)
     # An Enumerator is read with `next` of a new one (it may not end, as 1.step); nil after its end.
-    lists = others.map { |o| o.is_a?(Enumerator) ? o.to_enum(:each) : o.respond_to?(:to_ary) ? o.to_ary : o.to_a }
+    lists = others.map { |o| o.is_a?(Enumerator) ? o.to_enum(:each) : Array.try_convert(o) || __zip_list(o) }
     a = []
     i = 0
     each do |__pv|

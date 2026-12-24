@@ -1,0 +1,183 @@
+1: [ArgumentError, "bad value for range"]
+2: Z..Z
+3: Z..Z
+4: Z..Z
+5: [RuntimeError, "cmp"]
+6: Range
+7: [ArgumentError, "bad value for range"]
+8: [ArgumentError, "bad value for range"]
+9: [1.., ..1, nil...nil]
+10: [Range, Range]
+11: [1]..[1]
+12: :a..:b
+13: Range
+14: 1..2.5
+15: Range
+16: true..true
+17: [ArgumentError, "bad value for range"]
+18: [ArgumentError, "bad value for range"]
+19: 1180591620717411303424..1.5
+20: [ArgumentError, "bad value for range"]
++0: [1, 2]
+concat0: [1, 2]
+&0: [2]
+|0: [1, 2]
+-0: [1, 6, 7, 8, 9]
+==0: false
+replace0: [2]
+union0: [1, 2]
+diff0: [1]
+inter0: [2]
+inter?0: true
+Array0: 1
++1: [TypeError, "can't convert T2 into Array (T2#to_ary gives Integer)"]
+concat1: [TypeError, "can't convert T2 into Array (T2#to_ary gives Integer)"]
+&1: [TypeError, "can't convert T2 into Array (T2#to_ary gives Integer)"]
+|1: [TypeError, "can't convert T2 into Array (T2#to_ary gives Integer)"]
+-1: [TypeError, "can't convert T2 into Array (T2#to_ary gives Integer)"]
+==1: false
+replace1: [TypeError, "can't convert T2 into Array (T2#to_ary gives Integer)"]
+union1: [TypeError, "can't convert T2 into Array (T2#to_ary gives Integer)"]
+diff1: [TypeError, "can't convert T2 into Array (T2#to_ary gives Integer)"]
+inter1: [TypeError, "can't convert T2 into Array (T2#to_ary gives Integer)"]
+inter?1: [TypeError, "can't convert T2 into Array (T2#to_ary gives Integer)"]
+Array1: [TypeError, "can't convert T2 into Array (T2#to_ary gives Integer)"]
++2: [TypeError, "can't convert T3 into Array (T3#to_ary gives nil)"]
+concat2: [TypeError, "can't convert T3 into Array (T3#to_ary gives nil)"]
+&2: [TypeError, "can't convert T3 into Array (T3#to_ary gives nil)"]
+|2: [TypeError, "can't convert T3 into Array (T3#to_ary gives nil)"]
+-2: [TypeError, "can't convert T3 into Array (T3#to_ary gives nil)"]
+==2: false
+replace2: [TypeError, "can't convert T3 into Array (T3#to_ary gives nil)"]
+union2: [TypeError, "can't convert T3 into Array (T3#to_ary gives nil)"]
+diff2: [TypeError, "can't convert T3 into Array (T3#to_ary gives nil)"]
+inter2: [TypeError, "can't convert T3 into Array (T3#to_ary gives nil)"]
+inter?2: [TypeError, "can't convert T3 into Array (T3#to_ary gives nil)"]
+Array2: 1
++3: [1, 7]
+concat3: [1, 7]
+&3: [7]
+|3: [1, 7]
+-3: [1, 2, 6, 8, 9]
+==3: false
+replace3: [7]
+union3: [1, 7]
+diff3: [1, 2]
+inter3: []
+inter?3: false
+Array3: 1
++4: [1, 8]
+concat4: [1, 8]
+&4: [8]
+|4: [1, 8]
+-4: [1, 2, 6, 7, 9]
+==4: false
+replace4: [8]
+union4: [1, 8]
+diff4: [1, 2]
+inter4: []
+inter?4: false
+Array4: 1
++5: [1, 6]
+concat5: [1, 6]
+&5: [6]
+|5: [1, 6]
+-5: [1, 2, 7, 8, 9]
+==5: false
+replace5: [6]
+union5: [1, 6]
+diff5: [1, 2]
+inter5: []
+inter?5: false
+Array5: 1
++6: [RuntimeError, "ta"]
+concat6: [RuntimeError, "ta"]
+&6: [RuntimeError, "ta"]
+|6: [RuntimeError, "ta"]
+-6: [RuntimeError, "ta"]
+==6: false
+replace6: [RuntimeError, "ta"]
+union6: [RuntimeError, "ta"]
+diff6: [RuntimeError, "ta"]
+inter6: [RuntimeError, "ta"]
+inter?6: [RuntimeError, "ta"]
+Array6: [RuntimeError, "ta"]
++7: [TypeError, "no implicit conversion of nil into Array"]
+concat7: [TypeError, "no implicit conversion of nil into Array"]
+&7: [TypeError, "no implicit conversion of nil into Array"]
+|7: [TypeError, "no implicit conversion of nil into Array"]
+-7: [TypeError, "no implicit conversion of nil into Array"]
+==7: false
+replace7: [TypeError, "no implicit conversion of nil into Array"]
+union7: [TypeError, "no implicit conversion of nil into Array"]
+diff7: [TypeError, "no implicit conversion of nil into Array"]
+inter7: [TypeError, "no implicit conversion of nil into Array"]
+inter?7: [TypeError, "no implicit conversion of nil into Array"]
+Array7: 0
++8: [TypeError, "no implicit conversion of Integer into Array"]
+concat8: [TypeError, "no implicit conversion of Integer into Array"]
+&8: [TypeError, "no implicit conversion of Integer into Array"]
+|8: [TypeError, "no implicit conversion of Integer into Array"]
+-8: [TypeError, "no implicit conversion of Integer into Array"]
+==8: false
+replace8: [TypeError, "no implicit conversion of Integer into Array"]
+union8: [TypeError, "no implicit conversion of Integer into Array"]
+diff8: [TypeError, "no implicit conversion of Integer into Array"]
+inter8: [TypeError, "no implicit conversion of Integer into Array"]
+inter?8: [TypeError, "no implicit conversion of Integer into Array"]
+Array8: 1
++9: [1, 9]
+concat9: [1, 9]
+&9: [9]
+|9: [1, 9]
+-9: [1, 2, 6, 7, 8]
+==9: false
+replace9: [9]
+union9: [1, 9]
+diff9: [1, 2]
+inter9: []
+inter?9: false
+Array9: 1
++10: [TypeError, "no implicit conversion of String into Array"]
+concat10: [TypeError, "no implicit conversion of String into Array"]
+&10: [TypeError, "no implicit conversion of String into Array"]
+|10: [TypeError, "no implicit conversion of String into Array"]
+-10: [TypeError, "no implicit conversion of String into Array"]
+==10: false
+replace10: [TypeError, "no implicit conversion of String into Array"]
+union10: [TypeError, "no implicit conversion of String into Array"]
+diff10: [TypeError, "no implicit conversion of String into Array"]
+inter10: [TypeError, "no implicit conversion of String into Array"]
+inter?10: [TypeError, "no implicit conversion of String into Array"]
+Array10: 1
++11: [TypeError, "no implicit conversion of Hash into Array"]
+concat11: [TypeError, "no implicit conversion of Hash into Array"]
+&11: [TypeError, "no implicit conversion of Hash into Array"]
+|11: [TypeError, "no implicit conversion of Hash into Array"]
+-11: [TypeError, "no implicit conversion of Hash into Array"]
+==11: false
+replace11: [TypeError, "no implicit conversion of Hash into Array"]
+union11: [TypeError, "no implicit conversion of Hash into Array"]
+diff11: [TypeError, "no implicit conversion of Hash into Array"]
+inter11: [TypeError, "no implicit conversion of Hash into Array"]
+inter?11: [TypeError, "no implicit conversion of Hash into Array"]
+Array11: 1
+e1: [FrozenError, "can't modify frozen Object: #<Object:XX>"]
+e2: [FrozenError, "can't modify frozen Object: #<Object:XX>"]
+e3: [FrozenError, "can't modify frozen Object: #<Object:XX>"]
+e4: [FrozenError, "can't modify frozen Object: #<Object:XX>"]
+e5: [FrozenError, "can't modify frozen Module: FM"]
+e6: [FrozenError, "can't modify frozen Class: FC"]
+e7: [FrozenError, "can't modify frozen Class: FC"]
+e8: [FrozenError, "can't modify frozen Class: FC"]
+e9: [FrozenError, "can't modify frozen Module: FM"]
+e10: [FrozenError, "can't modify frozen String: \"a\""]
+e11: Object
+e14: [TypeError, "wrong argument type Integer (expected Module)"]
+e15: [TypeError, "wrong argument type Integer (expected Module)"]
+e16: [TypeError, "wrong argument type Class (expected Module)"]
+e17: true
+e18: [TypeError, "can't define singleton"]
+e19: [TypeError, "can't define singleton"]
+e20: [FrozenError, "can't modify frozen Class: FC"]
+e21: true

@@ -1069,7 +1069,7 @@ class Array
     replace(sort_by(&b))
   end
 
-  def intersect?(o) = any? { |x| o.include?(x) }
+  def intersect?(o) = !(self & o).empty?
   def intersection(*os) = os.inject(self) { |a, o| a & o }
   def union(*os) = os.inject(self) { |a, o| a | o }
   def difference(*os) = os.inject(self) { |a, o| a - o }

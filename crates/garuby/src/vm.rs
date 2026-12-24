@@ -5510,8 +5510,8 @@ impl<'p> Vm<'p> {
                 let (rb, re) = (b, e);
                 let (b, e) = (reg!(rb), reg!(re));
                 // The shapes known to work; else range_init's `b <=> e` (a Rational end, ...)
-                if !self.range_ends_ok(b, e) && b != Value::NIL && e != Value::NIL && crate::array::compare_or_none(self, b, e, top)?.is_none() {
-                    return err(ClassId::ARGUMENT_ERROR, "bad value for range");
+                if !self.range_ends_ok(b, e) && b != Value::NIL && e != Value::NIL {
+                    crate::array::check_range_ends(self, b, e, top)?;
                 }
                 // read again: the `<=>` call may have moved them
                 let (b, e) = (reg!(rb), reg!(re));
@@ -6043,13 +6043,9 @@ impl<'p> Vm<'p> {
         let sym = |v: Value| matches!(v.kind(), Kind::Symbol(_));
         (ok(b) && ok(e) && (b == Value::NIL || e == Value::NIL || self.is_integer(b) == self.is_integer(e) && self.string_bytes(b).is_some() == self.string_bytes(e).is_some()))
             || (sym(b) && (sym(e) || e == Value::NIL) || b == Value::NIL && sym(e))
-            || self.object_ranges_ok(b, e)
+            || self.float_range_ok(b, e)
     }
 
-    /// A Range of objects: both must be of one class (that has `<=>`, which is not checked).
-    fn object_ranges_ok(&self, b: Value, e: Value) -> bool {
-        self.float_range_ok(b, e) || b.is_object() && e.is_object() && self.class_of(b) == self.class_of(e)
-    }
 
     /// `#<Foo>`: what Kernel#to_s gives.
     pub(crate) fn any_to_s(&self, v: Value) -> String { format!("#<{}>", self.class_name(self.real_class(self.class_of(v)))) }

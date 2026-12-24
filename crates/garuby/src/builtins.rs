@@ -1047,6 +1047,7 @@ fn include_modules(vm: &mut Vm, a: &Args, c: ClassId, mix: Mix) -> Result<()> {
     // The last first, so that the first comes first in the ancestors (as CRuby).
     for i in (0..a.argc).rev() {
         let Kind::Class(m) = vm.arg(a, i).kind() else { unreachable!() };
+        vm.check_class_frozen(c)?;
         vm.mix_in(c, m, mix == Mix::Prepend)?;
         let (hook, to) = match mix {
             Mix::Include => ("included", Value::class(c)),
@@ -3634,10 +3635,15 @@ fn rational_load(vm: &mut Vm, a: &Args, name: &str) -> Result {
 
 /// `rb_check_funcall` on an argument. Read the call's values again after the response checks.
 pub(crate) fn check_funcall_arg<const N: usize>(vm: &mut Vm, a: &Args, i: usize, name: &str, argv: impl Fn(&Vm) -> [Value; N]) -> Result<Option<Value>> {
+    check_funcall(vm, |vm| vm.arg(a, i), name, argv, a.top())
+}
+
+/// `rb_check_funcall` on what `recv` reads (a root: it is read again after each call).
+pub(crate) fn check_funcall<const N: usize>(vm: &mut Vm, recv: impl Fn(&Vm) -> Value, name: &str, argv: impl Fn(&Vm) -> [Value; N], top: usize) -> Result<Option<Value>> {
     gc_point!(vm);
     let mid = intern(name);
-    let call = |vm: &mut Vm| vm.send(vm.arg(a, i), mid, &argv(vm), a.top());
-    let class = vm.class_of(vm.arg(a, i));
+    let call = |vm: &mut Vm| vm.send(recv(vm), mid, &argv(vm), top);
+    let class = vm.class_of(recv(vm));
     let respond_to = intern("respond_to?");
     let mut responds = false;
     if let Some(m) = vm.lookup(class, respond_to)
@@ -3649,33 +3655,33 @@ pub(crate) fn check_funcall_arg<const N: usize>(vm: &mut Vm, a: &Args, i: usize,
             _ => 2,
         };
         let args = [Value::symbol(mid), Value::TRUE];
-        responds = vm.call(m, vm.arg(a, i), &args[..argc], NO_BLOCK, a.top())?.truthy();
+        responds = vm.call(m, recv(vm), &args[..argc], NO_BLOCK, top)?.truthy();
         if !responds {
             return Ok(None);
         }
     }
-    if vm.lookup(vm.class_of(vm.arg(a, i)), mid).is_some() {
+    if vm.lookup(vm.class_of(recv(vm)), mid).is_some() {
         return call(vm).map(Some);
     }
     let respond_missing = intern("respond_to_missing?");
-    let class = vm.class_of(vm.arg(a, i));
+    let class = vm.class_of(recv(vm));
     if let Some(m) = vm.lookup(class, respond_missing)
         && !matches!(m, Method::Builtin(_, _, ClassId::KERNEL, n) if n == respond_missing)
     {
-        if !vm.call(m, vm.arg(a, i), &[Value::symbol(mid), Value::TRUE], NO_BLOCK, a.top())?.truthy() {
+        if !vm.call(m, recv(vm), &[Value::symbol(mid), Value::TRUE], NO_BLOCK, top)?.truthy() {
             return Ok(None);
         }
         responds = true;
     }
     let missing = intern("method_missing");
-    if vm.lookup(vm.class_of(vm.arg(a, i)), missing).is_none_or(|m| {
+    if vm.lookup(vm.class_of(recv(vm)), missing).is_none_or(|m| {
         matches!(m, Method::Builtin(_, _, ClassId::BASIC_OBJECT, n) if n == missing)
     }) {
         return Ok(None);
     }
     match call(vm) {
         Err(e) if !responds && vm.subclass_of(e.class, ClassId::NO_METHOD_ERROR)
-            && vm.lookup(vm.class_of(vm.arg(a, i)), mid).is_none() => Ok(None),
+            && vm.lookup(vm.class_of(recv(vm)), mid).is_none() => Ok(None),
         r => r.map(Some),
     }
 }
@@ -4604,10 +4610,10 @@ pub(crate) fn implicit(vm: &mut Vm, a: &Args, i: usize, name: &str, target: &str
         }
     }
     let from = operand_name(vm, x);
-    let Some(m) = vm.lookup(vm.class_of(x), intern(name)) else {
+    // (rb_check_funcall: `method_missing` and a `respond_to?` of the program too)
+    let Some(r) = check_funcall_arg(vm, a, i, name, |_| [])? else {
         return err(ClassId::TYPE_ERROR, format!("no implicit conversion of {from} into {target}"));
     };
-    let r = vm.call(m, x, &[], NO_BLOCK, a.top())?;
     if is(vm, r) {
         return Ok(r);
     }
