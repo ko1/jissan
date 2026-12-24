@@ -14,7 +14,7 @@ class Enumerator
     unless @peeked
       unless @done
         @fiber ||= Fiber.new do
-          @result = @recv.__send__(@meth, *@args, **(@kw || {})) do |*xs|
+          @result = @recv.__send__(@meth, *@args) do |*xs|
             Fiber.yield(xs)
             f = @feed
             @feed = nil
