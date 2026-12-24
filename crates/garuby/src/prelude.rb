@@ -385,16 +385,6 @@ class Hash
     h
   end
 
-  def filter_map
-    return __enum(:filter_map, :size) unless block_given?
-    a = []
-    each do |__pv|
-      r = yield(__pv)
-      a << r if r
-    end
-    a
-  end
-
   def key(value)
     each { |k, v| return k if v == value }
     nil

@@ -25,6 +25,8 @@ t("arity") { Ar.autoload :Foo }
 t("autoload? arity") { Ar.autoload? }
 class PathLike; def to_path = "from_to_path"; end
 t("to_path") { [Ar.autoload(:Pl, PathLike.new), Ar.autoload?(:Pl), Ar.autoload?("Pl").frozen?] }
+class NameLike; def to_str = "Nl"; end
+t("to_str of the name") { [Ar.autoload(NameLike.new, "nl"), Ar.autoload?(NameLike.new), (Ar.autoload?(3) rescue $!.message)] }
 t("string name") { [Ar.autoload("Sn", "sn"), Ar.autoload?(:Sn)] }
 t("frozen") { m = Module.new.freeze; begin; m.autoload(:X, "x"); rescue => e; e.class; end }
 t("private / public") { [Module.public_method_defined?(:autoload), Kernel.private_method_defined?(:autoload), Kernel.private_method_defined?(:autoload?)] }

@@ -112,7 +112,7 @@ fn path_arg(vm: &Vm, a: &Args) -> Result<String> {
 
 /// `autoload(name, path)` in `c` (`relative`: `autoload_relative`).
 fn autoload(vm: &mut Vm, a: &Args, c: ClassId, relative: bool) -> Result {
-    let name = vm.name_arg(a, 0)?;
+    let name = vm.name_arg_conv(a, 0)?;
     if vm.string_bytes(vm.arg(a, 1)).is_none() {
         for conv in ["to_path", "to_str"] {
             let v = vm.arg(a, 1);
@@ -144,7 +144,7 @@ fn autoload_p(vm: &mut Vm, a: &Args, c: ClassId) -> Result {
     if !(1..=2).contains(&a.argc) {
         return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 1..2)", a.argc));
     }
-    let name = vm.name_arg(a, 0)?;
+    let name = vm.name_arg_conv(a, 0)?;
     let inherit = a.argc == 1 || vm.arg(a, 1).truthy();
     let Some(path) = vm.autoload_path(c, name, inherit) else { return Ok(Value::NIL) };
     let s = vm.new_string(path.into_bytes());

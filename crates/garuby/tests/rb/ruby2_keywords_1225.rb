@@ -130,6 +130,10 @@ class W
   define_method(:j, instance_method(:g))
 end
 class W2 < W; def z(*a) = 1; end
+W.send(:define_method, :own_itself, W.instance_method(:itself))
+t("warns of a core method") { W.send(:ruby2_keywords, :own_itself); w }
+class HK < Hash; def each; yield :a, 1; yield :b, 2; self; end; end
+t("Hash#filter_map with an each of its own") { h = HK.new; [h.filter_map { |*a| a }, h.filter_map { |x| x }] }
 %i[a b c d e f g h i j].each { |n| t("warns #{n}") { [W.send(:ruby2_keywords, n), w] } }
 t("in a subclass") { [W2.send(:ruby2_keywords, :g, "z"), w] }
 t("no such method") { W.send(:ruby2_keywords, :nope) }

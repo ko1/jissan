@@ -48,6 +48,8 @@ Proc: [true, [1, 4], [1, 4], [1, 4], true, true, [[1, 2]]]
 the block of a method: [true, true]
 parameters: [[[:rest, :a], [:keyrest, :**]], [[:req, :x], [:opt, :y], [:rest, :a], [:keyrest, :**], [:block, :b]], -1, [[:rest, :a], [:keyrest, :**]], [[:rest, :a]]]
 main: true
+warns of a core method: ["warning: Skipping set of ruby2_keywords flag for own_itself (method not defined in Ruby)\n"]
+Hash#filter_map with an each of its own: [[[:a, 1], [:b, 2]], [:a, :b]]
 warns a: [nil, ["warning: Skipping set of ruby2_keywords flag for a (method accepts keywords or post arguments or method does not accept argument splat)\n"]]
 warns b: [nil, ["warning: Skipping set of ruby2_keywords flag for b (method accepts keywords or post arguments or method does not accept argument splat)\n"]]
 warns c: [nil, ["warning: Skipping set of ruby2_keywords flag for c (method accepts keywords or post arguments or method does not accept argument splat)\n"]]

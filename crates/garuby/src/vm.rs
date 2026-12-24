@@ -5146,6 +5146,9 @@ impl<'p> Vm<'p> {
         }
     }
 
+    /// The Ruby code that called the builtin running is the core's own.
+    pub(crate) fn called_by_core(&self) -> bool { self.caller_file().is_some_and(|f| self.files[f as usize].starts_with("<internal:")) }
+
     /// The function is of the core's own Ruby code.
     pub(crate) fn internal_func(&self, id: FuncId) -> bool { self.files[self.codes[id.0 as usize].file as usize].starts_with("<internal:") }
 

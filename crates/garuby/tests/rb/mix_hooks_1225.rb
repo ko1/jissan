@@ -131,4 +131,8 @@ t("errors") { [(Class.new(Class) rescue $!.message), (Module.new(1) rescue $!.me
 t("attached_object") { o = Object.new; [String.singleton_class.attached_object, o.singleton_class.attached_object.equal?(o), (String.attached_object rescue $!.message), String.singleton_class.singleton_class.attached_object, (Module.new.attached_object rescue $!.class), (NilClass.attached_object rescue $!.message)] }
 class Pi; def a = 1; protected def b = 1; private def c = 1; end
 class Pj < Pi; public :c; end
+class Pk; def self.instance_method(n) = raise("not asked"); def z = 1; end
+class ToS; def to_str = "z"; end
+t("public_instance_method, its own") { [Pk.public_instance_method(:z).name, Pk.public_instance_method(ToS.new).name, (Pk.public_instance_method(:y) rescue $!.message)] }
+t("allocate") { [(String.singleton_class.allocate rescue $!.message), (Class.instance_method(:new).bind(Proc).call rescue $!.class)] }
 t("public_instance_method") { [Pi.public_instance_method(:a), (Pi.public_instance_method(:b) rescue $!.message), (Pi.public_instance_method(:c) rescue $!.message), (Pi.public_instance_method(:d) rescue $!.message), Pj.public_instance_method("c").name, (Kernel.public_instance_method(:puts) rescue $!.message)].map { |x| x.is_a?(UnboundMethod) ? x.name : x } }

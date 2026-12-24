@@ -32,7 +32,7 @@ pub fn define(vm: &mut Vm) {
         Ok(vm.new_method(ClassId::METHOD, data))
     });
 
-    vm.def(ClassId::MODULE, "instance_method", 1, |vm, a| {
+    const INSTANCE_METHOD: Builtin = |vm, a| {
         let mid = vm.name_arg(&a, 0)?;
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
         if vm.lookup_entry(c, mid).is_none() {
@@ -44,10 +44,12 @@ pub fn define(vm: &mut Vm) {
         let Some((entry, _, owner)) = found else { return undefined(vm, Value::class(c), mid, true) };
         let data = MethodData { recv: Value::UNDEF, entry, owner, mid, from: c, at: vm.first_place(c, owner) };
         Ok(vm.new_method(ClassId::UNBOUND_METHOD, data))
-    });
+    };
+    vm.def(ClassId::MODULE, "instance_method", 1, INSTANCE_METHOD);
     vm.def(ClassId::MODULE, "public_instance_method", 1, |vm, a| {
-        let mid = vm.name_arg(&a, 0)?;
-        let m = vm.send(vm.recv(&a), intern("instance_method"), &[Value::symbol(mid)], a.top())?;
+        let mid = vm.name_arg_conv(&a, 0)?;
+        vm.set_arg(&a, 0, Value::symbol(mid));
+        let m = INSTANCE_METHOD(vm, a)?;
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
         let vis = match vm.lookup_entry(c, mid) {
             Some((_, Visibility::Private, _)) => "private",

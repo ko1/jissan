@@ -5,6 +5,7 @@ path type: TypeError: no implicit conversion of Integer into String
 arity: ArgumentError: wrong number of arguments (given 1, expected 2)
 autoload? arity: ArgumentError: wrong number of arguments (given 0, expected 1..2)
 to_path: [nil, "from_to_path", true]
+to_str of the name: [nil, "nl", "3 is not a symbol nor a string"]
 string name: [nil, "sn"]
 frozen: FrozenError
 private / public: [true, true, true]

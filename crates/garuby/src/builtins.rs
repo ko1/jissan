@@ -952,7 +952,7 @@ fn classes(vm: &mut Vm) {
     let module_meta = vm.singleton_class(Value::class(module)).expect("Module's singleton class");
     vm.methods.insert((module_meta, intern("allocate")), Method::Undef);
     let class_meta = vm.singleton_class(Value::class(class)).expect("Class's singleton class");
-    vm.def(class_meta, "allocate", 0, |_, _| err(ClassId::TYPE_ERROR, "allocator undefined for Class"));
+    vm.def(class_meta, "allocate", 0, |vm, a| if vm.recv(&a) == Value::class(ClassId::CLASS) { err(ClassId::TYPE_ERROR, "allocator undefined for Class") } else { class_allocate(vm, a) });
     vm.def(class, "attached_object", 0, |vm, a| {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
         if !vm.classes[c.0 as usize].is_singleton {
@@ -1109,6 +1109,9 @@ pub(crate) fn class_new(vm: &mut Vm, a: Args) -> Result {
     let kind = match class_alloc_kind(vm, c) {
         Some(k) => k,
         None if vm.subclass_of(c, ClassId::MODULE) => return new_module_of(vm, a, c),
+        // (`Class.instance_method(:new)` bound to Proc: `Proc.new` is another)
+        None if vm.subclass_of(c, ClassId::REGEXP) => return err(ClassId::NOT_IMPLEMENTED_ERROR, "Class#new bound to Regexp is not implemented"),
+        None if vm.subclass_of(c, ClassId::PROC) => return err(ClassId::TYPE_ERROR, format!("allocator undefined for {}", vm.class_display(c))),
         None => return err(ClassId::NO_METHOD_ERROR, format!("undefined method 'new' for class {}", vm.class_display(c))),
     };
     // A plain object in line, the other kinds a call (binary_trees: +0.5 % instructions with all in line).
@@ -1168,7 +1171,7 @@ fn alloc_kind(vm: &Vm, c: ClassId) -> Option<HeapKind> {
         HeapKind::Array
     } else if vm.subclass_of(b, ClassId::HASH) {
         HeapKind::Hash
-    } else if [ClassId::INTEGER, ClassId::FLOAT, ClassId::SYMBOL, ClassId::NIL_CLASS, ClassId::TRUE_CLASS, ClassId::FALSE_CLASS, ClassId::CLASS, ClassId::MODULE, ClassId::RANGE, ClassId::METHOD, ClassId::UNBOUND_METHOD, ClassId::MATCH_DATA].iter().any(|&k| vm.subclass_of(b, k)) {
+    } else if [ClassId::INTEGER, ClassId::FLOAT, ClassId::SYMBOL, ClassId::NIL_CLASS, ClassId::TRUE_CLASS, ClassId::FALSE_CLASS, ClassId::CLASS, ClassId::MODULE, ClassId::RANGE, ClassId::METHOD, ClassId::UNBOUND_METHOD, ClassId::MATCH_DATA, ClassId::PROC, ClassId::REGEXP].iter().any(|&k| vm.subclass_of(b, k)) {
         return None;
     } else {
         HeapKind::Plain
@@ -2827,14 +2830,15 @@ pub(crate) fn ruby2_keywords(vm: &mut Vm, a: &Args, c: ClassId) -> Result {
     }
     vm.check_class_frozen(c)?;
     for i in 0..a.argc {
-        let name = vm.name_arg(a, i)?;
+        let name = vm.name_arg_conv(a, i)?;
         let why = match vm.methods.get(&(c, name)).copied() {
             Some(Method::Undef) => return no_method_of(vm, c, name),
             None if vm.lookup_from(c, name).is_none() => return no_method_of(vm, c, name),
             None => "can only set in method defining module",
             Some(m) => {
                 let func = match m {
-                    Method::Func(id, ..) => Some(id),
+                    // (a core method that is Ruby here is C there)
+                    Method::Func(id, ..) => (vm.called_by_core() || !vm.internal_func(id)).then_some(id),
                     Method::Proc(i, ..) => vm.proc_data(vm.bmethods[i as usize]).filter(|p| p.sym.is_none()).map(|p| p.func),
                     _ => None,
                 };
@@ -4411,6 +4415,18 @@ impl Vm<'_> {
     pub(crate) fn bytes_arg(&self, a: &Args, i: usize) -> Result<Vec<u8>> {
         self.str_arg(a, i)?;
         Ok(self.string_bytes(self.arg(a, i)).unwrap().to_vec())
+    }
+
+    /// `name_arg`, of what has `to_str` too.
+    pub(crate) fn name_arg_conv(&mut self, a: &Args, i: usize) -> Result<Sym> {
+        let v = self.arg(a, i);
+        if !matches!(v.kind(), Kind::Symbol(_)) && self.str(v).is_none() && self.lookup(self.class_of(v), intern("to_str")).is_some() {
+            let s = self.send(v, intern("to_str"), &[], a.top())?;
+            if self.str(s).is_some() {
+                self.set_arg(a, i, s);
+            }
+        }
+        self.name_arg(a, i)
     }
 
     /// Argument `i` as a name: a Symbol or a String.

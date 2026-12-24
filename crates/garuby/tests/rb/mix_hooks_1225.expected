@@ -24,4 +24,6 @@ generated methods: [:x, :y, 1, NoMethodError]
 many: 501500
 errors: ["can't make subclass of Class", "wrong number of arguments (given 1, expected 0)", NoMethodError, "undefined method 'foo' for module #<MPlain:0x>"]
 attached_object: [String, true, "'String' is not a singleton class", #<Class:String>, NoMethodError, "'NilClass' is not a singleton class"]
+public_instance_method, its own: [:z, :z, "undefined method 'y' for class 'Pk'"]
+allocate: ["can't create instance of singleton class", TypeError]
 public_instance_method: [:a, "method 'b' for class 'Pi' is protected", "method 'c' for class 'Pi' is private", "undefined method 'd' for class 'Pi'", :c, "method 'puts' for module 'Kernel' is private"]
