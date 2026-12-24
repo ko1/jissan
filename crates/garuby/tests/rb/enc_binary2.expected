@@ -1,0 +1,28 @@
+x.gsub(/b/) { y } 6aa70418b918
+x.gsub("b", "b" => y) a0595c94c674
+x.sub(/a/, "\\0#{y}") 86a4653bb6f8
+x.scan(y) 1dbeebae873
+x.count(y) aaa8ab01caf8
+x.delete(y) fcb6e10018d9
+x.squeeze(y) a9d694eeb5d
+x.tr(y, "z") 39cdf10edb87
+x.tr("a", y) 47abde6c5cdb
+x.tr_s(y, "z") b697d24150dd
+x.ljust(9, y) c6721e1300f
+x.center(9, y) d794ee2b61b7
+x.chomp(y) c2435100d279
+x.delete_prefix(y) c53d94fe9665
+x.delete_suffix(y) cba73ec49bab
+x.casecmp(y) 51c28e7a41c2
+x.casecmp?(y) 54acd515ea48
+x.dup.replace(y) c39f3f3c84bf
+x.dup.insert(1, y) f560b5be2cff
+x.dup.prepend(y) 88e4307ac569
+x.dup.tap { |z| z[0] = y } 41531d983440
+x.dup.tap { |z| z[0, 0] = y } 88e4307ac569
+x[y] 2c10b1e8668e
+x =~ Regexp.new(y) 9d8fbdfc1a7d
+x.match?(y) 342b9fdb751c
+Encoding.compatible?(x, y) 778196be47d2
+[x, y].max ce51d0bc97d
+[x, y].sort e20c56a074b1

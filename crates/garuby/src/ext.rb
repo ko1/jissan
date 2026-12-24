@@ -320,6 +320,13 @@ class String
     bi && byteslice(0, bi).size
   end
 
+  def __range_end(i)
+    i = __iconv(i)
+    raise RangeError, "bignum too big to convert into 'long'" if i.bit_length > 63
+    i
+  end
+  private :__range_end
+
   def []=(*args)
     __check_frozen
     val = args.pop
@@ -335,12 +342,10 @@ class String
       raise IndexError, "index #{a} out of string" if i < 0 || i > size
       __splice(i, len || 1, val)
     when Range
-      s = a.begin || 0
-      s = s.to_int unless s.is_a?(Integer)
+      s = __range_end(a.begin || 0)
       s += size if s < 0
       raise RangeError, "#{a} out of range" if s < 0 || s > size
-      e = a.end || size
-      e = e.to_int unless e.is_a?(Integer)
+      e = __range_end(a.end || size)
       e += size if e < 0
       e += 1 if !a.exclude_end? && a.end
       __splice(s, [e - s, 0].max, val)

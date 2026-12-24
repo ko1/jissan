@@ -6,6 +6,8 @@
 //! them raises NotImplementedError (docs/eval.md 2.4).  `Kernel#eval` and `Binding#eval` compile
 //! the code with those names around it and run it as a block of that frame (docs/eval.md 3.3, 3.4).
 
+use crate::enc::{Enc, Str, Tag};
+use crate::strings::{Own, own_arg};
 use crate::builtins::{int_at, operand_name, str_bytes_at};
 use crate::compile::{EvalOuter, Slot, compile_eval};
 use crate::heap::{BindingData, Kind as HeapKind};
@@ -40,7 +42,7 @@ fn kernel_eval(vm: &mut Vm, a: Args) -> Result {
     if !(1..=4).contains(&a.argc) {
         return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 1..4)", a.argc));
     }
-    let src = str_bytes_at(vm, &a, 0)?;
+    let src = own_arg(vm, &a, 0)?;
     let b = if a.argc > 1 { vm.arg(&a, 1) } else { Value::NIL };
     if b != Value::NIL && !is_binding(vm, b) {
         return err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected binding)", operand_name(vm, b)));
@@ -52,7 +54,7 @@ fn kernel_eval(vm: &mut Vm, a: Args) -> Result {
 /// (docs/eval.md 4.2): the caller's locals, the receiver as self, and a lexical scope of the
 /// module (`instance_eval`: of the receiver's singleton class) pushed on the caller's.
 pub(crate) fn string_eval_under(vm: &mut Vm, a: &Args, instance: bool) -> Result {
-    let src = str_bytes_at(vm, a, 0)?;
+    let src = own_arg(vm, a, 0)?;
     let lexical = vm.caller_binding().expect("eval is called from Ruby code").cref;
     let s = vm.recv(a);
     let nest = vm.class_of(s);
@@ -75,7 +77,7 @@ fn binding_eval(vm: &mut Vm, a: Args) -> Result {
     if !(1..=3).contains(&a.argc) {
         return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 1..3)", a.argc));
     }
-    let src = str_bytes_at(vm, &a, 0)?;
+    let src = own_arg(vm, &a, 0)?;
     eval(vm, &a, src, Where::Recv, 1, None)
 }
 
@@ -98,7 +100,7 @@ fn binding_at(vm: &Vm, a: &Args, w: Where, under: Option<u32>) -> Option<Binding
 
 /// Compiles `src` in the scope of the Binding at `w` and runs it there; the file name and line
 /// are the arguments `file_at`, `file_at + 1` if given.  New locals stay on an explicit Binding.
-fn eval(vm: &mut Vm, a: &Args, src: Vec<u8>, w: Where, file_at: usize, under: Option<u32>) -> Result {
+fn eval(vm: &mut Vm, a: &Args, src: Own, w: Where, file_at: usize, under: Option<u32>) -> Result {
     let file = if a.argc > file_at && vm.arg(a, file_at) != Value::NIL { Some(String::from_utf8_lossy(&str_bytes_at(vm, a, file_at)?).into_owned()) } else { None };
     let line = if a.argc > file_at + 1 { int_at(vm, a, file_at + 1)? } else { 1 };
     // From here to the allocation of the new environment nothing allocates: `d` holds.
@@ -106,7 +108,7 @@ fn eval(vm: &mut Vm, a: &Args, src: Vec<u8>, w: Where, file_at: usize, under: Op
     // The default name is of the place of the eval, not of the Binding (CRuby's eval_default_path).
     let at = if w == Where::Caller { Some(d) } else { vm.caller_binding() };
     let path = file.unwrap_or_else(|| at.map_or_else(|| "(eval)".to_string(), |at| format!("(eval at {}:{})", vm.files[at.file as usize], at.line)));
-    let (unit, size) = compile_in(vm, &d, &src, &path, line, Vec::new())?;
+    let (unit, size) = compile_in(vm, &d, src.str(), &path, line, Vec::new())?;
     if size == 0 {
         return vm.run_eval(a, unit.main, &d, d.env, w == Where::Caller);
     }
@@ -127,15 +129,16 @@ fn eval(vm: &mut Vm, a: &Args, src: Vec<u8>, w: Where, file_at: usize, under: Op
     vm.run_eval(a, unit.main, &d, env, w == Where::Caller)
 }
 
-/// The key of `Vm::eval_cache`: the source, file name and line, the function of the Binding (the
+/// The key of `Vm::eval_cache`: the source, its encoding, file name and line, the function of the Binding (the
 /// names around: `ScopeInfo` does not change) and the names the top level has already.
-pub(crate) type EvalKey = (Vec<u8>, String, i64, u32, Vec<Vec<u8>>);
+pub(crate) type EvalKey = (Vec<u8>, Enc, String, i64, u32, Vec<Vec<u8>>);
 
 /// Compiles `src` in the scope of `d` (`own`: names its top level has already, as
 /// `local_variable_set`'s), once for each key (docs/eval.md 3.5); also returns the size of the
 /// top level's environment.
-fn compile_in(vm: &mut Vm, d: &BindingData, src: &[u8], path: &str, line: i64, own: Vec<Vec<u8>>) -> Result<(&'static crate::compile::Unit, u32)> {
-    let key = (src.to_vec(), path.to_string(), line, d.func.0, own.clone());
+fn compile_in(vm: &mut Vm, d: &BindingData, source: Str, path: &str, line: i64, own: Vec<Vec<u8>>) -> Result<(&'static crate::compile::Unit, u32)> {
+    let (src, enc) = (source.b, source.enc());
+    let key = (src.to_vec(), enc, path.to_string(), line, d.func.0, own.clone());
     if let Some(&hit) = vm.eval_cache.get(&key) {
         return Ok(hit);
     }
@@ -159,7 +162,7 @@ fn compile_in(vm: &mut Vm, d: &BindingData, src: &[u8], path: &str, line: i64, o
         n => n.as_bytes().to_vec(),
     };
     let scopes = layers.iter().map(|(l, _)| l.iter().map(|(n, _)| fwd(&n.name())).collect()).chain([own]).collect();
-    let opts = ParseOpts { filepath: path.as_bytes(), line: line as i32, scopes, main_script: false, frozen_string_literal: 0, encoding: b"" };
+    let opts = ParseOpts { filepath: path.as_bytes(), line: line as i32, scopes, main_script: false, frozen_string_literal: 0, encoding: if enc == Enc::UTF8 { b"" } else { enc.name().as_bytes() } };
     let Some(pr) = prism::parse_within(src, &opts, vm.native_floor()) else { return err(ClassId::SYSTEM_STACK_ERROR, "stack level too deep") };
     if !pr.errors.is_empty() {
         let (_, msg, _) = prism::format_errors_within(src, &opts, 1, vm.native_floor());
@@ -292,7 +295,7 @@ pub(crate) fn toplevel(vm: &mut Vm) -> Value { new_binding(vm, |vm| vm.toplevel_
 fn new_layer(vm: &mut Vm, a: &Args, name: Sym) -> Result<()> {
     let d = data(vm, vm.recv(a));
     let path = format!("(eval at {}:{})", vm.files[d.file as usize], d.line);
-    let (unit, size) = compile_in(vm, &d, b"", &path, 1, vec![name.name().as_bytes().to_vec()])?;
+    let (unit, size) = compile_in(vm, &d, Str { b: b"", tag: Tag::UTF8 }, &path, 1, vec![name.name().as_bytes().to_vec()])?;
     debug_assert_eq!(size, 1);
     // The parent is an operand of the allocation; the receiver is a root.
     let env = vm.new_env(data(vm, vm.recv(a)).env, size as usize);

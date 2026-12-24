@@ -677,7 +677,13 @@ fn kernel(vm: &mut Vm) {
             let r = vm.inspect_enc();
             return Ok(vm.new_text(format!(":{}", string_inspect(Str { b: &b, tag: Tag::new(e, CR_UNKNOWN) }, r))));
         }
-        Ok(vm.new_text(symbol_inspect(&s.name())))
+        let text = symbol_inspect(&s.name());
+        // (a quoted one is what String#inspect gives)
+        if text.starts_with(":\"") {
+            let e = vm.inspect_enc();
+            return Ok(vm.new_str(text.into_bytes(), e));
+        }
+        Ok(vm.new_text(text))
     });
     // Their own `==` (identity), as CRuby: a module mixed into Object must not come before it
     for c in [symbol, ClassId::NIL_CLASS, ClassId::TRUE_CLASS, ClassId::FALSE_CLASS] {
@@ -1626,21 +1632,29 @@ fn string(vm: &mut Vm) {
     // byteslice(start, len) / byteslice(start) / byteslice(range); the pieces are not checked as characters.
     vm.def(string, "byteslice", -1, |vm, a| {
         Vm::check_args(&a, 1, 2)?;
-        let n = vm.string_bytes(vm.recv(&a)).unwrap().len() as i64;
-        let fix = |v: Value| if v.is_fixnum() { Ok(v.as_fixnum()) } else { err(ClassId::TYPE_ERROR, "no implicit conversion into Integer") };
+        // (a `to_int` may change the receiver: the length is read after it)
+        let len_of = |vm: &Vm| vm.string_bytes(vm.recv(&a)).unwrap().len() as i64;
         let a0 = vm.arg(&a, 0);
         let (start, len) = if a.argc == 2 {
-            (fix(a0)?, fix(vm.arg(&a, 1))?)
-        } else if a.argc == 1 && let Some((b, e, excl)) = vm.heap.range(a0) {
-            let s = if b == Value::NIL { 0 } else { fix(b)? };
+            (num2long(vm, &a, 0)?, num2long(vm, &a, 1)?)
+        } else if a.argc == 1 && let Some((b, _, excl)) = vm.heap.range(a0) {
+            let end = |vm: &mut Vm, v: Value| if v.is_fixnum() { Ok(v.as_fixnum()) } else { int_at_value(vm, v, a.top()) };
+            let s = if b == Value::NIL { 0 } else { end(vm, b)? };
+            let Some((_, e, _)) = vm.heap.range(vm.arg(&a, 0)) else { unreachable!() };
+            let e = if e == Value::NIL { None } else { Some(end(vm, e)?) };
+            let n = len_of(vm);
             let s = if s < 0 { s + n } else { s };
             if s < 0 {
                 return Ok(Value::NIL);
             }
-            let e = if e == Value::NIL { n } else { let e = fix(e)?; let e = if e < 0 { e + n } else { e }; if excl { e } else { e + 1 } };
-            (s, (e - s).max(0))
+            let e = match e {
+                None => n,
+                Some(e) => { let e = if e < 0 { e + n } else { e }; if excl { e } else { e.saturating_add(1) } }
+            };
+            (s, e.saturating_sub(s).max(0))
         } else if a.argc == 1 {
-            let s = fix(a0)?;
+            let s = num2long(vm, &a, 0)?;
+            let n = len_of(vm);
             let s = if s < 0 { s + n } else { s };
             if s < 0 || s >= n {
                 return Ok(Value::NIL);
@@ -1649,11 +1663,12 @@ fn string(vm: &mut Vm) {
         } else {
             return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 1..2)", a.argc));
         };
+        let n = len_of(vm);
         let start = if start < 0 { start + n } else { start };
         if start < 0 || start > n || len < 0 {
             return Ok(Value::NIL);
         }
-        let end = (start + len).min(n);
+        let end = start.saturating_add(len).min(n);
         Ok(vm.new_string_part(ClassId::STRING, vm.recv(&a), start as usize, end as usize, (start, end) == (0, n)))
     });
     vm.def(string, "empty?", 0, |vm, a| Ok(Value::bool(vm.string_bytes(vm.recv(&a)).unwrap().is_empty())));
@@ -3087,7 +3102,10 @@ pub(crate) fn to_enc(vm: &mut Vm, v: Value, top: usize) -> Result<Enc> {
             return Ok(e);
         }
     }
-    load_encoding(vm, top)?;
+    vm.push_root(v);
+    let loaded = load_encoding(vm, top);
+    let v = vm.pop_root();
+    loaded?;
     let class = vm.classes[ClassId::OBJECT.0 as usize].constants[&intern("Encoding")];
     let i = vm.send(class, intern("__index"), &[v], top)?;
     Ok(Enc::at(i.as_fixnum() as usize).expect("an encoding's number"))

@@ -118,6 +118,10 @@ about in a `begin` whose `rescue` / `else` / `ensure` / `retry` reads locals tha
   small callees, with what changes a shape in between at some calls (a hook that otherwise runs and
   changes nothing, operands with methods of their own): the shape tests the JIT leaves out
   (docs/jit-opt.md 12, with what broken versions of it these find).
+* `strings_mix` (alone, `seed % 25 == 7`, strings_mix.rb), 2026-12-24: `+`, `<<`, interpolation, `==`, `[]`,
+  `size`, Hash keys, `sub`, `setbyte`, `force_encoding` ... on Strings of three encodings, ASCII, of
+  several bytes a character, broken, empty: what a header says of a String goes from one
+  operation to the next (docs/encoding.md).  `--step 25` from 7 runs this family only.
 * `mixins`: a class with Comparable, one with Enumerable.
 * `fibers`: a Fiber, an external Enumerator, `catch` / `throw`, `define_method` and
   `instance_exec`, all in one loop, past the end of both.

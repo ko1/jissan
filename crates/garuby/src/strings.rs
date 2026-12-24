@@ -2,7 +2,7 @@
 //! pieces (`chars`, `lines`, `split`), searches, `tr` and its family, `succ`, padding.  A piece is
 //! a byte range of the receiver, or of a copy of it where a block may change it.
 
-use crate::builtins::{enumerator, int_at, keyword_arg, keyword_args, str_value_at};
+use crate::builtins::{enumerator, int_at, keyword_arg, keyword_args, num2long, str_value_at};
 use crate::enc::{self, CR_ASCII, CR_UNKNOWN, Ch, Enc, NoChar, RAW, Str, Tag, uni};
 use crate::value::{ClassId, Value};
 use crate::vm::{Args, NO_BLOCK, Result, Vm, err};
@@ -192,29 +192,29 @@ fn natives(vm: &mut Vm) {
     let string = ClassId::STRING;
     // The byte where `sub` is, first at or after `from`, or last starting at or before it.
     vm.def_private(string, "__bindex", 2, |vm, a| {
-        let from = vm.arg(&a, 1).as_fixnum().max(0) as usize;
+        let from = num2long(vm, &a, 1)?.max(0) as usize;
         let r = find(vm, vm.recv(&a), vm.arg(&a, 0), from, a.top())?;
         Ok(r.map_or(Value::NIL, |i| Value::fixnum(i as i64).unwrap()))
     });
     vm.def_private(string, "__brindex", 2, |vm, a| {
+        let from = num2long(vm, &a, 1)?.max(0) as usize;
         let e = vm.enc_check(vm.recv(&a), vm.arg(&a, 0), a.top())?;
         if vm.heap.coderange(vm.arg(&a, 0)) == enc::CR_BROKEN {
             return Ok(Value::NIL);
         }
         let (s, o) = (vm.recv_str(&a).b, vm.str(vm.arg(&a, 0)).unwrap().b);
-        let from = vm.arg(&a, 1).as_fixnum().max(0) as usize;
         let Some(last) = s.len().checked_sub(o.len()) else { return Ok(Value::NIL) };
         let at = (0..=from.min(last)).rev().find(|&i| s[i..].starts_with(o) && e.head(s, i) == i);
         Ok(at.map_or(Value::NIL, |i| Value::fixnum(i as i64).unwrap()))
     });
     // The characters [i, i + n) become `val`; the result has the encoding of both.
     vm.def_private(string, "__splice", 3, |vm, a| {
+        let (i, n) = (num2long(vm, &a, 0)?.max(0) as usize, num2long(vm, &a, 1)?.max(0) as usize);
         let val = str_value_at(vm, &a, 2)?;
         let r = vm.recv_mut(&a)?;
         let e = vm.enc_check(r, val, a.top())?;
         let val = vm.str(val).unwrap().b.to_vec();
-        let int = |k: usize| vm.arg(&a, k).as_fixnum().max(0) as usize;
-        let (from, to) = char_span(vm.recv_str(&a), int(0), int(1));
+        let (from, to) = char_span(vm.recv_str(&a), i, n);
         vm.with_string(r, |b| b.gap(from..to, val.len()).copy_from_slice(&val));
         vm.heap.set_tag(r, Tag::new(e, CR_UNKNOWN));
         Ok(r)
@@ -236,7 +236,7 @@ fn natives(vm: &mut Vm) {
     vm.def_private(string, "__bsplice", 3, |vm, a| {
         let r = vm.recv_mut(&a)?;
         let e = vm.enc_check(r, vm.arg(&a, 2), a.top())?;
-        let (i, n) = (vm.arg(&a, 0).as_fixnum() as usize, vm.arg(&a, 1).as_fixnum() as usize);
+        let (i, n) = (num2long(vm, &a, 0)? as usize, num2long(vm, &a, 1)? as usize);
         let val = vm.str(vm.arg(&a, 2)).expect("a String").b.to_vec();
         vm.with_string(r, |b| b.gap(i..i + n, val.len()).copy_from_slice(&val));
         vm.heap.set_tag(r, Tag::new(e, CR_UNKNOWN));
@@ -261,10 +261,16 @@ fn natives(vm: &mut Vm) {
         let e = if e.ascii_compat() { e } else { Enc::BINARY };
         Ok(vm.new_string_tagged(ClassId::STRING, text.as_bytes(), Tag::new(e, CR_ASCII)))
     });
+    // The MatchData of the whole receiver, which may be broken (strscan.rb).
+    vm.def_private(string, "__whole_match", 0, |vm, a| Ok(crate::regexp_stub::whole_match(vm, &a)));
     // The bytes of `s` at byte `pos` of the receiver, whatever the two encodings (an IO's write).
     vm.def_private(string, "__bput", 2, |vm, a| {
+        let pos = num2long(vm, &a, 0)?;
+        if pos > crate::array::MAX_ALLOC_ELEMS {
+            return err(ClassId::ARGUMENT_ERROR, "string size too big");
+        }
+        let pos = pos.max(0) as usize;
         let r = vm.recv_mut(&a)?;
-        let pos = vm.arg(&a, 0).as_fixnum().max(0) as usize;
         let s = vm.str(vm.arg(&a, 1)).expect("a String").b.to_vec();
         vm.with_string(r, |b| {
             if b.len() < pos {
@@ -473,8 +479,9 @@ enum Edit {
 /// The last character before byte `to`: where it starts.
 fn prev_char(s: &[u8], to: usize, e: Enc) -> usize { if to == 0 { 0 } else { e.head(s, to - 1) } }
 
-/// `smart_chomp`: the length without the last newline.
-fn chomp_newline(s: &[u8], e: Enc) -> usize {
+/// `smart_chomp`: the length without the last newline; a "\r" alone is one if `cr` (not for a line
+/// of `lines`).
+fn chomp_newline(s: &[u8], e: Enc, cr: bool) -> usize {
     let m = e.min_len();
     if m > 1 {
         if s.len() < m {
@@ -486,7 +493,7 @@ fn chomp_newline(s: &[u8], e: Enc) -> usize {
         if is(p, '\n' as u32) {
             n = p;
         }
-        if n >= m {
+        if n >= m && (cr || n < s.len()) {
             let p = e.head(s, n - m);
             if is(p, '\r' as u32) {
                 n = p;
@@ -496,7 +503,8 @@ fn chomp_newline(s: &[u8], e: Enc) -> usize {
     }
     match s {
         [.., b'\r', b'\n'] => s.len() - 2,
-        [.., b'\n'] | [.., b'\r'] => s.len() - 1,
+        [.., b'\n'] => s.len() - 1,
+        [.., b'\r'] if cr => s.len() - 1,
         _ => s.len(),
     }
 }
@@ -525,7 +533,7 @@ fn edit(vm: &mut Vm, a: &Args, bang: bool, how: Edit) -> Result {
     let (from, to) = match how {
         Edit::Chomp => (0, match &sep {
             None if argc == 1 => b.len(),
-            None => chomp_newline(b, e),
+            None => chomp_newline(b, e, true),
             Some(sep) if sep.b.is_empty() => {
                 // paragraph mode: every trailing "\n" or "\r\n"
                 let mut n = b.len();
@@ -534,7 +542,7 @@ fn edit(vm: &mut Vm, a: &Args, bang: bool, how: Edit) -> Result {
                 }
                 n
             }
-            Some(sep) if sep.b == b"\n" => chomp_newline(b, e),
+            Some(sep) if sep.b == b"\n" => chomp_newline(b, e, true),
             Some(sep) if b.ends_with(&sep.b) && !sep.str().is_broken() && e.head(b, b.len() - sep.b.len()) == b.len() - sep.b.len() => b.len() - sep.b.len(),
             Some(_) => b.len(),
         }),
@@ -679,7 +687,7 @@ fn lines(vm: &mut Vm, a: &Args) -> Result<Vec<(usize, usize)>> {
         let keep = if !chomp {
             line.len()
         } else if newline {
-            chomp_newline(line, s.enc())
+            chomp_newline(line, s.enc(), false)
         } else if hit.is_some() {
             line.len() - sep.b.len()
         } else {
@@ -887,9 +895,12 @@ struct Set {
 }
 
 impl Set {
-    fn parse(s: &[u8], e: Enc) -> Result<Set> {
+    fn parse(s: &[u8], e: Enc) -> Result<Set> { Set::parse_as(s, e, true) }
+
+    /// `negates`: a `^` at the start does (not in a replacement).
+    fn parse_as(s: &[u8], e: Enc, negates: bool) -> Result<Set> {
         let c = codes(s, e)?;
-        let neg = c.len() > 1 && c[0] == '^' as u32;
+        let neg = negates && c.len() > 1 && c[0] == '^' as u32;
         let c = &c[neg as usize..];
         let mut parts = Vec::new();
         let mut i = 0;
@@ -921,7 +932,7 @@ impl Set {
         while n < s.len() && let Some(k) = e.precise_len(&s[n..]) {
             n += k;
         }
-        Ok((Set::parse(&s[..n], e)?, n < s.len()))
+        Ok((Set::parse_as(&s[..n], e, false)?, n < s.len()))
     }
 
     fn has(&self, c: Ch) -> bool { self.parts.iter().any(|&(x, y)| x <= c && c <= y) }
@@ -937,9 +948,7 @@ impl Set {
 /// A method and its bang form of `f`, which gives the new bytes and encoding, or None if
 /// nothing changes: the bang form then gives nil.
 fn bang(vm: &mut Vm, a: &Args, bang: bool, f: impl FnOnce(&mut Vm, &Args) -> Result<Option<(Vec<u8>, Tag)>>) -> Result {
-    if bang {
-        vm.recv_mut(a)?;
-    }
+    // (what is wrong with the arguments comes before a frozen receiver, and an empty one is not changed)
     let new = f(vm, a)?;
     if !bang {
         return Ok(match new {
@@ -950,8 +959,11 @@ fn bang(vm: &mut Vm, a: &Args, bang: bool, f: impl FnOnce(&mut Vm, &Args) -> Res
             }
         });
     }
-    let Some((b, tag)) = new else { return Ok(Value::NIL) };
+    if new.is_none() && vm.recv_str(a).b.is_empty() {
+        return Ok(Value::NIL);
+    }
     let r = vm.recv_mut(a)?;
+    let Some((b, tag)) = new else { return Ok(Value::NIL) };
     set(vm, r, b, tag);
     Ok(r)
 }
@@ -972,7 +984,6 @@ fn tr(vm: &mut Vm, a: &Args, squeeze: bool) -> Result<Option<(Vec<u8>, Tag)>> {
     if cut && (from.neg || to.parts.is_empty()) {
         return broken(e);
     }
-    let to = Set { neg: false, parts: if to.neg { std::iter::once(('^' as u32, '^' as u32)).chain(to.parts).collect() } else { to.parts } };
     let last = to.parts.last().expect("not empty").1;
     // A character's replacement: the last one wins when it is in `from` twice (CRuby's table).
     let mut table = [None; 256];
@@ -1266,41 +1277,39 @@ pub(crate) fn succ_bytes(s: &[u8], e: Enc) -> Vec<u8> {
 }
 
 /// The Strings of `b..e` (`b...e` when `excl`) as Range#each yields them (CRuby's
-/// rb_str_upto_each), and their encoding.
-pub(crate) fn str_upto(vm: &mut Vm, b: Str, e: Str, excl: bool, top: usize) -> Result<(Vec<Vec<u8>>, Enc)> {
-    const MAX: usize = 1 << 24;
-    let en = check(vm, b, e, top)?;
-    let ascii = b.is_ascii() && e.is_ascii();
-    let own = b.enc();
-    let (b, e) = (b.b, e.b);
-    let mut out = Vec::new();
-    if let ([x], [y]) = (b, e) && ascii {
-        let end = if excl { (*y as i32) - 1 } else { *y as i32 };
-        out.extend((*x as i32..=end).map(|c| vec![c as u8]));
-        return Ok((out, en));
+/// rb_str_upto_each), made one by one.
+pub(crate) struct Upto {
+    next: Option<Vec<u8>>,
+    /// The one after `end`, at which it stops too.
+    after: Vec<u8>,
+    end: Vec<u8>,
+    excl: bool,
+    /// Both ends are one ASCII character.
+    chars: bool,
+    /// The encoding of each.
+    pub enc: Enc,
+}
+
+impl Iterator for Upto {
+    type Item = Vec<u8>;
+    fn next(&mut self) -> Option<Vec<u8>> {
+        let cur = self.next.take().filter(|c| self.chars || *c != self.after)?;
+        if cur != self.end {
+            let next = if self.chars { vec![cur[0] + 1] } else { succ_bytes(&cur, self.enc) };
+            if !(self.excl && next == self.end) && next.len() <= self.end.len() && !next.is_empty() {
+                self.next = Some(next);
+            }
+        }
+        Some(cur)
     }
-    let n = b.cmp(e);
-    if n.is_gt() || (excl && n.is_eq()) || e.is_empty() {
-        return Ok((out, own));
-    }
-    let mut cur = b.to_vec();
-    loop {
-        out.push(cur.clone());
-        if out.len() >= MAX {
-            return err(ClassId::ARGUMENT_ERROR, "array size too big");
-        }
-        if !excl && cur == e {
-            break;
-        }
-        cur = succ_bytes(&cur, own);
-        if excl && cur == e {
-            break;
-        }
-        if cur.len() > e.len() || cur.is_empty() {
-            break;
-        }
-    }
-    Ok((out, own))
+}
+
+pub(crate) fn str_upto(vm: &mut Vm, b: Str, e: Str, excl: bool, top: usize) -> Result<Upto> {
+    let both = check(vm, b, e, top)?;
+    let chars = b.b.len() == 1 && e.b.len() == 1 && b.is_ascii() && e.is_ascii();
+    let n = b.b.cmp(e.b);
+    let none = n.is_gt() || excl && n.is_eq() || e.b.is_empty();
+    Ok(Upto { next: (!none).then(|| b.b.to_vec()), after: if chars { Vec::new() } else { succ_bytes(e.b, e.enc()) }, end: e.b.to_vec(), excl, chars, enc: if chars { both } else { b.enc() } })
 }
 
 /// The bytes of the codepoint `c` in `e`, or the RangeError (`rb_enc_uint_chr`).

@@ -19,7 +19,7 @@ class StringIO
   end
 
   def initialize(string = nil, mode = nil)
-    string = String.new if string.nil?
+    string = +"" if string.nil?
     @string = string
     @pos = 0
     @lineno = 0
@@ -128,7 +128,11 @@ class StringIO
       unless s.ascii_only? || (e = @string.encoding) == s.encoding || e == Encoding::BINARY || s.encoding == Encoding::BINARY || e == Encoding::US_ASCII
         s = s.encode(e)
       end
-      @string.__send__(:__bput, @pos, s)
+      if @pos == @string.bytesize && @string.encoding != Encoding::BINARY && s.encoding != Encoding::BINARY && Encoding.compatible?(@string, s)
+        @string << s
+      else
+        @string.__send__(:__bput, @pos, s)
+      end
       @pos += s.bytesize
       total += s.bytesize
     end
@@ -186,6 +190,7 @@ class StringIO
       s = bs(@pos, @string.bytesize)
       @pos = @string.bytesize if @pos < @string.bytesize
     else
+      len = Integer(len)
       raise ArgumentError, "negative length #{len} given" if len < 0
       if len == 0
         s = ""
@@ -197,7 +202,8 @@ class StringIO
         @pos += s.bytesize
       end
     end
-    outbuf ? outbuf.replace(s) : s
+    # (a buffer given keeps its encoding)
+    outbuf ? outbuf.replace(s.force_encoding(outbuf.encoding)) : s
   end
 
   def sysread(*a)

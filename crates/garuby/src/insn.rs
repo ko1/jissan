@@ -49,9 +49,23 @@ impl std::hash::Hasher for FxHasher {
 
 pub type FxMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<FxHasher>>;
 
+/// `FxHasher` for the names: its low bits, which choose the bucket, know only the first bytes of
+/// each word, and names often differ in the others (`a1b`, `a2b`, ..).
+#[derive(Default, Clone, Copy)]
+struct NameHasher(FxHasher);
+
+impl std::hash::Hasher for NameHasher {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) { self.0.write(bytes) }
+    #[inline]
+    fn write_u8(&mut self, i: u8) { self.0.write_u8(i) }
+    #[inline]
+    fn finish(&self) -> u64 { self.0.0.rotate_left(26) }
+}
+
 #[derive(Default)]
 struct Interner {
-    ids: FxMap<String, u32>,
+    ids: HashMap<String, u32, std::hash::BuildHasherDefault<NameHasher>>,
     names: Vec<String>,
     /// The names that are no UTF-8 text: the bytes and the encoding (`names` has a text to show).
     raw: HashMap<(Vec<u8>, Enc), u32>,

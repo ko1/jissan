@@ -1,0 +1,40 @@
+/(?!)/
+/a/
+/a\.b|(?i-mx:c)|d/
+/d/
+/x|y/
+/a/
+/(?-mix:a)|b/
+#<Encoding:UTF-8>
+#<Encoding:US-ASCII>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<ArgumentError: incompatible encodings: UTF-8 and ASCII-8BIT>
+#<TypeError: no implicit conversion of Integer into String>
+#<TypeError: no implicit conversion of nil into String>
+TypeError
+/あé/
+#<Encoding:UTF-8>
+#<Encoding:US-ASCII>
+"1あ"
+true
+/\u3042 # c
+ b/x
+#<RegexpError: encoding mismatch in dynamic regexp : UTF-8 and ASCII-8BIT>
+#<RegexpError: /.../n has a non escaped non ASCII character in non ASCII-8BIT script>
+/(?-mix:)/
+/ab/
+/(?i-mx:a)(?m-ix:b)/
+"bc"
+#<RangeError: bignum too big to convert into 'long'>
+"bc"
+#<RangeError: bignum too big to convert into 'long'>
+/あ/
+/\u3042\//
+/\u3042\//
+/\u3042
+/
+/\u3042	 \u00E9/
+/\xFF
+/
+/a
+b/

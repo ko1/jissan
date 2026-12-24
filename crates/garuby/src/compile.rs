@@ -1271,13 +1271,13 @@ impl<'a> Compiler<'a> {
     }
 
     /// A new String with the bytes of a literal.
-    /// A Regexp literal: `Regexp.new(source, flags)` (regexp_stub.rs; its programs are cached).
-    fn regexp_new(&mut self, cx: &mut Cx, source: Value, prism_flags: u32, dynamic: bool) -> Value {
+    /// A Regexp literal: `Regexp.new(source, flags)`, the source an Array of the pieces of an interpolation (regexp_stub.rs; its programs are cached).
+    fn regexp_new(&mut self, cx: &mut Cx, source: Value, prism_flags: u32, more: i64) -> Value {
         // prism's IGNORE_CASE 4, EXTENDED 8, MULTI_LINE 16 are Ruby's 1, 2, 4; a `u`, `e` or `s`
         // is FIXEDENCODING (16), an `n` NOENCODING (32).
         let fixed = pa::REGULAR_EXPRESSION_FLAGS_UTF_8 | pa::REGULAR_EXPRESSION_FLAGS_EUC_JP | pa::REGULAR_EXPRESSION_FLAGS_WINDOWS_31J;
         let enc = if prism_flags & fixed != 0 { 16 } else if prism_flags & pa::REGULAR_EXPRESSION_FLAGS_ASCII_8BIT != 0 { 32 } else { 0 };
-        let flags = cx.lit(V::fixnum(i64::from(prism_flags >> 2 & 7) | enc | if dynamic { i64::from(crate::regexp_stub::DYNAMIC) } else { 0 }).unwrap());
+        let flags = cx.lit(V::fixnum(i64::from(prism_flags >> 2 & 7) | enc | more).unwrap());
         let class = cx.lit(V::class(ClassId::REGEXP));
         self.send(cx, class, intern("new"), &[source, flags], false, false, BlockArg::None)
     }
@@ -1878,18 +1878,30 @@ impl<'a> Compiler<'a> {
             }
             Kind::RegularExpressionNode { unescaped } => {
                 let s = self.string_lit(cx, unescaped, self.regexp_enc(n.flags), false);
-                Ok(self.regexp_new(cx, s, n.flags, false))
+                Ok(self.regexp_new(cx, s, n.flags, 0))
             }
             Kind::InterpolatedRegularExpressionNode { parts } => {
-                let s = self.interpolation(cx, parts)?;
-                Ok(self.regexp_new(cx, s, n.flags, true))
+                let (mut vals, mut lits, mut enc) = (Vec::with_capacity(parts.len()), vec![Vec::new()], None);
+                self.interpolation_parts(cx, parts, &mut vals, &mut lits, &mut enc)?;
+                // The pieces apart: each is looked at in its own encoding (`rb_reg_preprocess_dregexp`).
+                let own = if vals.len() == 1 && lits.iter().all(Vec::is_empty) { None } else { Some(self.regexp_enc(n.flags)) };
+                let mut pieces = Vec::with_capacity(vals.len() + lits.len());
+                for (i, l) in lits.iter().enumerate() {
+                    if !l.is_empty() {
+                        pieces.push(self.string_lit(cx, l, enc.or(own).unwrap_or(self.enc), true));
+                    }
+                    pieces.extend(vals.get(i));
+                }
+                let list = cx.b.list(&pieces);
+                let s = cx.ins(|d| Insn::NewArray(d, list));
+                Ok(self.regexp_new(cx, s, n.flags, i64::from(crate::regexp_stub::PIECES)))
             }
             Kind::NumberedReferenceReadNode { number } => Ok(cx.ins(|d| Insn::GetGlobal(d, intern(&format!("${number}"))))),
             Kind::BackReferenceReadNode { name } => {
                 let name = intern(self.name(*name));
                 Ok(cx.ins(|d| Insn::GetGlobal(d, name)))
             }
-            Kind::SourceFileNode { filepath } => Ok(self.string(cx, filepath)),
+            Kind::SourceFileNode { filepath } => Ok(self.string_lit(cx, filepath, Enc::UTF8, false)),
             // `__ENCODING__`: `__encoding` (encoding.rb), as `__rational`, of the encoding's number.
             Kind::SourceEncodingNode => {
                 let s = cx.self_v;

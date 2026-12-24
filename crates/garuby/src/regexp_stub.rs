@@ -30,8 +30,8 @@ pub const MULTILINE: u8 = 4;
 pub const FIXED: u8 = 16;
 /// `/../n`
 pub const NOENC: u8 = 32;
-/// Of a literal with an interpolation: what is wrong with its bytes is an ArgumentError (compile.rs).
-pub const DYNAMIC: u8 = 64;
+/// `Regexp.new(pieces, options)` of a literal with interpolations: an Array (compile.rs).
+pub const PIECES: u8 = 64;
 
 // ---------------------------------------------------------------- the engine
 
@@ -961,7 +961,6 @@ thread_local! {
 type Compiled = (Arc<Prog>, Enc, u8);
 
 fn compile_cached(src: Str, flags: u8) -> Result<Re> {
-    let (dynamic, flags) = (flags & DYNAMIC != 0, flags & !DYNAMIC);
     let key = (src.b.to_vec(), src.enc(), flags);
     let hit = CACHE.with(|c| c.borrow().get(&key).cloned());
     let (prog, enc, flags) = match hit {
@@ -974,7 +973,6 @@ fn compile_cached(src: Str, flags: u8) -> Result<Re> {
             Err(e) => {
                 let shown = String::from_utf8(expr_bytes(src, Enc::UTF8)).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
                 return match e {
-                    ParseError::Syntax(m) if dynamic && preprocess(src.b, src.enc()).is_err() => err(ClassId::ARGUMENT_ERROR, m),
                     ParseError::Syntax(m) => err(ClassId::REGEXP_ERROR, format!("{m}: /{shown}/")),
                     ParseError::Unsupported(m) => err(ClassId::NOT_IMPLEMENTED_ERROR, format!("Regexp stopgap does not support {m}: /{shown}/")),
                 };
@@ -996,7 +994,7 @@ fn initialize(src: Str, flags: u8) -> PResult<Compiled> {
     if e.dummy() {
         return syntax("can't make regexp with dummy encoding");
     }
-    let (text, fixed) = preprocess(src.b, e)?;
+    let (text, fixed) = preprocess(src.b, e, flags)?;
     let mut flags = flags;
     match fixed {
         Some(f) => {
@@ -1016,7 +1014,7 @@ fn initialize(src: Str, flags: u8) -> PResult<Compiled> {
 
 /// `rb_reg_preprocess`: the escapes that stand for characters over 127 (`\xE3\x81\x82`, `\u3042`)
 /// become those, and the encoding that fixes the Regexp's, if there is one.
-fn preprocess(s: &[u8], e: Enc) -> PResult<(Vec<u8>, Option<Enc>)> {
+fn preprocess(s: &[u8], e: Enc, flags: u8) -> PResult<(Vec<u8>, Option<Enc>)> {
     let mut out = Vec::with_capacity(s.len());
     let mut fixed = if e.ascii_compat() { None } else { Some(e) };
     let mut fix = |to: Enc, m: &str| -> PResult<()> { if *fixed.get_or_insert(to) == to { Ok(()) } else { syntax(m) } };
@@ -1033,7 +1031,7 @@ fn preprocess(s: &[u8], e: Enc) -> PResult<(Vec<u8>, Option<Enc>)> {
             _ => None,
         }
     };
-    let mut i = 0;
+    let (mut i, mut in_class) = (0, false);
     while i < s.len() {
         let Some(n) = e.precise_len(&s[i..]) else { return syntax("invalid multibyte character") };
         if n > 1 || s[i] >= 0x80 {
@@ -1042,9 +1040,32 @@ fn preprocess(s: &[u8], e: Enc) -> PResult<(Vec<u8>, Option<Enc>)> {
             i += n;
             continue;
         }
+        // What is in a comment is not looked at (`(?#..)`, and `# ..` with the option x).
+        if s[i..].starts_with(b"(?#") && !in_class && let Some(k) = s[i..].iter().position(|c| *c == b')') {
+            out.extend_from_slice(b"(?#)");
+            i += k + 1;
+            continue;
+        }
+        if s[i] == b'#' && !in_class && flags & EXTENDED != 0 {
+            i += s[i..].iter().position(|c| *c == b'\n').map_or(s.len() - i, |k| k + 1);
+            out.extend_from_slice(b"(?#)");
+            continue;
+        }
         if s[i] != b'\\' || i + 1 == s.len() {
+            in_class = s[i] == b'[' || in_class && s[i] != b']';
             out.push(s[i]);
             i += 1;
+            continue;
+        }
+        // (`\cX`, `\C-X`, `\M-X` take the escape after them: the parser's)
+        if matches!(s[i + 1], b'c' | b'C' | b'M') {
+            let mut n = if s[i + 1] == b'c' { 2 } else { 3 };
+            if s.get(i + n) == Some(&b'\\') {
+                n += byte(i + n).map_or(2, |b| b.1 - (i + n));
+            }
+            let end = (i + n).min(s.len());
+            out.extend_from_slice(&s[i..end]);
+            i = end;
             continue;
         }
         match s[i + 1] {
@@ -1120,6 +1141,42 @@ fn new_regexp(vm: &mut Vm, src: Own, flags: u8) -> Result {
     Ok(vm.new_external(ClassId::REGEXP, RegexpData { source: src.b, flags, enc, prog }))
 }
 
+/// The source of a literal with interpolations, from its pieces (`rb_reg_preprocess_dregexp`).
+fn dynamic_source(vm: &mut Vm, pieces: Value, flags: u8, top: usize) -> Result<Own> {
+    let n = vm.array(pieces).expect("an Array").len();
+    let mut out = None;
+    let mut fixed: Option<Enc> = None;
+    for i in 0..n {
+        let s = own(vm, vm.array(pieces).expect("an Array")[i]);
+        let mut e = s.tag.enc();
+        if flags & NOENC != 0 && e != Enc::BINARY {
+            if !s.str().is_ascii() {
+                return err(ClassId::REGEXP_ERROR, "/.../n has a non escaped non ASCII character in non ASCII-8BIT script");
+            }
+            e = Enc::BINARY;
+        }
+        // (what is looked for is only an encoding: a piece that is ASCII without an escape has none)
+        if !s.tag.ascii() || !e.ascii_compat() || s.b.contains(&b'\\') {
+            match preprocess(&s.b, e, flags) {
+                Ok((_, Some(f))) => {
+                    if let Some(x) = fixed.filter(|x| *x != f) {
+                        return err(ClassId::REGEXP_ERROR, format!("encoding mismatch in dynamic regexp : {} and {}", x.name(), f.name()));
+                    }
+                    fixed = Some(f);
+                }
+                Ok(_) => {}
+                Err(ParseError::Syntax(m) | ParseError::Unsupported(m)) => return err(ClassId::ARGUMENT_ERROR, m),
+            }
+        }
+        let o = out.get_or_insert_with(|| Builder::new(s.tag.enc()));
+        if let Err((x, y)) = o.push(s.str()) {
+            return vm.incompatible(x, y, top);
+        }
+    }
+    let o = out.unwrap_or_else(|| Builder::new(Enc::US_ASCII));
+    Ok(Own { b: o.b, tag: Tag::new(fixed.unwrap_or(o.tag.enc()), CR_UNKNOWN) })
+}
+
 fn regexp_of(vm: &Vm, v: Value) -> Option<Re> {
     vm.heap.external::<RegexpData>(v).map(|r| Re { prog: r.prog.clone(), enc: r.enc, flags: r.flags })
 }
@@ -1183,6 +1240,81 @@ impl Pat {
     }
 }
 
+/// `Regexp.union` of the Array at root `r` (`rb_reg_s_union`).
+fn union(vm: &mut Vm, a: &Args, r: usize) -> Result {
+    let n = vm.array(vm.root(r)).expect("an Array").len();
+    let item = |vm: &Vm, i: usize| vm.array(vm.root(r)).unwrap().get(i).copied().unwrap_or(Value::NIL);
+    if n == 0 {
+        return new_regexp(vm, Own { b: b"(?!)".to_vec(), tag: Tag::ASCII }, 0);
+    }
+    let mut out = Vec::new();
+    let mut fixed: Option<Enc> = None;
+    for i in 0..n {
+        let x = item(vm, i);
+        let (text, enc) = if let Some(d) = vm.heap.external::<RegexpData>(x) {
+            if n == 1 {
+                return Ok(x);
+            }
+            (regexp_to_s_bytes(&d.source, d.flags), (d.flags & FIXED != 0).then_some(d.enc))
+        } else {
+            // (a Symbol by itself only)
+            let s = if let (Kind::Symbol(s), 1) = (x.kind(), n) {
+                crate::builtins::sym_own(s)
+            } else {
+                vm.with_item(a, x, |vm, a| own_arg(vm, a, 0))?
+            };
+            let fixed = !s.str().is_ascii();
+            let e = s.tag.enc();
+            let q = quote(&s)?;
+            if n == 1 {
+                return new_regexp(vm, q, 0);
+            }
+            (q.b, fixed.then_some(e))
+        };
+        if let Some(e) = enc {
+            if let Some(f) = fixed.filter(|f| *f != e) {
+                return err(ClassId::ARGUMENT_ERROR, format!("incompatible encodings: {} and {}", f.name(), e.name()));
+            }
+            fixed = Some(e);
+        }
+        if i > 0 {
+            out.push(b'|');
+        }
+        out.extend(text);
+    }
+    new_regexp(vm, Own { b: out, tag: Tag::new(fixed.unwrap_or(Enc::BINARY), CR_UNKNOWN) }, 0)
+}
+
+/// `rb_reg_quote`.
+fn quote(s: &Own) -> Result<Own> {
+    let e = s.tag.enc();
+    let mut out = Vec::with_capacity(s.b.len());
+    let mut i = 0;
+    while let Some((c, n)) = e.char_at(&s.b[i..]) {
+        if c & RAW != 0 {
+            return err(ClassId::REGEXP_ERROR, "invalid multibyte character");
+        }
+        let quoted = match u8::try_from(c).unwrap_or(0) {
+            b'\n' => 'n' as u32,
+            b'\t' => 't' as u32,
+            b'\r' => 'r' as u32,
+            0x0b => 'v' as u32,
+            0x0c => 'f' as u32,
+            b if b".*?+^$|\\()[]{}-# ".contains(&b) => c,
+            _ => 0,
+        };
+        if quoted != 0 {
+            e.put('\\' as u32, &mut out);
+            e.put(quoted, &mut out);
+        } else {
+            out.extend_from_slice(&s.b[i..i + n]);
+        }
+        i += n;
+    }
+    let tag = if s.str().is_ascii() { Tag::ASCII } else { Tag::new(e, CR_UNKNOWN) };
+    Ok(Own { b: out, tag })
+}
+
 /// Argument 0 as a pattern: a Regexp, or a String (what has `to_str`).
 fn pat_arg(vm: &mut Vm, a: &Args) -> Result<Pat> {
     if let Some(r) = regexp_of(vm, vm.arg(a, 0)) {
@@ -1244,6 +1376,13 @@ pub(crate) fn start_with(vm: &mut Vm, a: &Args, i: usize) -> Result<Option<bool>
     };
     set_match(vm, s.str(), &caps, &re.prog);
     Ok(Some(true))
+}
+
+/// The MatchData of the whole receiver, a String that may be broken.
+pub(crate) fn whole_match(vm: &mut Vm, a: &Args) -> Value {
+    let s = own(vm, vm.recv(a));
+    let n = s.b.len();
+    vm.new_external(ClassId::MATCH_DATA, MatchDataData { string: s.b, tag: s.tag, caps: vec![Some((0, n))], names: no_groups() })
 }
 
 /// Matches and sets `$~`; the MatchData (nil if none) and the match's start in bytes.  A GC point.
@@ -1351,6 +1490,8 @@ fn group_index(vm: &Vm, md: Value, x: Value) -> Result<Option<usize>> {
 /// The source as `inspect` shows it (`rb_reg_expr_str`) in the encoding `res`.
 fn expr_bytes(src: Str, res: Enc) -> Vec<u8> {
     let (b, e) = (src.b, src.enc());
+    // (one character that has to be escaped, and the ones that are not ASCII are too)
+    let plain = e.chars(b).all(|c| if c < 0x80 { c != b'/' as u32 && (0x20..0x7f).contains(&c) } else { c & RAW == 0 });
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while let Some((c, n)) = e.char_at(&b[i..]) {
@@ -1365,7 +1506,7 @@ fn expr_bytes(src: Str, res: Enc) -> Vec<u8> {
             9..=13 | 0x20..=0x7e => out.extend_from_slice(&b[i..i + n]),
             _ if c & RAW != 0 => out.extend_from_slice(format!("\\x{:02X}", c as u8).as_bytes()),
             0..=0x7f => out.extend_from_slice(format!("\\x{c:02X}").as_bytes()),
-            _ if e == res => out.extend_from_slice(&b[i..i + n]),
+            _ if e == res && plain => out.extend_from_slice(&b[i..i + n]),
             _ if e.unicode() => out.extend_from_slice(if c > 0xffff { format!("\\u{{{c:X}}}") } else { format!("\\u{c:04X}") }.as_bytes()),
             _ => out.extend_from_slice(if c > 0xff { format!("\\x{{{c:X}}}") } else { format!("\\x{c:02X}") }.as_bytes()),
         }
@@ -1413,7 +1554,7 @@ fn flags_arg(vm: &Vm, v: Value) -> Result<u8> {
         }
         return Ok(f);
     }
-    Ok(if v.is_fixnum() { (v.as_fixnum() & (7 | FIXED | NOENC | DYNAMIC) as i64) as u8 } else if v.truthy() { IGNORECASE } else { 0 })
+    Ok(if v.is_fixnum() { (v.as_fixnum() & (7 | FIXED | NOENC) as i64) as u8 } else if v.truthy() { IGNORECASE } else { 0 })
 }
 
 // ---------------------------------------------------------------- the methods
@@ -1434,9 +1575,13 @@ pub fn define(vm: &mut Vm) {
             let (src, flags) = (Own { b: r.source.clone(), tag: Tag::new(r.enc, CR_UNKNOWN) }, r.flags);
             return new_regexp(vm, src, flags);
         }
+        let flags = if a.argc > 1 { flags_arg(vm, vm.arg(&a, 1))? } else { 0 };
+        if vm.array(x).is_some() && a.argc == 2 && vm.arg(&a, 1).is_fixnum() && vm.arg(&a, 1).as_fixnum() & PIECES as i64 != 0 {
+            let src = dynamic_source(vm, x, flags, a.top())?;
+            return new_regexp(vm, src, flags);
+        }
         vm.str_arg(&a, 0)?;
         let src = own(vm, x);
-        let flags = if a.argc > 1 { flags_arg(vm, vm.arg(&a, 1))? } else { 0 };
         new_regexp(vm, src, flags)
     };
     vm.def(meta, "new", -1, new);
@@ -1446,33 +1591,19 @@ pub fn define(vm: &mut Vm) {
             Kind::Symbol(sym) => crate::builtins::sym_own(sym),
             _ => own_arg(vm, &a, 0)?,
         };
-        let e = s.tag.enc();
-        let mut out = Vec::with_capacity(s.b.len());
-        let mut i = 0;
-        while let Some((c, n)) = e.char_at(&s.b[i..]) {
-            if c & RAW != 0 {
-                return err(ClassId::REGEXP_ERROR, "invalid multibyte character");
-            }
-            let quoted = match u8::try_from(c).unwrap_or(0) {
-                b'\n' => 'n' as u32,
-                b'\t' => 't' as u32,
-                b'\r' => 'r' as u32,
-                0x0b => 'v' as u32,
-                0x0c => 'f' as u32,
-                b if b".*?+^$|\\()[]{}-# ".contains(&b) => c,
-                _ => 0,
-            };
-            if quoted != 0 {
-                e.put('\\' as u32, &mut out);
-                e.put(quoted, &mut out);
-            } else {
-                out.extend_from_slice(&s.b[i..i + n]);
-            }
-            i += n;
-        }
-        let tag = if s.str().is_ascii() { Tag::ASCII } else { Tag::new(e, CR_UNKNOWN) };
-        Ok(vm.new_string_tagged(ClassId::STRING, &out, tag))
+        let o = quote(&s)?;
+        Ok(vm.new_string_tagged(ClassId::STRING, &o.b, o.tag))
     };
+    vm.def(meta, "union", -1, |vm, a| {
+        // (the patterns: the arguments, or the elements of the one that is an Array)
+        let x = if a.argc == 1 { vm.arg(&a, 0) } else { Value::NIL };
+        let list = if vm.array(x).is_some() { x } else if a.argc == 1 && x.is_object() { vm.check_array_type(x, a.top())?.unwrap_or(Value::NIL) } else { Value::NIL };
+        let list = if vm.array(list).is_some() { list } else { let v = (0..a.argc).map(|i| vm.arg(&a, i)).collect(); vm.new_array(v) };
+        let r = vm.push_root(list);
+        let result = union(vm, &a, r);
+        vm.pop_root();
+        result
+    });
     vm.def(meta, "escape", 1, escape);
     vm.def(meta, "quote", 1, escape);
     vm.def(meta, "last_match", -1, |vm, a| {
@@ -1507,13 +1638,24 @@ pub fn define(vm: &mut Vm) {
     vm.def(re, "inspect", 0, |vm, a| {
         let res = vm.inspect_enc();
         let Some(r) = vm.heap.external::<RegexpData>(vm.recv(&a)) else { unreachable!() };
-        let (s, e) = (regexp_inspect_bytes(Str { b: &r.source, tag: Tag::new(r.enc, CR_UNKNOWN) }, r.flags, res), r.enc);
+        let (s, e) = (regexp_inspect_bytes(Str { b: &r.source, tag: Tag::new(r.enc, CR_UNKNOWN) }, r.flags, res), if r.enc.ascii_compat() { r.enc } else { Enc::US_ASCII });
         Ok(vm.new_str(s, e))
     });
     vm.def(re, "to_s", 0, |vm, a| {
         let Some(r) = vm.heap.external::<RegexpData>(vm.recv(&a)) else { unreachable!() };
         let (s, e) = (regexp_to_s_bytes(&r.source, r.flags), r.enc);
         Ok(vm.new_str(s, e))
+    });
+    // `match` of the argument, whose bytes may be broken: the rest of a scanned String (strscan.rb).
+    vm.def_private(re, "__match_rest", 1, |vm, a| {
+        let re = regexp_of(vm, vm.recv(&a)).unwrap();
+        let mut s = own(vm, vm.arg(&a, 0));
+        let e = if s.str().is_broken() { s.tag.enc() } else { prepare(vm, &re, s.str(), a.top())? };
+        s.tag = Tag::new(s.tag.enc(), s.str().cr());
+        match re.prog.search_checked(Sub { b: &s.b, e }, 0)? {
+            Some(caps) => Ok(vm.new_external(ClassId::MATCH_DATA, MatchDataData { string: s.b, tag: s.tag, caps, names: re.prog })),
+            None => Ok(Value::NIL),
+        }
     });
     let eq: Builtin = |vm, a| {
         let (x, y) = (vm.recv(&a), vm.arg(&a, 0));

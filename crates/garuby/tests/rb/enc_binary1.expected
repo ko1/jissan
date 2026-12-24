@@ -1,0 +1,28 @@
+x + y 11e6c1a87871
+x.dup << y 11e6c1a87871
+x.dup.concat(y, y) 6eff01c13a8a
+x == y 90e6fdd5b495
+x.eql?(y) 90e6fdd5b495
+x <=> y c3d7650e7fb
+x === y 90e6fdd5b495
+x.hash == y.hash 90e6fdd5b495
+{ x => 1 }.key?(y) 90e6fdd5b495
+[x, y].uniq.size 43681aad7afa
+[x, y].join 11e6c1a87871
+[x, y].join(y) 6eff01c13a8a
+"#{x}#{y}" 68fb3e0a78ce
+"#{x}-#{y}" 1464ff52f562
+"%s%s" % [x, y] c8545bf77a31
+x.include?(y) 1fa0b8727aac
+x.index(y) f3a607b6f47f
+x.rindex(y) e47896d2d186
+x.byteindex(y) f3a607b6f47f
+x.start_with?(y) 3622a2e50309
+x.end_with?(y) 3622a2e50309
+x.split(y) d778f81ca90a
+x.partition(y) 101e1c28b67f
+x.rpartition(y) 11d164d7fc55
+x.sub(y, "-") a8e5776d33af
+x.sub("b", y) a0595c94c674
+x.gsub(y, "-") a48210e3ea85
+x.gsub(/b/, y) 6aa70418b918

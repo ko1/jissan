@@ -53,10 +53,14 @@ class Encoding
 
   def name = @name
   def to_s = @name
-  def ascii_compatible? = @ascii_compatible
-  def dummy? = @dummy
+  # (these read the encoding's file in CRuby, which `inspect` shows)
+  def ascii_compatible? = (__load; @ascii_compatible)
+  def dummy? = (__load; @dummy)
+  def __load = Encoding.__send__(:__used, @i)
+  private :__load
 
   def names
+    __load
     r = [@name, *@names]
     r << "locale" << "external" << "filesystem" if equal?(Encoding.default_external)
     r << "internal" if equal?(Encoding.default_internal)
@@ -89,14 +93,21 @@ class Encoding
     end
   end
   # (a file of CRuby's enc/ that is read at the first use, which `inspect` shows)
-  @unloaded = @list.filter_map { |e| e.__i if !e.dummy? && !%w[ASCII-8BIT UTF-8 US-ASCII UTF8-MAC Windows-1258 GB1988 UTF8-DoCoMo UTF8-KDDI UTF8-SoftBank].include?(e.name) && !e.name.match?(/\A(IBM|CP85|mac)/) }
+  @unloaded = @list.filter_map { |e| e.__i if !e.instance_variable_get(:@dummy) && !%w[ASCII-8BIT UTF-8 US-ASCII UTF8-MAC Windows-1258 GB1988 UTF8-DoCoMo UTF8-KDDI UTF8-SoftBank].include?(e.name) && !e.name.match?(/\A(IBM|CP85|mac)/) }
 
   class << self
     undef_method :new, :allocate
 
     def list = @list.dup
-    def aliases = @list.each_with_object({}) { |e, h| e.names.drop(1).each { |n| h[n] = e.name } }
-    def name_list = @list.flat_map { |e| e.names - %w[locale external filesystem internal] } + %w[locale external filesystem internal]
+    def aliases
+      h = {}
+      @list.each { |e| e.instance_variable_get(:@names).each { |n| h[n] = e.name } }
+      h["locale"] = h["external"] = h["filesystem"] = default_external.name
+      h["internal"] = default_internal.name if default_internal
+      h
+    end
+
+    def name_list = @list.flat_map { |e| [e.name, *e.instance_variable_get(:@names)] } + %w[locale external filesystem internal]
     def default_external = @list[__external]
     def default_internal = (i = __internal) && @list[i]
 
@@ -119,7 +130,7 @@ class Encoding
       when "internal" then return default_internal
       end
       i = __find(name) or raise ArgumentError, "unknown encoding name - #{name}"
-      @list[i]
+      __used(i)
     end
 
     def compatible?(a, b)
@@ -127,14 +138,16 @@ class Encoding
         x = Encoding === a ? a.__send__(:__i) : __of(a)
         y = Encoding === b ? b.__send__(:__i) : __of(b)
         return nil unless x && y
+        __used(x)
+        __used(y)
         return @list[x] if x == y
         # (an Encoding is no String: only the bytes of the other one can be ASCII)
-        s, i = String === a ? [a, y] : String === b ? [b, x] : nil
-        return @list[i == x ? x : y] if s && s.empty? && String === b
+        s = String === a ? a : String === b ? b : nil
+        return @list[x] if String === b && b.empty?
         return nil unless @list[x].ascii_compatible? && @list[y].ascii_compatible?
         return @list[x] if !(String === b) && y == 2
         return @list[y] if !(String === a) && x == 2
-        return @list[i] if s && s.ascii_only?
+        return @list[y] if s && s.ascii_only?
         return nil
       end
       (i = __compatible(a, b)) && @list[i]
@@ -142,7 +155,7 @@ class Encoding
 
     private
 
-    def __shown(v) = v.nil? ? "nil" : v == true || v == false ? v.to_s : v.class
+    def __shown(v) = NilClass === v ? "nil" : TrueClass === v ? "true" : FalseClass === v ? "false" : ::Kernel.instance_method(:class).bind_call(v)
 
     def __unloaded?(i) = @unloaded.include?(i)
 
@@ -201,7 +214,7 @@ class String
 
   def encode(*args, **opts)
     r = __encode(args, opts)
-    r.equal?(self) ? String.new(self) : r
+    r.equal?(self) ? dup : r
   end
 
   def encode!(*args, **opts)
@@ -216,8 +229,9 @@ class String
     invalid, undef_, xml = opts[:invalid], opts[:undef], opts[:xml]
     raise ArgumentError, "unknown value for invalid character option" unless invalid.nil? || invalid == :replace
     raise ArgumentError, "unknown value for undefined character option" unless undef_.nil? || undef_ == :replace
-    raise ArgumentError, "unexpected value for xml option: #{xml.inspect}" unless xml.nil? || xml == :text || xml == :attr
+    raise ArgumentError, "unexpected value for xml option: #{xml}" unless xml.nil? || xml == :text || xml == :attr
     newline = opts[:universal_newline] ? :universal : opts[:crlf_newline] ? :crlf : opts[:cr_newline] ? :cr : opts[:lf_newline] ? :lf : opts[:newline]
+    raise Encoding::ConverterNotFoundError, "code converter not found (#{args[1] || Encoding.__send__(:__enc_of, self)} to #{args[0]} with universal_newline,crlf_newline)" if opts[:universal_newline] && opts[:crlf_newline]
     raise ArgumentError, "unexpected value for newline option: #{newline}" unless [nil, :universal, :crlf, :cr, :lf].include?(newline)
     decorated = newline || xml
     enc = Encoding
@@ -238,20 +252,24 @@ class String
     if !decorated && (from == to || ascii_only? && enc.list[from].ascii_compatible? && enc.list[to].ascii_compatible?)
       # The bytes stay: only `invalid: :replace` looks at them, when the encoding stays.
       return self if from == to && Encoding.__send__(:__enc_of, self) == enc.list[to] && !invalid
-      r = String.new(self).force_encoding(enc.list[to])
+      r = dup.force_encoding(enc.list[to])
       return invalid && from == to && !args.empty? || invalid && args.empty? ? r.scrub(opts[:replace]) : r
     end
     s = self
-    s = s.gsub(/\r\n?/, "\n") if newline == :universal || newline == :lf
-    s = s.__xml(xml) if xml
-    s = s.gsub("\n", newline == :cr ? "\r" : "\r\n") if newline == :crlf || newline == :cr
+    # (by bytes: what is broken is the conversion's to say)
+    own = Encoding.__send__(:__enc_of, self)
+    if own.ascii_compatible?
+      s = s.b.gsub(/\r\n?/, "\n").force_encoding(own) if newline == :universal || newline == :lf
+      s = s.__xml(xml) if xml
+      s = s.b.gsub("\n", newline == :cr ? "\r" : "\r\n").force_encoding(own) if newline == :crlf || newline == :cr
+    end
     s = s.dup.force_encoding(src) unless Encoding.__send__(:__enc_of, s) == enc.list[from]
     if from == to
       return s.valid_encoding? || !invalid ? s : s.scrub(opts[:replace])
     end
     fallback = opts[:fallback]
     repl = opts[:replace]
-    out = "".dup.force_encoding(enc.list[to])
+    out = dup.clear.force_encoding(enc.list[to])
     pos = 0
     loop do
       r = s.__convert(from, to, pos, false)
@@ -266,8 +284,9 @@ class String
       elsif r[1] == 3 && fallback && !undef_
         e = enc.__send__(:__conversion_error, r, from, to)
         c = e.error_char
-        v = fallback.respond_to?(:call) ? fallback.call(c) : fallback[c]
+        v = Proc === fallback || Method === fallback ? fallback.call(c) : Hash === fallback || fallback.respond_to?(:[]) ? fallback[c] : nil
         raise e if v.nil?
+        raise TypeError, "no implicit conversion of #{enc.__send__(:__shown, v)} into String" unless String === v
         begin
           v = v.encode(enc.list[to]) unless Encoding.__send__(:__enc_of, v) == enc.list[to]
         rescue Encoding::UndefinedConversionError
@@ -275,7 +294,11 @@ class String
         end
         out << v
       elsif r[1] == 3 ? undef_ : invalid
-        out << (repl ? repl.encode(enc.list[to]) : (enc.list[to].name.start_with?("UTF-") ? "�" : "?").encode(enc.list[to]))
+        begin
+          out << (repl ? repl.encode(enc.list[to]) : (enc.list[to].name.start_with?("UTF-") ? "\uFFFD" : "?").encode(enc.list[to]))
+        rescue Encoding::UndefinedConversionError
+          raise Encoding::ConverterNotFoundError, "code converter not found (UTF-8 to #{enc.__send__(:__conv_name, to)})"
+        end
       else
         raise enc.__send__(:__conversion_error, r, from, to)
       end

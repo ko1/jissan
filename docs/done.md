@@ -894,3 +894,6 @@ puts [1,2].sum
 - [x] 親クラスに `prepend` した module の定数（rev-oc5 2026-12-24）: `module X; K = :x; end; class P; K = :p; end; class I < P; end; P.prepend(X); I::K` #=> `:p` (expected: `:x`)。`Vm::const_ancestors` が、親でも自分を prepend より先に見ていた。
 - [x] `Integer#next`: `1.next` #=> NoMethodError (expected: 2)。
 - [x] ⑥' の review（rev-eqq 2026-12-24）で出たもの。親クラスに prepend した module があるときの `Module#constants` の順と、`defined?(B::X)` の可視性（どちらも定数の探索順を直した c0d6eb0 で入った後退）。`Integer`・`Float`・`nil`・`true`・`false` の `===` は自分のもの（`case Float::NAN when Float::NAN` #=> 1 (expected: 2)、`Kernel#===` の再定義が効かない）。private な `===` を `when`・`in`・`rescue` が呼べる。tests/rb/eqq_owners.rb・const_prepend_order.rb。
+- [x] `Random.urandom(16)` / `SecureRandom.hex(16)` の例外（enc-1 2026-12-24）: 乱数の byte が BINARY になった。`tools/mt-flaky.list` の 5 行も消した。
+- [x] String ごとの encoding（enc-1 2026-12-24、docs/encoding.md）: header の空いた bit に encoding と coderange。UTF-8・US-ASCII・BINARY は全部の操作、103 個の名前と文字の区切り、UTF-16/32・ISO-8859-1・Windows-1252 への変換。`dump`・`undump`・`byteindex`・`bytesplice`・`unicode_normalize`・`grapheme_clusters`・`count`・`oct`・`String.new(encoding:, capacity:)` も。
+- [x] `inspect` の制御文字（`"\x03"` #=> `"\u0003"`）（enc-1 2026-12-24）。

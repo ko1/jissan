@@ -88,7 +88,8 @@ pub(crate) fn natives(vm: &mut Vm) {
                 } else if text(x).is_some_and(|s| s.is_ascii()) {
                     Some(ey)
                 } else if text(y).is_some_and(|s| s.is_ascii()) {
-                    Some(ex)
+                    // (the second's again: `rb_enc_compatible` turns the two around, but not their encodings)
+                    Some(ey)
                 } else {
                     None
                 }
@@ -193,7 +194,7 @@ fn convert(vm: &mut Vm, a: Args) -> Result {
             let leads = match from.kind() {
                 EncKind::Utf8 => matches!(bad[0], 0xc2..=0xf4),
                 EncKind::EucJp | EncKind::Sjis => i < s.len() && bad[0] != 0xff && bad[0] != 0x80,
-                EncKind::Utf16(be) => bad[if be { 0 } else { 1 }] & 0xfc == 0xd8,
+                EncKind::Utf16(be) => bad.get(if be { 0 } else { 1 }).is_some_and(|b| b & 0xfc == 0xd8),
                 _ => false,
             };
             if !cut && leads && i < s.len() {

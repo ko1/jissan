@@ -1862,8 +1862,8 @@ fn nbest(vm: &mut Vm, a: &Args, src: Src, n: i64, dir: i32, by: bool) -> Result 
     Ok(vm.new_array(out))
 }
 
-/// The pieces of a Range of Strings (both ends Strings) and their encoding, or None for any other Range.
-fn string_range(vm: &mut Vm, b: Value, e: Value, excl: bool, top: usize) -> Result<Option<(Vec<Vec<u8>>, Enc)>> {
+/// The pieces of a Range of Strings (both ends Strings), or None for any other Range.
+fn string_range(vm: &mut Vm, b: Value, e: Value, excl: bool, top: usize) -> Result<Option<crate::strings::Upto>> {
     let (x, y) = match (b.kind(), e.kind()) {
         (Kind::Symbol(x), Kind::Symbol(y)) => (crate::builtins::sym_own(x), crate::builtins::sym_own(y)),
         _ if vm.str(b).is_some() && vm.str(e).is_some() => (own(vm, b), own(vm, e)),
@@ -1949,7 +1949,14 @@ fn sum_head(vm: &mut Vm, a: Args) -> Result {
 /// For a Range of Strings: the same method sent to the Array of its elements (None for any other Range).
 fn via_array(vm: &mut Vm, a: &Args, name: &str) -> Result<Option<Value>> {
     let (b, e, excl) = range_parts(vm, vm.recv(a));
-    let Some((pieces, en)) = string_range(vm, b, e, excl, a.top())? else { return Ok(None) };
+    let Some(u) = string_range(vm, b, e, excl, a.top())? else { return Ok(None) };
+    // (`first(n)` makes no more than it gives)
+    let (pieces, en) = if name == "first" && a.argc == 1 && vm.arg(a, 0).is_fixnum() && vm.arg(a, 0).as_fixnum() >= 0 {
+        let en = u.enc;
+        (u.take(vm.arg(a, 0).as_fixnum() as usize).collect(), en)
+    } else {
+        all_pieces(u)?
+    };
     let arr = strings_array(vm, pieces, en, b);
     let r = vm.push_root(arr);
     let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(a, i)).collect();
@@ -1959,6 +1966,14 @@ fn via_array(vm: &mut Vm, a: &Args, name: &str) -> Result<Option<Value>> {
 }
 
 /// An Array of new Strings (each allocated while the Array is rooted).
+
+/// All the pieces of a Range, if they are not too many.
+fn all_pieces(u: crate::strings::Upto) -> Result<(Vec<Vec<u8>>, Enc)> {
+    const MAX: usize = 1 << 24;
+    let e = u.enc;
+    let v: Vec<Vec<u8>> = u.take(MAX).collect();
+    if v.len() == MAX { err(ClassId::ARGUMENT_ERROR, "array size too big") } else { Ok((v, e)) }
+}
 
 /// An Array of new Strings (each allocated while the Array is rooted).
 fn strings_array(vm: &mut Vm, pieces: Vec<Vec<u8>>, e: Enc, b: Value) -> Value {
@@ -2000,7 +2015,8 @@ fn range_minmax(vm: &mut Vm, a: &Args, is_max: bool) -> Result {
         }
         has_blk
     };
-    if !has_blk && a.argc > 0 && let Some((pieces, en)) = string_range(vm, b, e, excl, top)? {
+    if !has_blk && a.argc > 0 && let Some(u) = string_range(vm, b, e, excl, top)? {
+        let (pieces, en) = all_pieces(u)?;
         let n = num2long(vm, a, 0)?;
         if n < 0 {
             return err(ClassId::ARGUMENT_ERROR, "negative array size (or size too big)");
@@ -2251,7 +2267,8 @@ fn range(vm: &mut Vm) {
     vm.def(class, "each", 0, |vm, a| {
         if a.blk == NO_BLOCK { return sized_enumerator(vm, &a, "each"); }
         let (b, e, excl) = range_parts(vm, vm.recv(&a));
-        if let Some((pieces, en)) = string_range(vm, b, e, excl, a.top())? {
+        if let Some(pieces) = string_range(vm, b, e, excl, a.top())? {
+            let en = pieces.enc;
             let symbols = matches!(b.kind(), Kind::Symbol(_));
             for p in pieces {
                 let x = range_piece(vm, symbols, p, en);
@@ -2379,7 +2396,8 @@ fn range(vm: &mut Vm) {
             return err(ClassId::TYPE_ERROR, "can't iterate from NilClass");
         }
         let (b, e, excl) = range_parts(vm, vm.recv(&a));
-        if let Some((pieces, en)) = string_range(vm, b, e, excl, a.top())? {
+        if let Some(u) = string_range(vm, b, e, excl, a.top())? {
+            let (pieces, en) = all_pieces(u)?;
             return Ok(strings_array(vm, pieces, en, b));
         }
         if let Some((from, last)) = crate::bignum::big_range(vm, b, e, excl) {

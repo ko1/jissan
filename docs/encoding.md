@@ -25,7 +25,8 @@ String の header の 2 語目の下位 32 bit（`tag`。offset 8〜11）に全�
 2 つの String の tag を `x`・`y` とする。
 
 - **同じ encoding**: `x ^ y < 1 << 24`。今までの道。
-- **違う**: よくあるのは `Integer#to_s`（US-ASCII）を UTF-8 に足す形。`y` に `CR_ASCII` があり `x` が UTF-8 なら今までの道。ほかは `Encoding.compatible?` の規則（関数、cold）。
+- **違う**: よくあるのは `Integer#to_s`（US-ASCII）を UTF-8 に足す形。`y` に `CR_ASCII` があり `x` が UTF-8 なら今までの道（`Tag::join`）。ほかは `Encoding.compatible?` の規則（`enc::append_tag`・`compatible`）。
+- **式展開**: literal が UTF-8 で、部分が UTF-8 か `CR_ASCII` なら今までの道。ほかは CRuby と同じ順に 1 つずつ足す（`concat_strings_mixed`）。例外が出るので `concat_strings` は「例外を出しうる命令」になった。
 - **連結の coderange**: 両方に `CR_VALID` があれば `x & y`、なければ未知。
 - **`==`**: 長さと byte を比べ、等しいときだけ encoding を見る。
 - **`size`**: `CR_ASCII` か 1 byte の encoding なら byte 数。ほかは数えて、分かった coderange を header に書く（次から数えない。GC point ではない）。
@@ -38,7 +39,8 @@ String の header の 2 語目の下位 32 bit（`tag`。offset 8〜11）に全�
 ## 3. 対応する encoding
 
 - 段 1: UTF-8・US-ASCII・ASCII-8BIT。中身を持つ操作の全部。
-- 段 2: `encode` / `Encoding::Converter` で UTF-16/32 LE/BE・ISO-8859-1・Windows-1252（表は 32 語）・EUC-JP・Shift_JIS（JIS X 0208 の表が要る。入手元は CRuby の `enc/trans/JIS`）。
+- 変換（`encode`）: UTF-8/16/32・US-ASCII・BINARY・ISO-8859-1・Windows-1252（表は 32 語）は段 1 と一緒に入れた。
+- 段 2: `Encoding::Converter`、EUC-JP・Shift_JIS・Windows-31J（JIS X 0208 の表が要る。94 × 94 の u16 で 17.7 KB、EUC-JP の 3 byte の JIS X 0212 にもう 17.7 KB。CRuby の変換の結果から作る）。
 - ほか: `Encoding.list` は CRuby と同じ 103 個を名前・別名・dummy・ASCII 互換かつきで出す。文字の区切りは 1 byte のものと、EUC / Shift_JIS 型・UTF-16/32 が正しい。変換は `ConverterNotFoundError`。
 
 ## 4. 影響する所
@@ -49,3 +51,21 @@ String の header の 2 語目の下位 32 bit（`tag`。offset 8〜11）に全�
 (4) `String::from_utf8_lossy` を通る所（文字を U+FFFD に変えてしまう）: 今 60 か所。byte のまま扱うか、表示だけのものと確かめる。
 (5) compiler: `# encoding:`・`\x`・`\u` の literal。prism の flag（`FORCED_UTF8` / `FORCED_BINARY`）で決まる。
 (6) Regexp の match: 壊れた String は ArgumentError、encoding が合わなければ CompatibilityError。
+
+## 5. 実装の場所
+
+- `enc/mod.rs`: `Enc`・`Tag`・`Str`、文字の区切り、2 つの String を合わせる規則（heap を知らない）。`enc/table.rs`（103 個の名前）と `enc/uni.rs`（表示できる文字・数字・grapheme cluster の表）は CRuby から作った（trials の `gen_table.rb`・`gen_uni.rb`）。
+- `heap/object.rs`: `str`・`tag`・`set_tag`・`coderange`。`vm_str.rs`: VM と組み込みが共有する読み書き、`Builder`（足しながら encoding を決める）。
+- `strings.rs`: 文字を見る String の method。`encoding.rs`・`encoding.rb`: `Encoding`・`force_encoding`・`encode`・`scrub`（最初に使うときに読む）。
+- 例外の class は encoding.rb にあるので、`Vm::encoding_class` が読み込んでから raise する。raise するときだけ GC point になる。
+
+## 6. CRuby との違い（2026-12-24、97ba7325bc と比べた）
+
+総当たり（3 つの encoding × 7 種の中身 × 219 の操作、2 つの組も）で残したもの:
+
+- `"#{x}#{y}"` を source にする Regexp の literal は、部分ごとでなくつないでから調べる。壊れた・合わない部分の例外の種類と文面が違う（実例 165 / 441、どれも両方が例外か、CRuby だけが例外）。
+- `lines(sep)` で `sep` が文字の途中で切れるとき、CRuby は切れた行を「壊れていない」と言う（CRuby の coderange の誤りと見る）。
+- `1.to_s << 200` は CRuby では US-ASCII のまま、`"1".encode("US-ASCII") << 200` は BINARY（coderange が数えてあるかで変わる）。garuby はどちらも BINARY（壊れた String に足すときだけそのまま）。
+- 壊れた UTF-8 の `grapheme_clusters` が、CRuby では途中で切れた最後の文字を落とす。garuby は落とさない。
+- 結果の encoding が違うもの（中身は ASCII だけ）: Struct・Data・Set・Enumerator・ENV の `inspect` と `full_message` は CRuby が BINARY、garuby が UTF-8。`Encoding#inspect`・`detailed_message` は US-ASCII と UTF-8。
+- 無いもの: `Encoding::Converter`、EUC-JP・Shift_JIS ほかの変換、`crypt`、UTF-8 でない名前（変数・メソッド）のある source、`-E` / `-K`。

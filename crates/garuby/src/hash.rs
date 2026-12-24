@@ -151,7 +151,8 @@ impl Vm<'_> {
         }
         // A Regexp by source and flags, as Regexp#eql? compares (else a literal evaluated again is a new key).
         if let Some(r) = self.heap.external::<RegexpData>(k) {
-            return Ok(mix(bytes_hash(&r.source).wrapping_add(r.flags as u64)));
+            // (the options but `n` and `u`, as CRuby)
+            return Ok(mix(bytes_hash(&r.source).wrapping_add(r.flags as u64 & 7)));
         }
         if self.heap.range(k).is_some() && self.class_of(k) == ClassId::RANGE {
             return self.range_hash(k, top);
@@ -973,7 +974,10 @@ fn inspect_entries(vm: &mut Vm, a: Args) -> Result {
                     let ins = symbol_inspect(&name);
                     let body = name.strip_suffix(['?', '!']).unwrap_or(&name);
                     let label = !body.is_empty() && !body.starts_with(|c: char| c.is_ascii_digit()) && body.chars().all(|c| c.is_alphanumeric() || c == '_');
-                    let shown = if label {
+                    let shown = if s.raw().is_some() {
+                        let res = vm.inspect_enc();
+                        vm.new_text(crate::builtins::string_inspect(crate::builtins::sym_own(s).str(), res))
+                    } else if label {
                         vm.symbol_string(s)
                     } else if let Some(q) = ins.strip_prefix(':').filter(|q| q.starts_with('"')) {
                         vm.new_text(q.to_string())

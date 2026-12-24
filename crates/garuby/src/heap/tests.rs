@@ -1268,6 +1268,35 @@ fn banner_and_stats_line() {
     assert_eq!(objects, 2);
 }
 
+/// The encoding of a String is in the high byte of its `words`, the coderange in its flags: they
+/// go through collections, no walk takes them for a size, and a write forgets the coderange only.
+#[test]
+fn string_tags() {
+    for &b in BACKINGS {
+        let mut m = Mini::new(cfg(b, 0));
+        let encs = [0u8, 1, 2, 60, 102, 255];
+        for (i, &e) in encs.iter().enumerate() {
+            m.gc_point(Heap::string_bytes(LARGE_BYTES));
+            let n = if i % 2 == 0 { i } else { LARGE_BYTES + i };
+            let s = m.heap.new_string_tagged(ClassId::STRING, &vec![b'x'; n], Tag::new(Enc(e), CR_ASCII));
+            m.roots.push(s);
+            m.new_string("garbage");
+        }
+        let tags = |m: &Mini| m.roots.iter().map(|&s| (m.heap.tag(s).enc().0, m.heap.tag(s).ascii(), m.heap.tag(s).valid())).collect::<Vec<_>>();
+        let want: Vec<_> = encs.iter().map(|&e| (e, true, true)).collect();
+        for _ in 0..3 {
+            m.collect();
+            assert_eq!((tags(&m), m.heap.len()), (want.clone(), encs.len()));
+            assert!(m.roots.iter().enumerate().all(|(i, &s)| m.heap.string(s).unwrap().len() == if i % 2 == 0 { i } else { LARGE_BYTES + i }));
+        }
+        for i in 0..encs.len() {
+            m.heap.with_string(m.roots[i], |b| b.push(0xff));
+        }
+        m.collect();
+        assert_eq!(tags(&m), encs.iter().map(|&e| (e, false, false)).collect::<Vec<_>>());
+    }
+}
+
 #[test]
 fn checks_only_for_fresh_ranges() {
     // `FreshRanges` installs a process-wide handler: only the children of the fault tests do.
