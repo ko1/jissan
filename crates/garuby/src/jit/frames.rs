@@ -18,7 +18,7 @@ impl Vm<'_> {
             list(s.args.start, s.args.len, read);
             match s.block {
                 SiteBlock::None => {}
-                SiteBlock::Literal(_, r) | SiteBlock::Pass(r) | SiteBlock::Forward(r) | SiteBlock::PassRefined(r) => read(r),
+                SiteBlock::Literal(_, r) | SiteBlock::Pass(r) | SiteBlock::Forward(r) => read(r),
             }
         };
         match op.unfused() {

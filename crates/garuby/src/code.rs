@@ -260,8 +260,6 @@ pub enum SiteBlock {
     Pass(u32),
     /// `f(...)`: as `Pass` (`BlockArg::Forward`).
     Forward(u32),
-    /// `BlockArg::PassRefined`.
-    PassRefined(u32),
 }
 
 impl SiteBlock {
@@ -271,7 +269,6 @@ impl SiteBlock {
             BlockArg::Literal(f, env) => SiteBlock::Literal(f, env.0),
             BlockArg::Pass(v) => SiteBlock::Pass(v.0),
             BlockArg::Forward(v) => SiteBlock::Forward(v.0),
-            BlockArg::PassRefined(v) => SiteBlock::PassRefined(v.0),
         }
     }
 }
@@ -1221,7 +1218,7 @@ fn lone_splats(f: &Func<Insn>) -> Vec<bool> {
             f.inst_uses(inst, &mut count);
             // Not with `&b`: its `to_proc` runs before the call and may change the Array.
             if let Insn::Send { args, splat: true, kw: false, block, .. } = inst
-                && !matches!(block, BlockArg::Pass(_) | BlockArg::Forward(_) | BlockArg::PassRefined(_))
+                && !matches!(block, BlockArg::Pass(_) | BlockArg::Forward(_))
                 && let [a] = args.get(&f.pool)
             {
                 lone[a.0 as usize] = true;

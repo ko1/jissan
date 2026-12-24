@@ -3999,7 +3999,7 @@ impl<'p> Vm<'p> {
             let Some((&recv, rest)) = args.split_first() else { return err(ClassId::ARGUMENT_ERROR, "no receiver given") };
             let rest = rest.to_vec();
             if self.refine.is_some() {
-                return self.call_refined_sym(br.cref, recv, name, &rest, kw, top).map(Some);
+                return self.call_refined_sym(br.cref, br.home == 1, recv, name, &rest, kw, top).map(Some);
             }
             return self.send_kw(recv, name, &rest, NO_BLOCK, kw, top).map(Some);
         }
@@ -4240,7 +4240,7 @@ impl<'p> Vm<'p> {
     fn push_passed_block(&mut self, v: Value) -> Result<Blk> {
         let b = match v.kind() {
             Kind::Nil => return Ok(NO_BLOCK),
-            Kind::Symbol(s) => BlockRef { func: FuncId(u32::MAX), self_v: Value::NIL, env: Value::NIL, outer: NO_BLOCK, home: 0, method: None, cref: 0, lambda: true, sym: Some(s), brk: NO_BLOCK },
+            Kind::Symbol(s) => BlockRef { func: FuncId(u32::MAX), self_v: Value::NIL, env: Value::NIL, outer: NO_BLOCK, home: 0, method: None, cref: self.pass_scope(), lambda: true, sym: Some(s), brk: NO_BLOCK },
             _ => match self.proc_data(v) {
                 Some(p) => return Ok(self.push_proc(&p)),
                 None => return Ok(TO_PROC),
@@ -4255,12 +4255,7 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     fn push_to_proc(&mut self, v: Value, recv: Value, top: usize) -> Result<(Blk, Value)> {
-        let m = self.lookup(self.class_of(v), intern("to_proc"));
-        self.push_to_proc_by(m, v, recv, top)
-    }
-
-    /// `push_to_proc` by the method `m`.
-    fn push_to_proc_by(&mut self, m: Option<Method>, v: Value, recv: Value, top: usize) -> Result<(Blk, Value)> {
+        let m = self.lookup_here(self.class_of(v), intern("to_proc")).map(|e| e.0);
         let class = self.class_name(self.real_class(self.class_of(v))).to_string();
         self.push_root(recv);
         let p = match m {
@@ -4337,11 +4332,6 @@ impl<'p> Vm<'p> {
                     }
                     h => h,
                 };
-                (h, h != NO_BLOCK)
-            }
-            SiteBlock::PassRefined(r) => {
-                let (h, r) = self.push_refined_pass(self.ec.regs[base + r as usize], recv, top)?;
-                recv = r;
                 (h, h != NO_BLOCK)
             }
             SiteBlock::None => (pass, false),

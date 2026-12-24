@@ -260,8 +260,7 @@ fn names_using(n: &Node, pr: &ParseResult, deep: bool) -> bool {
 }
 
 /// Rewrites `f`, a function in a scope with refinements (docs/refinements.md): every call is a
-/// `send` that looks the method up with them (no `opt_*`), the `to_s` of an interpolation and the
-/// `to_proc` of `&x` too.
+/// `send` that looks the method up with them (no `opt_*`), the `to_s` of an interpolation too.
 fn refine_func(f: &mut Func<Insn>, ncaches: &mut u32) {
     let Func { blocks, pool, num_values, .. } = f;
     let mut send = |dst, recv, mid, args: &[Value], cache, fcall, refined| {
@@ -278,17 +277,7 @@ fn refine_func(f: &mut Func<Insn>, ncaches: &mut u32) {
     });
     for i in insts {
         match i {
-            Insn::Send { block, refined, .. } => {
-                *refined = true;
-                if let BlockArg::Pass(v) = *block {
-                    *block = BlockArg::PassRefined(v);
-                }
-            }
-            Insn::Super { block, .. } => {
-                if let BlockArg::Pass(v) = *block {
-                    *block = BlockArg::PassRefined(v);
-                }
-            }
+            Insn::Send { refined, .. } => *refined = true,
             Insn::Binary { op, dst, recv, arg, cache, fcall } => *i = send(*dst, *recv, op.sym(), &[*arg], *cache, *fcall, true),
             Insn::Aset { recv, idx, val, cache, fcall } => {
                 *num_values += 1;

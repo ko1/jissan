@@ -10,7 +10,7 @@
 use super::{Args, BUILTIN, Blk, BlockRef, Builtin, Cref, EVAL_SCOPE, Method, Missing, NO_BLOCK, Result, Visibility, Vm, err};
 use crate::code::SendSite;
 use crate::heap::{MethodData, ProcData};
-use crate::insn::{BinaryOp, FuncId, FxMap, Sym, TO_S, intern};
+use crate::insn::{FuncId, FxMap, Sym, TO_S, intern};
 use crate::value::{ClassId, Kind, Value};
 use std::collections::HashMap;
 
@@ -56,7 +56,6 @@ struct Found {
 /// The entries of `Refine::cache` (a power of two).
 const CACHE: usize = 256;
 
-#[derive(Default)]
 pub(crate) struct Refine {
     /// The functions compiled for a scope with refinements; true: with a `using` of its own.
     funcs: FxMap<u32, bool>,
@@ -75,6 +74,8 @@ pub(crate) struct Refine {
     func_copies: FxMap<u32, FuncId>,
     /// The functions of the `Proc#refined`s made, each in its scope; the scope without it.
     procs: FxMap<(u32, Cref), Cref>,
+    /// The names `asks_caller` looks at.
+    asking: [Sym; 8],
     /// `Kernel#__refined_to_s` is there.
     helper: bool,
 }
@@ -82,7 +83,20 @@ pub(crate) struct Refine {
 impl Refine {
     fn new() -> Self {
         let empty = Found { serial: 0, set: 0, class: ClassId::OBJECT, name: Sym(0), entry: None };
-        Refine { sets: vec![Vec::new()], cache: vec![empty; CACHE], ..Default::default() }
+        Refine {
+            funcs: FxMap::default(),
+            sets: vec![Vec::new()],
+            set_index: HashMap::new(),
+            scopes: FxMap::default(),
+            copies: FxMap::default(),
+            of_module: FxMap::default(),
+            info: FxMap::default(),
+            cache: vec![empty; CACHE],
+            func_copies: FxMap::default(),
+            procs: FxMap::default(),
+            asking: ["send", "__send__", "public_send", "respond_to?", "method", "instance_method", "inject", "reduce"].map(intern),
+            helper: false,
+        }
     }
 
     fn set_id(&mut self, layers: Vec<Layer>) -> SetId {
@@ -490,34 +504,32 @@ impl<'p> Vm<'p> {
         self.run()
     }
 
-    /// `&v` in a scope with refinements: `&:name` calls the refined method, and `v.to_proc` may be one.
+    /// The scope whose refinements the call of a `&:name` written in the frame running sees (0: none).
+    #[inline]
+    pub(super) fn pass_scope(&mut self) -> Cref { if self.refine.is_none() { 0 } else { self.pass_scope_refined() } }
+
     #[cold]
     #[inline(never)]
-    pub(super) fn push_refined_pass(&mut self, v: Value, recv: Value, top: usize) -> Result<(Blk, Value)> {
-        let h = self.push_passed_block(v)?;
-        if h == super::TO_PROC {
-            let m = self.lookup_here(self.class_of(v), intern("to_proc")).map(|e| e.0);
-            return self.push_to_proc_by(m, v, recv, top);
-        }
-        if matches!(v.kind(), Kind::Symbol(_)) {
-            let cref = self.snapshot(self.cur().cref);
-            self.ec.blocks[h as usize].cref = if self.refine_set(cref) == 0 { 0 } else { cref };
-        }
-        Ok((h, recv))
+    fn pass_scope_refined(&mut self) -> Cref {
+        let cref = self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0).map_or(0, |f| f.cref);
+        let cref = self.snapshot(cref);
+        if self.refine_set(cref) == 0 { 0 } else { cref }
     }
 
     /// The call of a `&:name` block with the refinements of the scope it was written in; of one
     /// made by `Symbol#to_proc`, or written where there are none, with those of its caller.
+    /// `plain_first`: only if there is no plain method (`inject`).
     #[cold]
     #[inline(never)]
-    pub(super) fn call_refined_sym(&mut self, cref: Cref, recv: Value, name: Sym, args: &[Value], kw: bool, top: usize) -> Result {
+    pub(super) fn call_refined_sym(&mut self, cref: Cref, plain_first: bool, recv: Value, name: Sym, args: &[Value], kw: bool, top: usize) -> Result {
         let internal = |f: &super::Frame| self.files[self.codes[f.func.0 as usize].file as usize].starts_with("<internal:");
         let cref = match cref {
             0 => self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0 && !internal(f)).map_or(0, |f| f.cref),
             c => c,
         };
-        let set = self.refine_set(cref);
-        match self.lookup_refined(self.class_of(recv), name, set) {
+        let class = self.class_of(recv);
+        let set = if plain_first && self.lookup(class, name).is_some() { 0 } else { self.refine_set(cref) };
+        match self.lookup_refined(class, name, set) {
             Some((m, ..)) => self.call_kw(m, recv, args, NO_BLOCK, kw, top),
             None => self.method_missing(recv, name, args, NO_BLOCK, kw, top, Missing::NoEntry),
         }
@@ -691,10 +703,11 @@ impl<'p> Vm<'p> {
 /// does it with those of its caller.  (`send` has the name `public_send` here: `Vm::is_send` would
 /// make it a plain call of the method named.)
 fn asks_caller(vm: &Vm, m: Method) -> Method {
+    let asking = |mid: Sym| vm.refine.as_ref().is_some_and(|t| t.asking.contains(&mid));
     let (n, owner, mid) = match m {
-        Method::Builtin(_, n, owner, mid) => (n, owner, mid),
-        // `inject(:name)` (in Ruby here) sends as `send` does.
-        Method::Func(_, owner, mid, _) if matches!(mid.name().as_str(), "inject" | "reduce") && !vm.user_defined(owner, mid) => return Method::Builtin(inject, -1, owner, mid),
+        Method::Builtin(_, n, owner, mid) if asking(mid) => (n, owner, mid),
+        // (in Ruby here)
+        Method::Func(_, owner, mid, _) if asking(mid) && matches!(mid.name().as_str(), "inject" | "reduce") && !vm.user_defined(owner, mid) => return Method::Builtin(inject, -1, owner, mid),
         _ => return m,
     };
     let name = mid.name();
@@ -736,27 +749,27 @@ fn send(vm: &mut Vm, a: Args, private: bool) -> Result {
     }
 }
 
-/// `inject([init,] :name)`: with the block `&:name` of the caller's scope.
+/// `inject([init,] :name)`: a name the value has no method of is looked up with the caller's
+/// refinements (CRuby's rb_funcallv_public); a String always is (rb_f_send).
 fn inject(vm: &mut Vm, a: Args) -> Result {
     let recv = vm.recv(&a);
     let mid = vm.cur().method.1;
     let Some(m) = vm.lookup(vm.class_of(recv), mid) else { unreachable!("inject called a method that is not there") };
     let mut args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
-    // (the sum of an Array's Integers is not sent: ary_inject_op)
-    let sums = |vm: &Vm, op: Sym| op == BinaryOp::Plus.sym() && vm.array(recv).is_some_and(|x| if a.argc == 2 { args[0].is_fixnum() } else { x.first().is_some_and(|v| v.is_fixnum()) });
-    match args.last().map(|v| v.kind()) {
-        Some(Kind::Symbol(op)) if a.blk == NO_BLOCK && a.argc <= 2 && !sums(vm, op) => {
-            let here = vm.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0).map_or(0, |f| f.cref);
-            let cref = vm.snapshot(here);
-            let h = vm.push_passed_block(args[a.argc - 1])?;
-            vm.ec.blocks[h as usize].cref = cref;
+    if a.blk == NO_BLOCK && (1..=2).contains(&a.argc) {
+        let name = args[a.argc - 1];
+        let symbol = matches!(name.kind(), Kind::Symbol(_));
+        if symbol || vm.string_bytes(name).is_some() {
+            let op = vm.name_arg(&a, a.argc - 1)?;
+            let h = vm.push_passed_block(Value::symbol(op))?;
+            vm.ec.blocks[h as usize].home = symbol as u64;
             args.pop();
             let v = vm.call(m, recv, &args, h, a.top());
             vm.ec.blocks.truncate(h as usize);
-            v
+            return v;
         }
-        _ => vm.call_kw(m, recv, &args, a.blk, a.kw, a.top()),
     }
+    vm.call_kw(m, recv, &args, a.blk, a.kw, a.top())
 }
 
 fn respond_to(vm: &mut Vm, a: Args) -> Result {
