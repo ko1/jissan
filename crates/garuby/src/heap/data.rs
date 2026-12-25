@@ -286,3 +286,15 @@ impl External for ExceptionData {
     }
     fn bytes(&self) -> usize { self.msg.capacity() + self.backtrace.capacity() * size_of::<Place>() }
 }
+
+/// An IO (a File, a pipe, `STDIN`): its fd and buffers are Rust values the object owns; the fd is
+/// closed when the object is not copied (`Drop` of `IoData`).  It holds no references.
+impl External for crate::io::IoData {
+    const KIND: Kind = Kind::Io;
+    fn trace(&mut self, _: &mut dyn FnMut(&mut Value)) {}
+    fn bytes(&self) -> usize { crate::io::IoData::bytes(self) }
+}
+
+impl Pending for crate::io::IoData {
+    fn trace(&mut self, _: &mut dyn FnMut(&mut Value)) {}
+}

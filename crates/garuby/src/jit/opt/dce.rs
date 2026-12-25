@@ -14,6 +14,7 @@ pub fn run(k: &mut Kfunc) -> u32 {
     let mut removed = 0;
     loop {
         let mut uses = vec![0u32; k.f.num_values as usize];
+        k.f.clears.iter().for_each(|v| uses[v.index()] += 1);
         for b in &k.f.blocks {
             b.insts.iter().for_each(|i| k.f.inst_uses(i, &mut |v| uses[v.index()] += 1));
             k.f.term_uses(&b.term, &mut |v| uses[v.index()] += 1);

@@ -607,6 +607,12 @@ Things that follow:
 * a side exit that must box (stage 5) stores the heap values first, then allocates
   (`Vm::jit_exit_box`: after all the words are in the frame, and each Float is in its
   register before the next is made; docs/jit-opt.md 8);
+* **a variable of the program keeps its object** until it is assigned again (io-2; design.md 6.6, 6), also when
+  nothing reads it any more.  Its register is lent to no other value; what is left for machine code is a value that never
+  got there (a native call's): each such value is stored once, where it is made (`stays`, lower.rs), unless it is no
+    reference for sure or nothing in the body collects.  An inlined callee has no frame until an exit or a `Finish` makes
+  it: its snapshots, and `After` for the frames under it, name what its variables have there too (`held::at_points`),
+  with a parameter where two ways bring different values (`held::joined`, for clones only);
 * **liveness-based root maps** (design.md 7.3, docs/gc.md "Not yet") are an optimization on
   top, for the interpreter as much as for the JIT: with a map (pc -> live registers) per call
   site, frames need no nil-fill (6 of 52.5 instructions in the model; 8 fixed stores in

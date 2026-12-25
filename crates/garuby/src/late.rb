@@ -283,42 +283,6 @@ class Numeric
   def to_int = to_i
 end
 
-module Process
-  class Status
-    SIGNALS = {1 => "HUP", 2 => "INT", 3 => "QUIT", 4 => "ILL", 6 => "ABRT", 8 => "FPE", 9 => "KILL", 11 => "SEGV", 13 => "PIPE", 14 => "ALRM", 15 => "TERM", 10 => "USR1", 12 => "USR2"}
-    attr_reader :pid
-    def initialize(pid, raw) = (@pid = pid; @raw = raw)
-    def to_i = @raw
-    def exited? = (@raw & 0x7f) == 0
-    def signaled? = (@raw & 0x7f) != 0 && (@raw & 0x7f) != 0x7f
-    def exitstatus = exited? ? (@raw >> 8) & 0xff : nil
-    def termsig = signaled? ? @raw & 0x7f : nil
-    def success? = exited? ? exitstatus == 0 : nil
-    def coredump? = signaled? && (@raw & 0x80) != 0
-    def ==(o) = o.is_a?(Status) ? @raw == o.to_i : @raw == o
-    def to_s
-      s = "pid #{@pid}"
-      if exited?
-        s << " exit #{exitstatus}"
-      elsif signaled?
-        s << " SIG#{SIGNALS[termsig] || termsig} (signal #{termsig})"
-        s << " (core dumped)" if coredump?
-      end
-      s
-    end
-    def inspect = "#<Process::Status: #{to_s}>"
-  end
-end
-
-module Kernel
-  private def `(cmd)
-    r = __xsh(cmd)
-    raise Errno.__class_of(r).new(cmd) if r.is_a?(Integer)
-    __set_status(r[2] && Process::Status.new(r[1], r[2]))
-    r[0]
-  end
-end
-
 module Kernel
   # clone(freeze: nil): keeps the frozen state unless freeze: says otherwise.
   def clone(freeze: nil)

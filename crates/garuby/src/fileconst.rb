@@ -8,5 +8,6 @@ class File < IO
 end
 class IO
   include File::Constants
+  READABLE = 1; PRIORITY = 2; WRITABLE = 4
   SEEK_SET = 0; SEEK_CUR = 1; SEEK_END = 2; SEEK_DATA = 3; SEEK_HOLE = 4
 end

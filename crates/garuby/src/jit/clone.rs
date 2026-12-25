@@ -250,7 +250,11 @@ impl Vm<'_> {
             sites.consts = self.jit_const_sites(c.func, lex.cref, code);
             sites.scope = lex.guard.map(|b| (lex.cref, b));
         }
-        let Ok((mut k, _)) = build::build(f, map, code, &self.jit.profile, &sites, made > 1, true, false, None) else { return Err("not built") };
+        let make = |f: &bassan::Func<crate::insn::Insn>, map: &crate::code::LowerMap| build::build(f, map, code, &self.jit.profile, &sites, made > 1, true, false, None);
+        let mut k = match make(f, map) {
+            Err(e) if e == crate::held::ONE_WAY => crate::held::joined(f, map).and_then(|(f, map)| make(&f, &map).ok()),
+            r => r.ok(),
+        }.ok_or("not built")?.0;
         if !inline::cut(&mut k) || k.f.blocks[0].insts.iter().any(|i| matches!(i, Kassan::Bail { .. })) {
             return Err("an op with no form in line");
         }

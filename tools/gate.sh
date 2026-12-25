@@ -136,6 +136,9 @@ st_rbcheck() {
     # no signal comes, but every place where one could be taken goes its slow way (docs/interrupts.md 7)
     echo "$G $f GARUBY_INT_STRESS=1000000007"
     echo "$G $f GARUBY_INT_STRESS=1000000007 GARUBY_JIT=1 GARUBY_JIT_THRESHOLD=3"
+    # does each variable keep its object (crates/garuby/src/locals.rs)
+    echo "$G $f GARUBY_CHECK_LOCALS=1 GARUBY_GC_THRESHOLD_MIN=4096"
+    echo "$G $f GARUBY_CHECK_LOCALS=1 GARUBY_GC_STRESS=7"
   done | run_rb "$D/out/rbcheck.txt"
 }
 st_gcbuild() {
@@ -162,7 +165,7 @@ st_gcmodes() {
     for t in 1 30; do echo "$G $f GARUBY_JIT=1 GARUBY_JIT_THRESHOLD=$t GARUBY_GC_THRESHOLD_MIN=4096 GARUBY_GC_POISON=1"; done
     # 300 s are not enough for it on the checking build (2026-12-24); it runs in the lines above and in cargo test
     case $f in */jit_array_leaf.rb) continue;; esac
-    echo "$c $f GARUBY_GC_STRESS=1 GARUBY_GC_STRESS_CALLS=1 GARUBY_GC_BACKING=fresh-ranges"
+    echo "$c $f GARUBY_GC_STRESS=1 GARUBY_GC_STRESS_CALLS=1 GARUBY_GC_BACKING=fresh-ranges GARUBY_CHECK_LOCALS=1"
     for t in 1 30; do
       echo "$c $f GARUBY_JIT=1 GARUBY_JIT_THRESHOLD=$t GARUBY_GC_STRESS=1 GARUBY_GC_STRESS_CALLS=1 GARUBY_GC_BACKING=fresh-ranges"
       echo "$c $f GARUBY_JIT=1 GARUBY_JIT_THRESHOLD=$t GARUBY_GC_THRESHOLD_MIN=4096 GARUBY_GC_STRESS_CALLS=1"
@@ -235,7 +238,7 @@ st_mt-jit1()      { mt jit1 15 known-hangs.list GARUBY_JIT=1 GARUBY_JIT_THRESHOL
 st_mt-jit30()     { mt jit30 15 known-hangs.list GARUBY_JIT=1 GARUBY_JIT_CHECK=1; }
 st_mt-exit()      { mt exit 15 known-hangs.list GARUBY_JIT=1 GARUBY_JIT_THRESHOLD=1 GARUBY_JIT_EXIT_STRESS=3; }
 st_mt-jitnoopt()  { mt jitnoopt 15 known-hangs.list GARUBY_JIT=1 GARUBY_JIT_THRESHOLD=1 GARUBY_NO_OPT=1; }
-st_mt-stress()    { mt stress 120 known-hangs-stress.list GARUBY_GC_STRESS=1 GARUBY_GC_QUIET=1; }
+st_mt-stress()    { mt stress 120 known-hangs-stress.list GARUBY_GC_STRESS=1 GARUBY_GC_QUIET=1 GARUBY_CHECK_LOCALS=1; }
 st_mt-jitstress() { mt jitstress 120 known-hangs-stress.list GARUBY_GC_STRESS=1 GARUBY_GC_QUIET=1 GARUBY_JIT=1 GARUBY_JIT_THRESHOLD=1; }
 # CRuby's own tests (tools/upstream): per file against tools/upstream/baseline/<kind>.tsv, which says the CRuby revision its
 # sources are of; run.rb takes the sources of that revision, so a CRuby of another day does not move them.

@@ -193,6 +193,10 @@ impl Vm<'_> {
     /// The signal that an uncaught exception ends the process with.
     /// With it: is the exception reported?  (All but a plain SignalException, as CRuby's exiting_split.)
     pub(super) fn exit_signal(&self, e: &RubyError) -> Option<(i32, bool)> {
+        if self.classes[e.class.0 as usize].name == super::EPIPE {
+            let v = e.exception_obj().map(|o| self.get_ivar(o, intern("signo"))).filter(|v| v.is_fixnum());
+            return v.map(|v| v.as_fixnum() as i32).or(e.ends_by()).map(|n| (n, false));
+        }
         let class = const_class(self, ClassId::OBJECT, "SignalException").filter(|_| self.ext_loaded)?;
         if e.jump.is_some() || !self.subclass_of(e.class, class) {
             return None;
@@ -356,7 +360,6 @@ fn kill(vm: &mut Vm, a: Args) -> Result {
         }
     } else { number(vm, sig, true, false, a.top())? };
     let (group, n) = (n < 0, n.saturating_abs());
-    vm.flush_out();
     for i in 1..a.argc {
         let pid = vm.arg(&a, i);
         if !pid.is_fixnum() {
@@ -453,19 +456,8 @@ pub(crate) fn define(vm: &mut Vm) {
             let shown = if secs.is_nan() { "NaN".to_string() } else if secs.is_infinite() { "Inf".to_string() } else { format!("{secs:.6}") };
             return err(ClassId::RANGE_ERROR, format!("{shown} out of Time range"));
         }
-        vm.flush_out();
         let t = std::time::Instant::now();
-        let all = secs.map(|s| std::time::Duration::from_secs_f64(s.clamp(0.0, 1e9)));
-        loop {
-            let left = all.map(|d| d.saturating_sub(t.elapsed()));
-            if interrupt::came() {
-                vm.check_ints_at(a.top())?;
-            } else if left.is_some_and(|d| d.is_zero()) {
-                break;
-            } else {
-                signal_os::sleep(left);
-            }
-        }
+        vm.blop_sleep(secs.map(|s| std::time::Duration::from_secs_f64(s.clamp(0.0, 1e9))), a.top())?;
         Ok(Value::fixnum(t.elapsed().as_secs_f64().round() as i64).unwrap())
     });
 }

@@ -317,7 +317,7 @@ class StringIO
     end
     return "" if limit == 0
     if @pos >= @string.bytesize
-      $_ = nil
+      __set_last_line(nil)
       return nil
     end
     all = @string.bytes
@@ -356,7 +356,7 @@ class StringIO
         line = line.delete_suffix(sep)
       end
     end
-    $_ = line
+    __set_last_line(line)
   end
 
   def readline(*args, **kw) = gets(*args, **kw) || raise(EOFError, "end of file reached")

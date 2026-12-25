@@ -1,0 +1,248 @@
+-- dup_position
+"A\n"
+"B\n"
+4
+2
+"a"
+"C\n"
+false
+nil
+-- clone_position
+"A\n"
+"B\n"
+-- dup_append
+"xxyyzz"
+-- close_in_block
+3
+"A\n"
+"x"
+true
+[1]
+true
+8
+true
+nil
+nil
+-- ops_after_close
+read IOError: closed stream
+gets IOError: closed stream
+getc IOError: closed stream
+getbyte IOError: closed stream
+readline IOError: closed stream
+eof? IOError: closed stream
+pos IOError: closed stream
+rewind IOError: closed stream
+fileno IOError: closed stream
+sync IOError: closed stream
+flush IOError: closed stream
+fsync IOError: closed stream
+stat IOError: closed stream
+lineno IOError: closed stream
+tty? IOError: closed stream
+pid IOError: closed stream
+binmode IOError: closed stream
+external_encoding #<Encoding:UTF-8>
+autoclose? IOError: closed stream
+close_on_exec? IOError: closed stream
+to_io #<File:a (closed)>
+path "a"
+inspect "#<File:a (closed)>"
+closed? true
+close nil
+size IOError: closed stream
+close_read nil
+close_write nil
+readlines IOError: closed stream
+each_line IOError: closed stream
+each_byte IOError: closed stream
+each_char IOError: closed stream
+mtime IOError: closed stream
+IOError: closed stream
+IOError: closed stream
+IOError: closed stream
+IOError: closed stream
+IOError: closed stream
+IOError: closed stream
+IOError: closed stream
+IOError: closed stream
+IOError: closed stream
+IOError: closed stream
+IOError: closed stream
+IOError: closed stream
+IOError: closed stream
+-- wrong_direction
+IOError: not opened for writing
+IOError: not opened for writing
+IOError: not opened for writing
+IOError: not opened for writing
+IOError: closing non-duplex IO for writing
+nil
+true
+IOError: not opened for reading
+IOError: not opened for reading
+IOError: not opened for reading
+IOError: not opened for reading
+IOError: not opened for reading
+IOError: closing non-duplex IO for reading
+nil
+true
+"A\n"
+-- reopen_path
+1
+"1\n"
+2
+true
+"b"
+"zz"
+-- reopen_missing
+Errno::ENOENT: No such file or directory @ rb_sysopen - nope
+false
+"A\n"
+-- reopen_io
+File
+"1\n"
+-- autoclose_false
+"A\n"
+false
+IO
+-- copy_stream_header
+4
+10
+"HEADERbody"
+-- neg_limit_loop
+"b\n"
+"cd\n"
+-- exist_then_removed
+false
+-- popen_deadlock_two
+"x\n"
+true
+-- filetest
+true
+1
+false
+NoMethodError
+File::Stat
+UnboundMethod
+-- include_enum
+["1\n", "2\n", "3\n"]
+3
+[3, 1, 2]
+[]
+["3\n", "1\n"]
+"2\n"
+false
+nil
+-- each_enum
+"3\n"
+"1\n"
+"2\n"
+StopIteration
+[[0, "3\n"], [1, "1\n"], [2, "2\n"]]
+nil
+"3"
+"#<Enumerator: File:foreach(\"a\")>"
+"#<Enumerator: #<File:a>:each_line(chomp: true)>"
+"#<Enumerator: #<File:a>:each_byte>"
+-- select_waits
+true
+true
+-- pipe_wait
+true
+-- nonblock_first
+"aaaa"
+-- close_read_popen
+"abc"
+-- utime_fifo
+1
+9
+-- lutime
+77
+5
+-- dir_glob_utf
+["あ.rb", "い.rb"]
+["あ.rb", "い.rb"]
+["ab.rb"]
+["あ.rb", "い.rb"]
+-- glob_symlink_loop
+["d", "d/f", "d/self"]
+["d/f"]
+["d/self/f"]
+["d/self/f", "d/self/self"]
+-- stat2
+true
+true
+false
+false
+true
+3
+true
+true
+false
+true
+true
+false
+[:exist?, nil, TypeError, "no implicit conversion of nil into String"]
+[:file?, nil, TypeError, "no implicit conversion of nil into String"]
+[:size, nil, TypeError, "no implicit conversion of nil into String"]
+[:stat, nil, TypeError, "no implicit conversion of nil into String"]
+[:basename, nil, TypeError, "no implicit conversion of nil into String"]
+[:dirname, nil, TypeError, "no implicit conversion of nil into String"]
+[:extname, nil, TypeError, "no implicit conversion of nil into String"]
+[:join, nil, TypeError, "no implicit conversion of nil into String"]
+[:exist?, 3, TypeError, "no implicit conversion of Integer into String"]
+[:file?, 3, TypeError, "no implicit conversion of Integer into String"]
+[:size, 3, TypeError, "no implicit conversion of Integer into String"]
+[:stat, 3, TypeError, "no implicit conversion of Integer into String"]
+[:basename, 3, TypeError, "no implicit conversion of Integer into String"]
+[:dirname, 3, TypeError, "no implicit conversion of Integer into String"]
+[:extname, 3, TypeError, "no implicit conversion of Integer into String"]
+[:join, 3, TypeError, "no implicit conversion of Integer into String"]
+[:exist?, :a, TypeError, "no implicit conversion of Symbol into String"]
+[:file?, :a, TypeError, "no implicit conversion of Symbol into String"]
+[:size, :a, TypeError, "no implicit conversion of Symbol into String"]
+[:stat, :a, TypeError, "no implicit conversion of Symbol into String"]
+[:basename, :a, TypeError, "no implicit conversion of Symbol into String"]
+[:dirname, :a, TypeError, "no implicit conversion of Symbol into String"]
+[:extname, :a, TypeError, "no implicit conversion of Symbol into String"]
+[:join, :a, TypeError, "no implicit conversion of Symbol into String"]
+"#<File::Stat dev, ino, mode, nlink, uid, gid, rdev, size, blksize, blocks, atime, mtime, ctime"
+-- utime2
+1
+5
+1
+9
+true
+123456789
+-- file_copy_mtime
+true
+-- eof_truncate
+true
+nil
+-- pread_keeps
+"Z2"
+EOFError
+4
+-- pwrite_append
+"abcdefg"
+-- bom
+"abc\n"
+7
+"é"
+4
+4
+-- dup_flags
+true
+true
+"a"
+false
+true
+-- writev
+3
+0
+"ab3"
+-- system_env
+bar:
+true
+TypeError
+TypeError

@@ -1,0 +1,20 @@
+none: nil
+set: 1
+inherit: 1
+child set not visible: 3
+storage nil: nil
+storage hash: [nil, 5]
+storage bad: TypeError: storage must be a hash
+storage str key: TypeError: wrong argument type String (expected Symbol)
+copy at new: 1
+storage: {a: 9}
+storage other: ArgumentError: Fiber storage can only be accessed from the Fiber it belongs to
+storage=: [1, nil]
+storage= bad: TypeError: wrong argument type String (expected Symbol)
+storage= nil: nil
+nil val: {}
+key type: nil
+no block: ArgumentError: tried to create Proc object without a block
+backref: nil
+nested: 3
+many: 19900

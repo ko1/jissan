@@ -1,0 +1,55 @@
+true
+[3, false, nil]
+"#<Process::Status: pid N SIGKILL (signal 9)>"
+nil
+4
+Errno::ECHILD
+"out\n"
+"err\n"
+"out\nerr\n"
+"out\nerr\n"
+"out\nerr\nmore\n"
+out
+"seven\na\n"
+/
+x
+.
+true
+nil
+true
+true
+"seen\n"
+".\n"
+my name
+a b *
+true
+true
+nil
+127
+false
+[ArgumentError, "wrong exec option symbol: foo"]
+[ArgumentError, "wrong exec redirect symbol: foo"]
+[ArgumentError, "negative file descriptor"]
+[Errno::EBADF, "Bad file descriptor - dup2"]
+[Errno::ENOENT, "No such file or directory - /no/x"]
+[Errno::ENOENT, "No such file or directory - /no"]
+[ArgumentError, "environment name contains a equal : A="]
+[ArgumentError, "string contains null byte"]
+[Errno::ENOENT, "No such file or directory - "]
+"x\n"
+nil
+[0, true, nil]
+to cat
+"out\n"
+8
+[2, false, nil]
+300000
+"Command failed with exit 2: exit 2"
+before child
+"yyyyy\n"
+Process::Status
+5
+Float
+Integer
+true
+:no_zombie_is_waited_for

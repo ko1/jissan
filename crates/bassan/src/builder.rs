@@ -11,8 +11,8 @@
 //! that continues there if it raises.  In the handler a variable has the value it had at the
 //! instruction that raised.
 
-use crate::{ArgList, Block, BlockData, Edge, Func, Inst, Term, Value};
-use std::collections::HashMap;
+use crate::{ArgList, Assign, Block, BlockData, Edge, Func, Inst, Term, Value};
+use std::collections::{HashMap, HashSet};
 
 /// A mutable variable of the source program (or a compiler temporary that crosses blocks).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -81,12 +81,14 @@ pub struct Builder<I: Inst> {
     next_value: u32,
     cur: Block,
     line: u32,
+    named_vars: HashSet<Var>,
+    assigns: Vec<(Block, usize, Var, Value)>,
 }
 
 impl<I: Inst> Builder<I> {
     /// Starts a function with `nparams` arguments, positioned in its (sealed) entry block.
     pub fn new(name: &str, nparams: usize) -> Self {
-        let mut b = Builder { name: name.to_string(), blocks: vec![BBlock::new()], pool: Vec::new(), next_value: 0, cur: Block(0), line: 0 };
+        let mut b = Builder { name: name.to_string(), blocks: vec![BBlock::new()], pool: Vec::new(), next_value: 0, cur: Block(0), line: 0, named_vars: HashSet::new(), assigns: Vec::new() };
         for _ in 0..nparams {
             let v = b.new_value();
             b.blocks[0].params.push(v);
@@ -166,7 +168,39 @@ impl<I: Inst> Builder<I> {
         ArgList { start, len: vals.len() as u32 }
     }
 
-    pub fn def_var(&mut self, var: Var, v: Value) { self.blocks[self.cur.index()].defs.insert(var, v); }
+    pub fn def_var(&mut self, var: Var, v: Value) {
+        self.assign(var, v);
+        self.blocks[self.cur.index()].defs.insert(var, v);
+    }
+
+    /// `var` is one of the program's: `Func::assigns` tells its values.
+    pub fn name_var(&mut self, var: Var) { self.named_vars.insert(var); }
+
+    fn assign(&mut self, var: Var, v: Value) {
+        if !self.named_vars.contains(&var) {
+            return;
+        }
+        // As early as nothing can tell: `a, b = nil, nil` writes `a` before it makes the second nil.
+        let insts = &self.blocks[self.cur.index()].insts;
+        let from = self.assigns.iter().rev().find(|a| a.0 == self.cur && a.2 == var).map_or(0, |a| a.1);
+        let quiet = |i: &I| {
+            let mut reads = i.arg_list().is_some();
+            i.operands(&mut |_| reads = true);
+            !reads && !i.can_raise() && i.def() != Some(v)
+        };
+        let mut at = insts.len();
+        while at > from && quiet(&insts[at - 1]) {
+            at -= 1;
+        }
+        self.assigns.push((self.cur, at, var, v));
+    }
+
+    /// `var` is the parameter `v` where `b` is entered.
+    fn enter(&mut self, b: Block, var: Var, v: Value) {
+        if self.named_vars.contains(&var) {
+            self.assigns.push((b, 0, var, v));
+        }
+    }
 
     pub fn use_var(&mut self, var: Var) -> Value { self.read(var, self.cur) }
 
@@ -214,6 +248,7 @@ impl<I: Inst> Builder<I> {
         let blk = &self.blocks[b.index()];
         let v = if !blk.sealed {
             let (v, idx) = self.new_param(b);
+            self.enter(b, var, v);
             self.blocks[b.index()].incomplete.push((var, idx));
             v
         } else if blk.preds.len() == 1 {
@@ -224,6 +259,7 @@ impl<I: Inst> Builder<I> {
             self.new_value() // unreachable block: any value will do, `finish` drops the block
         } else {
             let (v, idx) = self.new_param(b);
+            self.enter(b, var, v);
             self.blocks[b.index()].defs.insert(var, v); // breaks the cycle of a loop
             self.add_param_operands(b, var, idx);
             v
@@ -378,6 +414,8 @@ impl<I: Inst> Builder<I> {
             };
             blocks.push(BlockData { params, insts, term, lines: blk.lines });
         }
-        Func { name: self.name, blocks, pool, num_values: nv }
+        let mut assigns: Vec<Assign> = self.assigns.iter().filter(|a| reach[a.0.index()]).map(|&(b, at, var, v)| Assign { block: Block(bmap[b.index()]), at: at as u32, var: var.0, value: map(v) }).collect();
+        assigns.sort_by_key(|a| (a.block.0, a.at));
+        Func { name: self.name, blocks, pool, num_values: nv, assigns, clears: Vec::new() }
     }
 }
