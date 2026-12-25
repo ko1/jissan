@@ -46,5 +46,5 @@ GC.start; p maps.map { |x| x[keep[0]] }
 ts = 4.times.map { |t| Thread.new { m = ObjectSpace::WeakKeyMap.new; 300.times { |j| m["#{t}#{j}"] = j; Thread.pass if j % 50 == 0 }; m[x = "z"] = t; GC.start; m["z"] } }
 p ts.map(&:value)
 at_exit { puts "at_exit" }
-a = "a"; b = "b"
+a = "a"; b = "b"; HELD = [a, b]   # (held: else a collection between the end of the body and at_exit may end them first)
 ObjectSpace.define_finalizer(a, proc { puts "end a" }); ObjectSpace.define_finalizer(b, proc { puts "end b" })
