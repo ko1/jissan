@@ -799,6 +799,7 @@
 1 vm.rs run_toplevel: `since` run
 1 vm.rs send_kw: `args` call_kw
 1 vm.rs send_kw: `recv` call_kw
+1 vm.rs send_op_full: `c` run_pushed
 1 vm.rs send_op_full: `r` run_pushed
 1 vm.rs send_op_other: `c` run_pushed
 1 vm.rs send_op_other: `r` run_pushed
@@ -819,5 +820,7 @@
 1 vm.rs unwind: `fr` exception_value
 1 vm.rs unwind: `h` exception_value
 1 vm.rs yield_block_with: `h` invoke_block
-1 vm.rs yield_splat: `at` keyword_hash
+1 vm.rs yield_splat: `argv` new_array
+1 vm.rs yield_splat: `at` new_array
+1 vm.rs yield_splat: `marked` new_array
 1 vm.rs yield_under_kw: `br` invoke_block

@@ -25,7 +25,7 @@
 //! being allocated.  Rust code reads a heap value again from its register or root after a GC
 //! point.
 
-use crate::code::{ClassDef, Code, CodeRef, Op, SendSite, SiteBlock, code_ref};
+use crate::code::{ClassDef, Code, CodeRef, KwCode, Op, SendSite, SiteBlock, code_ref};
 use crate::compile::{CompileState, FuncInfo, Unit};
 use crate::enc::{CR_ASCII, CR_UNKNOWN, CR_VALID, Enc, Str, Tag};
 use crate::shape::{ShapeId, Shapes};
@@ -3457,7 +3457,7 @@ impl<'p> Vm<'p> {
     fn op_super(&mut self, s: SendSite, args: &[bassan::Value], base: usize, top: usize, dst: usize) -> Result<bool> {
         let r = self.ec.regs[base];
         let (m, holder) = self.find_super(r, self.cur().method(), self.super_place())?;
-        self.call_site_flags(m, r, args, s.block, self.real_blk(self.cur()), base, top, dst, s.splat, s.kw.get(), holder.flags())
+        self.call_site_flags(m, r, args, s.block, self.real_blk(self.cur()), base, top, dst, s.splat, s.kw, holder.flags())
     }
 
     /// The home a `return` in the block running leaves: its method's or lambda's frame, None if that
@@ -4383,6 +4383,11 @@ impl<'p> Vm<'p> {
                 {
                     p.at.1 = line;
                 }
+                // (a method of the core: in C there, whose place is its caller's)
+                let core = |at: (u32, u32)| self.files[at.0 as usize].starts_with("<internal:");
+                if core(p.at) && let Some(at) = e.backtrace.iter().map(|p| p.at).find(|at| !core(*at)) {
+                    e.backtrace[0].at = at;
+                }
             }
         }
         self.ec.frames.pop();
@@ -4470,7 +4475,7 @@ impl<'p> Vm<'p> {
                     return Err(e);
                 }
             },
-            m if flags & PUSHED == 0 && self.is_class_new(m) => {
+            m if self.is_class_new(m) && self.sends_new() => {
                 if let Some(r) = self.new_names(a, names) {
                     self.ec.regs[dst] = r?;
                     return Ok(Ok(false));
@@ -4479,6 +4484,15 @@ impl<'p> Vm<'p> {
             _ => {}
         }
         Ok(Err(self.collect_keywords(a, names)))
+    }
+
+    /// The op that runs is a send of `new` without a block: CRuby makes the object there, with no frame of
+    /// `Class#new` (`is_opt_new`); by `super`, an alias or with `&b` there is one, which `class_new` has.
+    fn sends_new(&self) -> bool {
+        let f = self.cur();
+        let Op::Send(_, _, site) = self.codes[f.func.0 as usize].ops[(f.pc as usize).saturating_sub(1)].get() else { return false };
+        let s = &self.sites[site as usize];
+        s.mid == crate::insn::NEW && matches!(s.block, SiteBlock::None)
     }
 
     /// The keywords `names` of a call laid out in the registers `a.at ..` as a Hash, its last argument.
@@ -5262,7 +5276,7 @@ impl<'p> Vm<'p> {
     /// pushed (true: `run` continues in it); anything else is called here.
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
-    fn call_site(&mut self, m: Method, recv: Value, args: &[bassan::Value], block: SiteBlock, pass: Blk, base: usize, top: usize, dst: usize, splat: bool, kw: Keywords) -> Result<bool> {
+    fn call_site(&mut self, m: Method, recv: Value, args: &[bassan::Value], block: SiteBlock, pass: Blk, base: usize, top: usize, dst: usize, splat: bool, kw: KwCode) -> Result<bool> {
         self.call_site_flags(m, recv, args, block, pass, base, top, dst, splat, kw, 0)
     }
 
@@ -5270,7 +5284,7 @@ impl<'p> Vm<'p> {
     /// it may have run to its end when this returns, `run_pushed`).
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
-    fn call_site_flags(&mut self, m: Method, mut recv: Value, args: &[bassan::Value], block: SiteBlock, pass: Blk, base: usize, top: usize, dst: usize, splat: bool, kw: Keywords, flags: u32) -> Result<bool> {
+    fn call_site_flags(&mut self, m: Method, mut recv: Value, args: &[bassan::Value], block: SiteBlock, pass: Blk, base: usize, top: usize, dst: usize, splat: bool, kw: KwCode, flags: u32) -> Result<bool> {
         let (blk, pushed) = match block {
             SiteBlock::Literal(func, env) => {
                 let fr = self.cur();
@@ -5303,7 +5317,7 @@ impl<'p> Vm<'p> {
                     self.ec.regs[top + 1 + i] = self.ec.regs[base + a.index()];
                 }
                 self.ec.regs[top] = recv;
-                Args { at: top, argc: args.len(), blk, kw: kw == Keywords::Hash }
+                Args { at: top, argc: args.len(), blk, kw: kw == KwCode::HASH }
             })
         };
         // Out of registers (SystemStackError): the block pushed above goes, as below.
@@ -5311,7 +5325,7 @@ impl<'p> Vm<'p> {
             self.ec.blocks.truncate(blk as usize);
         }
         let mut a = a?;
-        if let Keywords::Names(names) = kw {
+        if let Some(names) = kw.names() {
             match self.call_names(m, a, names, dst, if pushed { PUSHED } else { 0 } | flags)? {
                 Ok(entered) => return Ok(entered),
                 Err(hash) => a = hash,
@@ -5643,6 +5657,15 @@ impl<'p> Vm<'p> {
         true
     }
 
+    /// The block `h`, given one Array, takes its elements (`enter_block`, `block_args`), and has other than required parameters.
+    fn spreads_not_simply(&self, h: Blk) -> bool {
+        let Some(br) = self.ec.blocks.get(h as usize).filter(|b| b.sym.is_none() && !b.lambda) else { return false };
+        let code = &self.codes[br.func.0 as usize];
+        let nopt = code.nparams - code.nrequired - code.rest as u32 - code.nkw as u32 - code.block_param as u32;
+        let one_param = code.nrequired == 1 && code.npost == 0 && nopt == 0 && !code.rest;
+        code.nrequired != code.nparams && (code.nrequired > 0 || nopt > 1) && !one_param
+    }
+
     /// `yield *a` into register `dst`: the elements of an Array (`args`, as `Insn::Send`) are the arguments (an
     /// empty `**h` passes nothing).
     #[cold]
@@ -5650,11 +5673,16 @@ impl<'p> Vm<'p> {
     fn yield_splat(&mut self, args: &[bassan::Value], base: usize, kw: bool, blk: Blk, top: usize, dst: usize) -> Result<bool> {
         let at = base + args[0].index();
         let mut argv = self.array(self.ec.regs[at]).expect("a splat that is not an Array").to_vec();
+        let named = kw;
         let mut kw = kw && !argv.is_empty();
         let marked = !kw && self.marked_hashes && self.marked_splat(args, base);
         if (kw || marked) && self.hash(*argv.last().unwrap()).is_some_and(|h| h.is_empty()) {
             argv.pop();
             kw = false;
+            // CRuby does not spread the Array of a call with `**k`, empty or not, but for `|a, b|`.
+            if named && argv.len() == 1 && self.spreads_not_simply(blk) {
+                argv = vec![self.new_array(argv)];
+            }
         } else if marked {
             let h = self.keyword_hash(*argv.last().unwrap(), false);
             // (it may have collected: the elements again)
@@ -6278,9 +6306,9 @@ impl<'p> Vm<'p> {
                     return Ok(false);
                 }
             }
-            m @ Method::Builtin(..) if c.fast != 0 && c.serial == self.serial && c.class == class => {
-                if let Some(f) = self.ec.frames.last_mut() {
-                    f.pc = pc as u32;
+            Method::Builtin(f, arity, owner, mid) if c.fast != 0 && c.serial == self.serial && c.class == class => {
+                if let Some(fr) = self.ec.frames.last_mut() {
+                    fr.pc = pc as u32;
                 }
                 if c.fast == SEND_SYMBOL {
                     let s = self.sites[site as usize];
@@ -6289,16 +6317,8 @@ impl<'p> Vm<'p> {
                     }
                     return self.send_slow(code, base, top, d, r, class, site);
                 }
-                // As `call_site`: the receiver and the arguments at `top`, the builtin's `Args`.
-                let args = &code.pool[c.args as usize..][..c.nargs as usize];
-                self.reserve(top + 1 + args.len())?;
-                for (i, a) in args.iter().enumerate() {
-                    self.ec.regs[top + 1 + i] = self.ec.regs[base + a.index()];
-                }
-                self.ec.regs[top] = r;
-                let v = self.invoke(m, Args { at: top, argc: args.len(), blk: NO_BLOCK, kw: false })?;
-                self.ec.regs[base + d as usize] = v;
-                return Ok(false);
+                let (start, n) = (c.args as usize, c.nargs as usize);
+                return self.plain_builtin(code, base, top, d, r, (f, arity, owner, mid), start, n);
             }
             _ => {}
         }
@@ -6350,7 +6370,31 @@ impl<'p> Vm<'p> {
                 return if crate::interrupt::pending() { self.run_pushed(base + d as usize) } else { Ok(true) };
             }
         }
+        // (`5.succ`, `:a.size`: as `send_op_other` for a heap object)
+        if c.serial == self.serial && c.class == class && c.fast == 1 && let Method::Builtin(f, arity, owner, mid) = c.method {
+            let (start, n) = (c.args as usize, c.nargs as usize);
+            return self.plain_builtin(code, base, top, d, r, (f, arity, owner, mid), start, n);
+        }
         self.send_slow(code, base, top, d, r, class, site)
+    }
+
+    /// A builtin called plainly, with the `n` arguments from `start` in the pool.  As `call_site`: the receiver
+    /// and the arguments at `top`, the builtin's `Args`.
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn plain_builtin(&mut self, code: &Code, base: usize, top: usize, d: u32, r: Value, (f, arity, owner, mid): (Builtin, i32, ClassId, Sym), start: usize, n: usize) -> Result<bool> {
+        let args = &code.pool[start..][..n];
+        self.reserve(top + 1 + n)?;
+        for (i, a) in args.iter().enumerate() {
+            self.ec.regs[top + 1 + i] = self.ec.regs[base + a.index()];
+        }
+        self.ec.regs[top] = r;
+        let a = Args { at: top, argc: n, blk: NO_BLOCK, kw: false };
+        #[cfg(any(debug_assertions, feature = "gc_check"))]
+        self.gc_point_regs(a.at, a.top());
+        let v = self.invoke_builtin(f, arity, owner, mid, a)?;
+        self.ec.regs[base + d as usize] = v;
+        Ok(false)
     }
 
     /// `send_op` but for its fast case: the cache missed, or the call or the method is not simple.
@@ -6392,7 +6436,7 @@ impl<'p> Vm<'p> {
         if matches!(s.block, SiteBlock::None) && !s.kw.any() && self.is_send(m) && self.send_symbol(code, base, top, d, r, s) {
             return if crate::interrupt::pending() { self.run_pushed(base + d as usize) } else { Ok(true) };
         }
-        self.call_site(m, r, s.args.get(&code.pool), s.block, NO_BLOCK, base, top, base + d as usize, s.splat, s.kw.get())
+        self.call_site(m, r, s.args.get(&code.pool), s.block, NO_BLOCK, base, top, base + d as usize, s.splat, s.kw)
     }
 
     /// The instance variable of an `attr_reader` in the cache of `site` (valid for `class`), for
@@ -7163,7 +7207,7 @@ impl<'p> Vm<'p> {
         }
         let m = self.site_method(r, site, base);
         let args = [bassan::Value(arg.unwrap_or(0))];
-        self.call_site(m, r, &args[..arg.is_some() as usize], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, Keywords::None)
+        self.call_site(m, r, &args[..arg.is_some() as usize], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, KwCode::NONE)
     }
 
     /// The send of `code.ops[pc - 1]`, an opt op whose own cases did not apply (`opt_aref`'s
@@ -7195,7 +7239,7 @@ impl<'p> Vm<'p> {
         self.set_pc(pc);
         let m = self.site_method(r, s.get(), base);
         let scratch = base + code.nregs as usize - 1;
-        self.call_site(m, r, &[bassan::Value(i), bassan::Value(v)], SiteBlock::None, NO_BLOCK, base, top, scratch, false, Keywords::None)
+        self.call_site(m, r, &[bassan::Value(i), bassan::Value(v)], SiteBlock::None, NO_BLOCK, base, top, scratch, false, KwCode::NONE)
     }
 
     /// `r === x` (`opt_eqq`) where the builtin answers and no Ruby code runs; None: the send at
@@ -7264,7 +7308,7 @@ impl<'p> Vm<'p> {
             self.ec.regs[base + d as usize] = Value::bool(!r.truthy());
             return Ok(false);
         }
-        self.call_site(m, r, &[], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, Keywords::None)
+        self.call_site(m, r, &[], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, KwCode::NONE)
     }
 
     /// `opt_size` / `opt_length`: the length of an Array, a String or a Hash (exactly of the
@@ -7293,7 +7337,7 @@ impl<'p> Vm<'p> {
     fn opt_size_send(&mut self, d: u32, r: Value, site: u32, base: usize, top: usize, pc: usize) -> Result<bool> {
         self.set_pc(pc);
         let m = self.site_method(r, site, base);
-        self.call_site(m, r, &[], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, Keywords::None)
+        self.call_site(m, r, &[], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, KwCode::NONE)
     }
 
     /// `x.to_s` for a Fixnum, flonum, Symbol, nil, true or false whose class's builtin `to_s`
@@ -7342,7 +7386,7 @@ impl<'p> Vm<'p> {
             self.ec.regs[base + d as usize] = Value::bool(self.cur().blk != NO_BLOCK);
             return Ok(false);
         }
-        self.call_site(m, r, &[], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, Keywords::None)
+        self.call_site(m, r, &[], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, KwCode::NONE)
     }
 
     /// For the backtrace of what an op calls, and the call's return.

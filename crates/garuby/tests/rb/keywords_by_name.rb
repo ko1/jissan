@@ -162,6 +162,47 @@ v = V.new
   v = V.new
 end
 
+# what is in a backtrace: `Class#new` where it has a frame, the caller's place for a method of the core
+class N1
+  def initialize(k: 1) = puts(caller_locations(0).first(3).map(&:label).inspect)
+  class << self; alias make new; end
+end
+class N2 < N1
+  def self.new(k: 2) = super(k: k)
+end
+2.times do
+  N1.new(k: 1)
+  N2.new(k: 1)
+  N1.make(k: 1)
+  N1.new(k: 1, &nil)
+  N1.new(k: 1) { }
+end
+[[-> { [1].each_slice(1, 2) { } }, "each_slice"], [-> { [1].each_with_object }, "each_with_object"]].each do |f, n|
+  f.call
+rescue ArgumentError => e
+  l = e.backtrace_locations[0]
+  p e.message, l.lineno, l.label.end_with?(n)
+end
+
+# the defaults that are there first
+def st(a = [binding.local_variable_get(:k), binding.local_variable_get(:l), binding.local_variable_get(:m), binding.local_variable_get(:n)], k: 2r, l: 3i, m: /x/, n: __LINE__) = a
+p st, st(k: 1)
+
+# `super` without arguments gives the required keywords first
+class Z1; def m(**k) = k; end
+class Z2 < Z1; def m(a: 3, b:, **k) = super; end
+class Z3 < Z1; def m(a: 3, b:) = super; end
+class Z4 < Z1; def m(a: 3, b:) = eval("super"); end
+p Z2.new.m(b: 1, z: 2).to_a, Z3.new.m(b: 1).to_a, Z4.new.m(b: 1).to_a
+
+# `**k`, empty or not: one Array is not spread, but for `|a, b|`
+def ya(*a, **k) = yield(*a, **k)
+def yb(a, **k) = yield(a, **k)
+[{}, { k: 2 }].each do |h|
+  p ya([1, 2], **h) { |a, b| [a, b] }, yb([1, 2], **h) { |a, b| [a, b] }, ya([1, 2], **h) { |a| a }, ya([1, 2], **h) { |*a| a }
+  p ya([1, 2], **h) { |a, b = 5, *c| [a, b, c] }, ya([1, 2], **h) { |a, k: 1| [a, k] }, ya([1, 2], **h) { |a, b, k: 1| [a, b, k] }, ya([1, 2], **h) { |a, *b, c| [a, b, c] }, ya([1, 2], **h) { |a = 1, b = 2| [a, b] }, ya([1, 2], **h) { |a, **o| [a, o] }, ya(1, 2, **h) { |a, b, c = 3| [a, b, c] }
+end
+
 # blocks, procs, `send`, `define_method`, a Fiber
 def y1 = yield(k: 1)
 def y2 = yield(1, k: 2)

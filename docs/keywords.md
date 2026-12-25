@@ -19,8 +19,8 @@
 仮引数の register の並び: 必須・省略できるもの・`*rest`・後ろの必須・**キーワード 1 つに 1 つずつ（必須のものが先）**・`**rest`・（block の）`&b`。`**nil` は register を持たない（`Code::nokey`）。
 
 - 渡されなかった省略できる引数とキーワードの register は UNDEF。本体の初めの `argument_missing` の分岐が既定値を入れる。UNDEF はその分岐と、合流の引数にしか出ない。変数（`binding` や block が見る環境も）には入らない
-- 既定値の順番（CRuby に合わせる）: ① 渡されたキーワードと、**定数の既定値**（nil・true・false・数・Symbol）が先に変数に入る、② 省略できる位置引数の既定値、③ 残りのキーワードの既定値。② と ③ の間、まだ決まっていない変数は nil に見える。①を先にするのは、式の既定値があるときだけ（無ければ順番は見えない）
-- 数の検査と、足りない・余分の検査は、本体のコードではなく VM の入口がする。順番は `**nil` → 位置引数の数 → 足りない → 余分。どの既定値よりも先。frame を積んでから投げるので、backtrace の先頭は受ける側の `def` の行（位置引数の数の誤りも同じにした）
+- 既定値の順番（CRuby に合わせる）: ① 渡されたキーワードと、**定数の既定値**（nil・true・false・数・`2r`・`3i`・Symbol・式展開の無い正規表現・`__LINE__`・`__ENCODING__`。String は違う）が先に変数に入る、② 省略できる位置引数の既定値、③ 残りのキーワードの既定値。② と ③ の間、まだ決まっていない変数は nil に見える。①を先にするのは、式の既定値があるときだけ（無ければ順番は見えない）
+- 数の検査と、足りない・余分の検査は、本体のコードではなく VM の入口がする。順番は `**nil` → 位置引数の数 → 足りない → 余分。どの既定値よりも先。frame を積んでから投げるので、backtrace の先頭は受ける側の `def` の行（位置引数の数の誤りも同じにした。受ける側が組み込みの Ruby なら、C の method と同じく呼ぶ側の行）
 
 ## 3. 道
 
@@ -28,7 +28,7 @@
 |---|---|
 | 受け手が `Code::direct`（必須・省略・キーワードだけの method）で、block も `*a` も無く、数と名前が合う | `Vm::bind_site` の列。下 |
 | `Names` で、受け手が `*rest`・後ろの必須を持つ、block がある、`super` | `enter_names`: 名前をその場で突き合わせて register に置く。Hash は作らない |
-| `Names` の `C.new`（block なし、ふつうの object の class、`initialize` がキーワードを取る） | `new_names`: object を作り、`enter_names` で `initialize` へ |
+| `Names` の `C.new`（`new` という名前の普通の呼び出しで block なし。`super`・alias・`&b` は backtrace に `Class#new` の行が要るので通さない。ふつうの object の class で、`initialize` がキーワードを取る） | `new_names`: object を作り、`enter_names` で `initialize` へ |
 | `Names` で、それ以外（native・`send`・`method_missing`・Proc・`**rest`・足りない・余分） | `collect_keywords` で Hash にしてから、`Hash` の道 |
 | `Hash` で、受け手がキーワードを取る | `bind_keywords`: Hash を引いて register へ。`**rest` は残りを毎回新しい Hash に |
 
@@ -47,6 +47,7 @@
 ## 6. 残っている違い
 
 - lambda への `L.call(*[1], k: 1)` で引数の数が合わないとき、CRuby の message の「given」は Hash を数えない（`L.call(1, k: 1)` では数える）。garuby はどちらも数える
+- 同じ `_x` を位置引数とキーワードの両方に使う形（`def z(_x, _x: 5)`）で、本体の `_x` がどちらを指すか（CRuby と違う。前から）
 - `Proc#call` を通る呼び出しの backtrace に、garuby は `Proc#call` の行がある（前から）
 
 ## 7. 試験

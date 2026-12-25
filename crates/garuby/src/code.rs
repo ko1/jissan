@@ -226,6 +226,10 @@ pub struct KwCode(u32);
 
 impl KwCode {
     pub const NONE: KwCode = KwCode(0);
+    pub const HASH: KwCode = KwCode(1);
+    /// The number of the list, if it is `Keywords::Names`.
+    #[inline]
+    pub fn names(self) -> Option<u32> { self.0.checked_sub(2) }
     pub fn of(k: Keywords) -> Self {
         KwCode(match k {
             Keywords::None => 0,

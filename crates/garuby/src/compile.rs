@@ -1291,7 +1291,7 @@ impl<'a> Compiler<'a> {
     /// `p` by its names (a hidden one, as the anonymous `*`'s, has none).
     fn zsuper_param(&self, p: &Param) -> ZsuperParam {
         let sym = |c: Cst| if (c as usize) < self.pr.constants.len() { Some(intern(self.name(c))) } else { hidden_name(c).map(intern) };
-        ZsuperParam { kind: p.kind, name: p.name.and_then(sym), keywords: p.keywords.iter().filter_map(|k| sym(k.0)).collect(), keyword_rest: p.keyword_rest.map(|r| r.and_then(sym)) }
+        ZsuperParam { kind: p.kind, name: p.name.and_then(sym), keywords: p.keyword_order().filter_map(|k| sym(k.0)).collect(), keyword_rest: p.keyword_rest.map(|r| r.and_then(sym)) }
     }
 
     /// The named locals and the anonymous `*`, `**` (and `&`, no local: for prism's forwarding).
@@ -2591,7 +2591,7 @@ impl<'a> Compiler<'a> {
                 // `def m(a, k: 1)`: the names, as `super(a, k: k)`.
                 let last = params.last().filter(|p| self.opt && p.kind == ParamKind::Keywords && p.keyword_rest.is_none());
                 let named = last.filter(|p| p.keywords.len() <= MAX_NAMES && !params.iter().any(|q| q.kind == ParamKind::Rest));
-                let names = named.map(|p| p.keywords.iter().map(|k| k.0).collect::<Vec<_>>());
+                let names = named.map(|p| p.keyword_order().map(|k| k.0).collect::<Vec<_>>());
                 for (i, p) in params.iter().enumerate() {
                     if p.kind == ParamKind::Keywords && let Some(names) = &names {
                         for &name in names {
@@ -2610,7 +2610,7 @@ impl<'a> Compiler<'a> {
                         }
                         (ParamKind::Keywords, _) => {
                             let mut pairs = Vec::new();
-                            for &(name, _) in &p.keywords {
+                            for (name, _) in p.keyword_order() {
                                 pairs.push(cx.lit(V::symbol(intern(self.name(name)))));
                                 let loc = self.zsuper_loc(cx, name)?;
                                 pairs.push(self.read(cx, loc));
@@ -4145,7 +4145,7 @@ const MAX_NAMES: usize = 64;
 fn plain_default(n: &Node) -> bool { matches!(n.kind, Kind::NilNode | Kind::IntegerNode { .. } | Kind::StringNode { .. } | Kind::SymbolNode { .. } | Kind::TrueNode | Kind::FalseNode) }
 
 /// A default of a keyword that CRuby has in the call's table: it is there before the first default that is code.
-fn static_default(n: &Node) -> bool { matches!(n.kind, Kind::NilNode | Kind::IntegerNode { .. } | Kind::FloatNode { .. } | Kind::SymbolNode { .. } | Kind::TrueNode | Kind::FalseNode) }
+fn static_default(n: &Node) -> bool { matches!(n.kind, Kind::NilNode | Kind::IntegerNode { .. } | Kind::FloatNode { .. } | Kind::RationalNode { .. } | Kind::ImaginaryNode { .. } | Kind::SymbolNode { .. } | Kind::RegularExpressionNode { .. } | Kind::SourceLineNode | Kind::SourceEncodingNode | Kind::TrueNode | Kind::FalseNode) }
 
 /// The arguments end with `...`.
 fn forwards(a: Option<&Node>) -> bool { matches!(a, Some(Node { kind: Kind::ArgumentsNode { arguments }, .. }) if matches!(arguments.last(), Some(Node { kind: Kind::ForwardingArgumentsNode, .. }))) }
