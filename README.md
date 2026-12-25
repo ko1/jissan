@@ -42,36 +42,38 @@ stack switch are x86-64 (arm64 is planned, docs/jit.md 6).
 ## Speed
 
 Wall time of the whole process in seconds (startup and compilation included; Optcarrot in
-frames per second, higher is better).  Median of 5 runs on an AMD Ryzen 9 8945HS, 2026-12-24,
-garuby ce1fe7c, CRuby 4.1.0dev 97ba7325bc, monoruby 3ddbd0275d5c.  Every run's output was
-compared with CRuby's.
+frames per second, higher is better).  Median of 5 runs on an AMD Ryzen 9 8945HS, 2026-12-26,
+garuby 8772c90, CRuby 4.1.0dev fc64ea34e8, monoruby 3ddbd0275d5c.
 
 | bench | garuby | garuby --jit | CRuby | YJIT | ZJIT | monoruby |
 |---|---:|---:|---:|---:|---:|---:|
-| Optcarrot (fps) | 78.2 | 809.7 | 60.7 | 304.6 | 348.8 | 1346.2 |
-| fib | 0.489 | 0.051 | 0.622 | 0.087 | 0.086 | 0.107 |
-| tak | 1.560 | 0.188 | 2.003 | 0.259 | 0.260 | 0.352 |
-| loop | 0.270 | 0.032 | 0.549 | 0.540 | 0.531 | 0.051 |
-| gcd | 0.441 | 0.112 | 0.734 | 0.252 | 0.268 | 0.150 |
-| nbody | 0.587 | 0.063 | 0.834 | 0.218 | 0.200 | 0.091 |
-| mandelbrot | 0.359 | 0.020 | 0.771 | 0.241 | 0.264 | 0.046 |
-| binary_trees | 0.361 | 0.045 | 0.263 | 0.087 | 0.071 | 0.070 |
-| alloc_small | 0.286 | 0.183 | 0.509 | 0.387 | 0.317 | 0.309 |
-| blocks | 0.159 | 0.037 | 0.202 | 0.100 | 0.100 | 0.052 |
-| yield | 0.230 | 0.013 | 0.297 | 0.055 | 0.046 | 0.045 |
-| inline_getter | 0.298 | 0.017 | 0.433 | 0.067 | 0.064 | 0.043 |
-| inline_arith | 0.488 | 0.018 | 0.676 | 0.184 | 0.179 | 0.066 |
+| Optcarrot (fps) | 77.5 | 826.0 | 60.0 | 310.7 | 342.8 | 1349.6 |
+| startup (`puts 1`) | 0.002 | 0.002 | 0.021 | 0.021 | 0.021 | 0.032 |
+| fib | 0.500 | 0.052 | 0.623 | 0.087 | 0.087 | 0.108 |
+| tak | 1.613 | 0.192 | 1.982 | 0.259 | 0.260 | 0.348 |
+| loop | 0.315 | 0.022 | 0.534 | 0.489 | 0.492 | 0.052 |
+| gcd | 0.444 | 0.111 | 0.753 | 0.256 | 0.263 | 0.151 |
+| nbody | 0.580 | 0.062 | 0.891 | 0.215 | 0.201 | 0.092 |
+| mandelbrot | 0.355 | 0.024 | 0.825 | 0.234 | 0.260 | 0.047 |
+| binary_trees | 0.327 | 0.044 | 0.262 | 0.097 | 0.079 | 0.072 |
+| alloc_small | 0.294 | 0.186 | 0.496 | 0.373 | 0.309 | 0.297 |
+| blocks | 0.160 | 0.037 | 0.203 | 0.101 | 0.100 | 0.054 |
+| yield | 0.237 | 0.012 | 0.409 | 0.064 | 0.056 | 0.047 |
+| inline_getter | 0.299 | 0.017 | 0.434 | 0.068 | 0.063 | 0.044 |
+| inline_arith | 0.482 | 0.018 | 0.668 | 0.183 | 0.181 | 0.069 |
 
-These are the thirteen programs the work was aimed at, not a sample of Ruby programs.  With
-`--jit` garuby is slower than monoruby on Optcarrot only.  garuby does less than the others: it
-has no threads.  The table is from before Strings had an encoding (in instructions: docs/encoding.md 7)
-and from before it looked for interrupts
-(signals; [docs/interrupts.md](docs/interrupts.md)), which costs, in cycles with
-`--jit`, 0.1 % on Optcarrot, 9 % on yield, 3 % on inline_getter, 2 % on blocks and under 0.5 %
-on the others (`~/ruby/src/trials/2026-12-24-garuby-interrupt-check/`); the rest is not measured.
-Without `--jit`, garuby is slower than CRuby's interpreter on binary_trees.  Method,
-spread and raw output:
-`~/ruby/src/trials/2026-12-24-garuby-string-builtins/sp4/`.
+These are the programs the work was aimed at, not a sample of Ruby programs.  Of 42 programs of
+ruby-bench that need no gems, which it was not aimed at, garuby `--jit` is slower than YJIT on 17:
+by 120 times on calls of `define_method`'s methods and 80 times on `respond_to?`, by 29 times on
+`Struct.new`, and by 1.05 to 15 times on the rest.  It is faster on 24, and one cannot be compared.
+Without `--jit`, garuby is slower than CRuby's interpreter on 21 of the 42.  garuby also does less than
+the others: it has no threads.
+
+Memory (max RSS): 8 MB for `puts 1` (CRuby 16), but 1.7 to 2 times CRuby's where many objects are
+live (Optcarrot 95 MB against 53), as the collector copies between two spaces.
+
+The tables, and what is slow and why: [docs/status.md](docs/status.md) (Japanese).  Method, spread and raw
+output: `~/ruby/src/trials/2026-12-26-garuby-status/`.
 
 ## The JIT, by level
 
@@ -101,8 +103,8 @@ registers, so the collector looks at one place and needs no stack maps.  [docs/g
 
 ## What runs
 
-Checked by [rubyharness](docs/coverage.md) (differential tests against CRuby master): 440,072
-output lines match and 485,924 do not (2026-12-23, 3,357 files, no crash, 3 timeouts).  A file
+Checked by [rubyharness](docs/coverage.md) (differential tests against CRuby master): 700,776
+output lines match and 262,242 do not (2026-12-25, 3,636 files, no crash).  A file
 that stops at something missing loses all its later lines, so the second number is mostly what
 is listed below.
 
@@ -114,6 +116,8 @@ is listed below.
   Time (part), IO (files, pipes, `popen`, `select`, non-blocking reads: docs/io.md), File and Dir (`File::Stat`, `FileTest`, `Dir.glob`, `fnmatch`), backquotes, `pack` / `unpack`
 * `require` of files, and pure-Ruby parts of the standard library (`stringio`, `tmpdir`,
   `optparse`, ...)
+* CRuby's C extensions, built from their own sources ([docs/cext.md](docs/cext.md)): `json`, `racc`, `digest`, `date`,
+  `psych`, `openssl`, `bigdecimal`, `sqlite3`, `nokogiri`, `socket`, ...
 * [Optcarrot](https://github.com/mame/optcarrot) unmodified (checksum 59662)
 
 Strings have an encoding ([docs/encoding.md](docs/encoding.md)): all of CRuby's by name, conversion
@@ -121,11 +125,10 @@ between UTF-8/16/32, US-ASCII, BINARY, ISO-8859-1 and Windows-1252 only.
 
 Regular expressions are all of Onigmo's Ruby syntax, by an engine of our own ([docs/regexp.md](docs/regexp.md)).
 
-Not there: `Encoding::Converter` and the other conversions (EUC-JP, Shift_JIS, ...),
-Thread (beyond a stub), Ractor, Marshal, `ObjectSpace.each_object`, `TracePoint`, C
-extensions but those built for garuby (docs/cext.md: `cext/build-ext.sh` has `json`, `racc`,
-`digest`, `date`, `psych`, `openssl`, `bigdecimal`, `sqlite3` and the `escape`s so far).  Builtins are added only as needed; what is known to be missing or different is in
-[docs/todo.md](docs/todo.md).
+Not there: Thread (beyond a stub), Marshal, rubygems and bundler (all in branches, on their way in),
+Ractor, `TracePoint`, `fork`, `Encoding::Converter` and the other conversions (EUC-JP, Shift_JIS, ...), `DATA`.
+With those branches an unmodified railsbench runs with CRuby's responses; master does not run it yet.
+What is known to be missing or different is in [docs/todo.md](docs/todo.md).
 
 ## Tests
 
@@ -150,6 +153,7 @@ Switches that make rare paths common: `GARUBY_GC_STRESS=1` (collect at every all
 | | |
 |---|---|
 | [design.md](docs/design.md) | the design as a whole, and what was decided since (Japanese) |
+| [status.md](docs/status.md), [history.md](docs/history.md) | **where garuby is now**: speed, memory, compatibility, size, what comes next; earlier goals and numbers (Japanese) |
 | [current_goals.md](docs/current_goals.md), [todo.md](docs/todo.md), [done.md](docs/done.md) | what comes next, open issues, finished work (Japanese) |
 | [bassan.html](docs/bassan.html) | the BASSAN instructions (also at https://claude.ai/artifact/AvPkGzbZbzpiRVoGPetK3T: update it when they change) |
 | [frames.md](docs/frames.md), [ivar.md](docs/ivar.md), [eval.md](docs/eval.md), [require.md](docs/require.md), [lazy-compile.md](docs/lazy-compile.md) | the interpreter: control frames and Fibers, shapes and inline caches, `eval` and Binding, `require`, methods compiled at their first call |
@@ -160,6 +164,8 @@ Switches that make rare paths common: `GARUBY_GC_STRESS=1` (collect at every all
 | [unsafe.md](docs/unsafe.md) | every `unsafe`, why, and the alternative |
 | [tests.md](docs/tests.md), [bug-ledger.md](docs/bug-ledger.md) | the tests: what each guards, what to run when, what is not guarded; the bugs found and by what (Japanese) |
 | [coverage.md](docs/coverage.md) | how far rubyharness runs |
+| [cext.md](docs/cext.md), [rails-plan.md](docs/rails-plan.md) | C extensions; the way to railsbench (Japanese) |
+| [encoding.md](docs/encoding.md), [regexp.md](docs/regexp.md), [io.md](docs/io.md), [interrupts.md](docs/interrupts.md), [hash.md](docs/hash.md), [autoload.md](docs/autoload.md), [refinements.md](docs/refinements.md), [super.md](docs/super.md), [keywords.md](docs/keywords.md), [lazy-core.md](docs/lazy-core.md) | the runtime, by topic |
 | [float.md](docs/float.md), [bignum.md](docs/bignum.md), [frozen.md](docs/frozen.md), [enumerator.md](docs/enumerator.md) | single topics |
 
 ## Names

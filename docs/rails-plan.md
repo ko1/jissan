@@ -7,15 +7,12 @@
 
 ## いまの位置
 
-足りないものを Ruby の当て木で補うと、起動して全 102 route の応答が CRuby と一致する（plain と `--jit`）。
-当て木には偽物（暗号、録った SQL と YAML の答え、近似の正規表現、何もしない encoding と Thread）が入っている。
-**偽物が 1 つでも残る間は「動いた」と書かない。** 一覧は trials の `tables/shims.md`。
+（2026-12-26）待っている束（Thread = thr1、Marshal・rubygems・Time ほか = boot2）を合わせた試しの木で、**手を加えない `benchmark.rb` が最後まで動き、
+102 route の応答が CRuby と一致する**（素と `--jit`）。残る当て木は stackprof の骨組みだけ（足りない C API の関数は 13）。
+master 単独では、束が入るまで動かない。1 リクエストの命令数とメモリは [status.md](status.md)。
 
-- 読まれる `.rb` は 1,804 本・34.9 万行。全部コンパイルできる（構文の不足は無い）
-- 使われる組み込みは 625 method。garuby に無いのは 73（IO 13・Pathname 8・Module 7・Dir 5 ほか）。bundler を通すと 87
-- 名前があっても足りないもの: 定数 46 個、ruby2_keywords、include の hook
-- 本物の Thread は、接続プールの見回り 1 本だけが起動時に作られる。リクエスト中は Mutex・Monitor・ConditionVariable#signal だけ
-- `refine` / `using` は Rails の側では 0 回。標準ライブラリの openssl 4.1 が 1 か所で使う
+次: 束を master に入れる → master そのもので流す → sp4 で時間を測る → stackprof の C API。
+始めたとき（12-24）の、読まれる file と足りない method の数は [history.md](history.md) でなく trials 2026-12-24-garuby-rails-gap にある。
 
 ## 束
 
