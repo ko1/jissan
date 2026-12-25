@@ -151,3 +151,5 @@ release build では、古い参照は黙って別のメモリを読む。だか
 | `to_s` が String を返さない object の `"#{o}"` に番地が無い（`#<A>` / `#<A:0x…>`） | 同上を直した後の比較 | 同上 | 同上 | cext-3 |
 | 端末の `VMIN` 0・`VTIME` の読みが時間で終わらない（`$stdin.getch(min: 0, time: 0.2)` が待ち続ける / nil） | C 拡張の試験（io/console に端末の入力を与えたもの） | io-2 の review と照合（raw の端末が無い） | `cext/test/stage3/console_input.rb` の `getch_time`・`getch_none`・`raw_timeout` | cext-3 |
 | C 拡張の層: 印の無い UTF-16 / 32 の `GzipReader#getc` を例外の後でくり返すと、`rb_econv_t` の 8 byte の配列の外に書く | lead が差分を読んで | stage3/zlib.rb（1 回で止めていた）、検査 build（C の中は見えない） | stage3/zlib.rb の `again_*`。`-fsanitize=bounds` で build した gcext.c が、直す前は 2 回目の周りで止まり、後は通る | cext-3（merge の前） |
+| C 拡張の層: 先読みの長さが前と同じで中身が違うと、`read_nonblock` が前の byte を返す（"abc" / "xyz"） | sock-1 の review | stage3b の conn・iofptr、review の乱数の生成器（同じ長さになる列がまれ）、わざと壊した 9 通り | `stage3b/fuzz.rb` の短い形、`review/rv2.rb` の stale | sock-1（merge の前） |
+| C 拡張の層: `rb_io_close` が利用者の `close` を呼び、`close` の中で `close_write` する socket の class が無限に再帰する（SystemStackError / 閉じる） | 同上 | 同上 | `review/own.rb`（95 件） | sock-1（merge の前） |

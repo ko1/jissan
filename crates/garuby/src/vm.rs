@@ -2292,6 +2292,7 @@ impl<'p> Vm<'p> {
             "ObjectSpace" => crate::require::load_source(self, "<internal:objspace>", include_bytes!("objspace.rb"), top).map(|_| ())?,
             // CRuby has RbConfig at boot (rubygems loads it); here the first reference requires it.
             "RbConfig" => crate::require::require(self, "rbconfig", None, top).map(|_| ())?,
+            "Binding" => crate::binding::make_class(self),
             "TOPLEVEL_BINDING" => {
                 let v = crate::binding::toplevel(self);
                 self.classes[ClassId::OBJECT.0 as usize].constants.insert(name, v);
@@ -2328,7 +2329,7 @@ impl<'p> Vm<'p> {
     pub(crate) fn lazy_pending(&self, name: Sym) -> bool {
         let made = |n: Sym| self.classes[ClassId::OBJECT.0 as usize].constants.contains_key(&n);
         match name.name().as_str() {
-            "Math" | "ObjectSpace" | "FileTest" | "ARGF" | "RbConfig" | "TOPLEVEL_BINDING" | "Pathname" | "Ractor" => !made(name),
+            "Math" | "ObjectSpace" | "FileTest" | "ARGF" | "RbConfig" | "TOPLEVEL_BINDING" | "Binding" | "Pathname" | "Ractor" => !made(name),
             "SystemExit" | "SignalException" | "Interrupt" | "Signal" => !self.core_loaded(lazydefs::File::Ext),
             "Mutex" | "ConditionVariable" | "Queue" | "SizedQueue" | "ClosedQueueError" | "ThreadError" => !made(intern("Mutex")),
             _ => false,
@@ -4939,6 +4940,13 @@ impl<'p> Vm<'p> {
             return err(ClassId::TYPE_ERROR, format!("wrong argument type {class} (expected Proc)"));
         }
         let r = self.send_as(recv, mid, args, h, kw, public, top);
+        if h == NO_BLOCK { r } else { self.after_block_call(r, h) }
+    }
+
+    /// `call_kw` with the block `p`, a Proc.
+    pub(crate) fn call_with_proc(&mut self, m: Method, recv: Value, args: &[Value], p: Value, kw: bool, top: usize) -> Result {
+        let h = self.push_passed_block(p)?;
+        let r = self.call_kw(m, recv, args, h, kw, top);
         if h == NO_BLOCK { r } else { self.after_block_call(r, h) }
     }
 

@@ -26,6 +26,8 @@
 - [ ] `[P3][S]` 要旨: 名前の無い class の singleton class の `inspect` が actual `#<Class:>`・expected `#<Class:#<Class:0x…>>`（cext-1 12-24）
 - [ ] `[P3][S]` 要旨: backtrace に `Proc#call` の frame が出る（actual `'Proc#call'` の行がある・expected 無い。cext-1 12-24、`rb_funcall(proc, "call")`）
 - [ ] `[P3][S]` 要旨: 名前解決（`getaddrinfo`・`getnameinfo`）の間は、signal の handler も Thread も止まる（sock-1 12-25、docs/cext.md 10.3）。拡張は `rb_thread_call_without_gvl2(wait_getaddrinfo, arg, cancel_getaddrinfo, arg)` で条件変数を待つので、signal が来たら `ubf` を呼べばよい。案: `ubf` を持つ呼び出しの間だけ、signal を見て `ubf` を呼ぶ thread を置く。IP address の文字列と `/etc/hosts` の名前では困らない
+- [ ] `[P3][S]` 要旨: `Process.setrlimit` / `getrlimit` と `spawn` の `rlimit_*:` が無い（sock-1 の review 12-25。actual NoMethodError / NotImplementedError、expected 動く）。`setrlimit(2)` の口は `io_fd.rs` に 1 つ足すことになる
+- [ ] `[P3][S]` 要旨: Ruby で書いた組み込みが、別の組み込みを名前で呼ぶ（sock-1 12-25、`cext/test/review/own.rb`）。利用者が `Time#localtime`・`Encoding.find`・`Struct.members`・`Kernel#Rational` を上書きすると、`Time#getlocal`・`Integer#chr`・`Struct.new` の instance・`Time.at` がそれを呼ぶ（actual 呼ぶ、expected 呼ばない）
 - [ ] `[P2][S]` 要旨: thr1 が入ったら（sock-1 12-25）: `known-diff.txt` の `conn sock_tcp_*`（`Socket.tcp` に名前を渡すと Thread を作る）と `block thread_*` を消し、`cext/test/stage3b/` を流し、`tools/upstream/mini_unit.rb` で CRuby の `test/socket` 243 件を通す。`Marshal` が入ったら `addr ai_marshal` も
 - [ ] `[P3][S]` 要旨: 捕まえられなかった例外の報告が `to_s` / `message` の上書きを見ない（cext-3 12-25）: `class E < StandardError; def to_s = "T"; end; raise E, "x"` の標準エラーが actual `x (E)`・expected `T (E)`。`Vm::uncaught` が記録の文を直に読む
 - [ ] `[P3][S]` 要旨: `require "io/console"` の後の `StringIO.new("x").getch` / `getpass` が actual NoMethodError・expected `"x"`（cext-3 12-25）。CRuby の StringIO は、定数の名前でない module `IO::generic_readable` を include する

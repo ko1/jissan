@@ -1265,22 +1265,26 @@ pub fn define_helpers(vm: &mut Vm) {
             Err(e) => errno_error(vm, crate::blop::errno_of(e) as i64, None, None),
         }
     });
-    // __io_wait(io, events, seconds or nil): the events that are there, or nil when the time is over.
+    // __io_wait(io, events, seconds or nil): the events that are there (perhaps not those asked for), nil when the time is
+    // over, true if what was read ahead is enough.
     vm.def_private(k, "__io_wait", 3, |vm, a| {
         let events = int(vm, &a, 1)? as i16;
         let time = seconds(vm, vm.arg(&a, 2))?;
         let d = open_io(vm, vm.arg(&a, 0), 0)?;
         let time = time.or(d.timeout);
         if events & 1 != 0 && d.waiting() > 0 {
-            return Ok(fix(1));
+            return Ok(Value::TRUE);
         }
         let fd = if events == 4 { d.wfd() } else { d.fd };
         let (op, r) = vm.blop_wait(Op::poll1(fd, events), time.map(|t| Instant::now() + t), a.top())?;
         let Op::Poll(f) = op else { unreachable!("the operation given") };
         match r {
             Ok(0) => Ok(Value::NIL),
-            // (its end and an error are readable and writable)
-            Ok(_) => Ok(fix((if f[0].revents() & !events != 0 { events } else { f[0].revents() & events }) as i64)),
+            // (a hang up is readable, an error writable too, whatever was asked for)
+            Ok(_) => match f[0].revents() {
+                r if r & 32 != 0 => errno_error(vm, sys::EBADF as i64, None, None),
+                r => Ok(fix((r & 7 | if r & 24 != 0 { 1 } else { 0 } | if r & 8 != 0 { 4 } else { 0 }) as i64)),
+            },
             Err(sys::EBADF) => io_error(vm, "stream closed in another thread"),
             Err(e) => errno_error(vm, e as i64, None, None),
         }
@@ -1707,10 +1711,8 @@ pub fn define_helpers(vm: &mut Vm) {
     vm.def_private(k, "__io_reopen_io", 2, |vm, a| {
         // (what was read ahead goes back: the position is the program's, and `io` has it from now on too)
         vm.io_settle(a.at(1), false, a.top())?;
-        if !vm.heap.external::<IoData>(vm.arg(&a, 0)).is_some_and(|d| d.is(CLOSED)) {
-            open_io(vm, vm.arg(&a, 0), 0)?;
-            vm.io_flush(a.at(0), a.top())?;
-        }
+        open_io(vm, vm.arg(&a, 0), 0)?;
+        vm.io_flush(a.at(0), a.top())?;
         let o = open_io(vm, vm.arg(&a, 1), 0)?;
         let pos = sys::seek(o.fd, 0, 1).map(|p| p - o.unread() as i64);
         let (from, wfrom) = (o.fd, o.wfd);
@@ -1794,6 +1796,10 @@ pub fn define_helpers(vm: &mut Vm) {
         d.mode = d.mode & keep | mode_of(flags) | INITED;
         d.path = Some(path.into_bytes());
         d.look();
+        // (as CRuby: a closed one has no mode left to keep)
+        if shut && !new {
+            d.set(READABLE | WRITABLE, false);
+        }
         Ok(Value::NIL)
     });
     vm.def_private(k, "__io_waiting", 1, |vm, a| Ok(Value::bool(!open_io(vm, vm.arg(&a, 0), WRITABLE)?.wbuf.is_empty())));

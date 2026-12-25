@@ -125,21 +125,22 @@ if "$here/../build-ext.sh" "$out/ext2" $two socket zlib etc > "$out/build-ext2.t
 
   # socket, and what is built on it (stage3b/): only 127.0.0.1, ::1 and UNIX sockets.  The other side is a child process, CRuby.
   export CHILD_RUBY=$ruby
-  for t in addr conn apps block; do cap 60 "$ruby" "$here/stage3b/$t.rb" > "$out/$t.cruby" 2> "$out/$t.cruby.err" < /dev/null || fail "stage3b $t stops under CRuby"; done
+  for t in addr conn apps block fuzz; do cap 60 "$ruby" "$here/stage3b/$t.rb" > "$out/$t.cruby" 2> "$out/$t.cruby.err" < /dev/null || fail "stage3b $t stops under CRuby"; done
   ext3b() {
     local n=$1 t d; shift
-    for t in addr conn apps block; do
+    for t in addr conn apps block fuzz; do
       cap "${LIMIT:-300}" env GARUBY_GC_QUIET=1 GARUBY_EXTDIR="$out/ext2" "$@" "$g" "$here/stage3b/$t.rb" > "$out/$t.$n" 2> "$out/$t.$n.err" < /dev/null || fail "stage3b $t $n: exit $?: $(tail -1 "$out/$t.$n.err" | cut -c1-200)"
       d=$(diff "$out/$t.cruby" "$out/$t.$n" | grep '^[<>]' | cut -c3- | names | sed "s/^/$t /" | LC_ALL=C comm -13 <(grep -v '^#' "$here/known-diff.txt" | names) -)
-      [ -z "$d" ] || fail "stage3b $n differs in: $(echo $d)"
+      [ -z "$d" ] || fail "stage3b $n differs in: $(echo $d | cut -c1-300)"
     done
-    echo "cext stage3b $n: $(cat "$out/addr.$n" "$out/conn.$n" "$out/apps.$n" "$out/block.$n" | wc -l) lines of addr conn apps block"
+    echo "cext stage3b $n: $(cat "$out/addr.$n" "$out/conn.$n" "$out/apps.$n" "$out/block.$n" "$out/fuzz.$n" | wc -l) lines of addr conn apps block fuzz"
   }
   ext3b plain
   ext3b jit GARUBY_JIT=1 GARUBY_JIT_THRESHOLD=1
   ext3b small-poison GARUBY_GC_THRESHOLD_MIN=4096 GARUBY_GC_POISON=1
   ext3b stress-ranges FEW=1 GARUBY_GC_STRESS=17 GARUBY_GC_BACKING=fresh-ranges
-  [ -z "${CHECKING:-}" ] || ext3b calls FEW=1 GARUBY_GC_STRESS=101 GARUBY_GC_STRESS_CALLS=1 GARUBY_GC_BACKING=fresh-ranges
+  # (a collection at each call: conn takes 3 to 4 minutes, zlib 6, on a machine with nothing else)
+  [ -z "${CHECKING:-}" ] || LIMIT=${LIMIT:-1200} ext3b calls FEW=1 GARUBY_GC_STRESS=101 GARUBY_GC_STRESS_CALLS=1 GARUBY_GC_BACKING=fresh-ranges
 else
   fail "a stage 2 extension does not build: $(grep -m1 error "$out/build-ext2.txt")"
 fi
@@ -188,7 +189,7 @@ if "$here/../build-ext.sh" "$out/ext3" racc etc io-nonblock io-console zlib > "$
   [ "$(tail -1 "$out/memory")" = done ] || fail "stage3 memory: stopped: $(tail -1 "$out/memory.err" | cut -c1-200)"
   d=$(grep -vE ': ok$|^done$' "$out/memory"); [ -z "$d" ] || fail "stage3 memory: $(echo $d)"
   echo "cext stage3 memory: $(grep -c ': ok$' "$out/memory") kinds"
-  [ -z "${CHECKING:-}" ] || ext3 calls DROP=100 GARUBY_GC_STRESS=101 GARUBY_GC_STRESS_CALLS=1 GARUBY_GC_BACKING=fresh-ranges
+  [ -z "${CHECKING:-}" ] || LIMIT=${LIMIT:-1200} ext3 calls DROP=100 GARUBY_GC_STRESS=101 GARUBY_GC_STRESS_CALLS=1 GARUBY_GC_BACKING=fresh-ranges
 else
   fail "a stage 3 extension does not build: $(grep -m1 error "$out/build-ext3.txt")"
 fi

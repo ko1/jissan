@@ -1170,9 +1170,6 @@ typedef long rb_len_t;
 #ifndef FLEX_ARY_LEN
 # define FLEX_ARY_LEN
 #endif
-#ifndef numberof
-# define numberof(a) ((int)(sizeof(a) / sizeof((a)[0])))
-#endif
 #ifndef RB_SSIZE2NUM
 # define RB_SSIZE2NUM(n) LONG2NUM((long)(n))
 #endif

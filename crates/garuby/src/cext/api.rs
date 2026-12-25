@@ -132,10 +132,17 @@ api! {
         })
     }
     // The method `id` that the core's class `c` has in garuby, whatever `recv`'s class or the
-    // program put in its place: what `rb_str_append` and the like are.
-    fn core(c: Word, recv: Word, id: Word, argc: i64, argv: Words) -> Word {
+    // program put in its place: what `rb_str_append` and the like are.  `blk`: 0 none, else a Proc.
+    fn core(c: Word, recv: Word, id: Word, argc: i64, argv: Words, blk: Word, kw: i32) -> Word {
         may_raise(|vm, a| {
             let c = class_arg(vm, c)?;
+            // (a file of the core that is read at its first use: first)
+            vm.settle_own(c, sym(id), a.top())?;
+            if core_method(vm, c, sym(id)).is_none() {
+                for k in vm.ancestors(c) {
+                    vm.settle_own(k, sym(id), a.top())?;
+                }
+            }
             let kind = match c {
                 ClassId::STRING => Some(HeapKind::String),
                 ClassId::ARRAY => Some(HeapKind::Array),
@@ -148,8 +155,10 @@ api! {
             }
             let args = call_values(vm, argv, argc);
             match core_method(vm, c, sym(id)) {
-                Some(m) => vm.call(m, v, &args, NO_BLOCK, a.top()),
-                None => vm.send(v, sym(id), &args, a.top()),
+                Some(m) if blk == 0 => vm.call_kw(m, v, &args, NO_BLOCK, kw != 0, a.top()),
+                Some(m) => vm.call_with_proc(m, v, &args, value(vm, blk), kw != 0, a.top()),
+                None if blk == 0 => vm.send_as(v, sym(id), &args, NO_BLOCK, kw != 0, false, a.top()),
+                None => vm.send_with_proc(v, sym(id), &args, value(vm, blk), kw != 0, false, a.top()),
             }
         })
     }

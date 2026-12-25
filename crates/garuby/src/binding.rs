@@ -208,6 +208,12 @@ fn compile_in(vm: &mut Vm, d: &BindingData, source: Str, path: &str, line: i64, 
     Ok((unit, size))
 }
 
+/// The first use of the class: a `binding`, or its name.
+pub(crate) fn make_class(vm: &mut Vm) {
+    define_class(vm);
+    vm.consts_changed(Some(intern("Binding")), false);
+}
+
 fn define_class(vm: &mut Vm) {
     let b = vm.new_class(ClassId::OBJECT, intern("Binding"), Some(ClassId::OBJECT), false);
     vm.binding_class = b;
@@ -273,7 +279,7 @@ fn inspect(vm: &Vm, b: Value) -> String { format!("#<Binding:0x{:016x}>", 0x1000
 /// A new Binding of `d` (it reads the heap values from roots, after `define_class`'s allocations).
 fn new_binding(vm: &mut Vm, d: impl Fn(&Vm) -> BindingData) -> Value {
     if vm.binding_class == ClassId::OBJECT {
-        define_class(vm);
+        make_class(vm);
     }
     let data = d(vm);
     vm.new_binding(vm.binding_class, data)

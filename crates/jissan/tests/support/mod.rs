@@ -571,6 +571,12 @@ impl Model<'_> {
                         self.store(addr, width(*w), v);
                         None
                     }
+                    Op::AddMem(m, i) => {
+                        let addr = o(self, m.base).wrapping_add(m.disp as i64 as u64);
+                        let v = self.load(addr, 8).wrapping_add(*i as i64 as u64);
+                        self.store(addr, 8, v);
+                        None
+                    }
                     Op::LoadSlot(s) => Some(self.slots[regs_off + *s as usize]),
                     Op::StoreSlot(s, v) => {
                         self.slots[regs_off + *s as usize] = o(self, *v);

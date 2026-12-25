@@ -3118,7 +3118,7 @@ fn file_helpers(vm: &mut Vm) {
         Ok(vm.new_str(path_extname(path_base(&path)).to_vec(), e))
     });
     // The contents, or [errno, message] if the file cannot be read.
-    // The message of a SystemCallError: "<strerror> @ <func> - <message>" (errno nil: "unknown error").
+    // The message of a SystemCallError: "<strerror> @ <func> - <message>" (errno nil: "unknown error"; `func` only with a message).
     vm.def_private(ClassId::KERNEL, "__syscall_message", 3, |vm, a| {
         let n = vm.arg(&a, 0);
         let mut m = if n.is_fixnum() {
@@ -3128,7 +3128,7 @@ fn file_helpers(vm: &mut Vm) {
             "unknown error".to_string()
         };
         let (func, msg) = (vm.string_bytes(vm.arg(&a, 2)).map(|b| b.to_vec()), vm.string_bytes(vm.arg(&a, 1)).map(|b| b.to_vec()));
-        if let Some(f) = func.filter(|_| n.is_fixnum()) {
+        if let Some(f) = func.filter(|_| n.is_fixnum() && msg.is_some()) {
             m += &format!(" @ {}", String::from_utf8_lossy(&f));
         }
         if let Some(s) = msg {
