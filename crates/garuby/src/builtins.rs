@@ -495,7 +495,7 @@ fn kernel(vm: &mut Vm) {
     });
     vm.def(kernel, "hash", 0, |vm, a| {
         // Array#hash itself is not the recursion-checked walk: its elements are (CRuby's rb_ary_hash).
-        let h = if vm.array(vm.recv(&a)).is_some() { vm.array_hash(vm.recv(&a), a.top())? } else { vm.key_hash(vm.recv(&a), a.top())? };
+        let h = if vm.array(vm.recv(&a)).is_some() { vm.array_hash(vm.recv(&a), a.top())? } else { vm.key_hash_as::<true>(vm.recv(&a), a.top())? };
         Ok(Value::fixnum((h >> 2) as i64).unwrap())
     });
     vm.def(kernel, "object_id", 0, |vm, a| Ok(object_id(vm, vm.recv(&a))));
