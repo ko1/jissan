@@ -1,0 +1,5 @@
+["spawn", [[["Blk", 0], ["Ign", 0], ["Cgt", 0]]]]
+["backquotes", [[["Blk", 0], ["Ign", 0], ["Cgt", 0]]]]
+["popen", [[["Blk", 0], ["Ign", 0], ["Cgt", 0]]]]
+["system", [[["Blk", 0], ["Ign", 0], ["Cgt", 0]]]]
+"can't trap reserved signal: SIGVTALRM"

@@ -114,7 +114,16 @@ One interrupt, from the arrival until machine code runs again: 9,000 to 108,000
 instructions in six programs (a collection at every other one included).  At 100 a second that is at most 11M
 instructions a second, below 1 % of what a core does in one (an estimate from counts, not from times).
 
-## 6. For Thread (the next bundle)
+## 6. For Thread
+
+Built: threads.md.  The timer is `interrupt::tick`; the switch is in `Vm::ints_at`, after the handlers.
+**Going back to an inlined loop is not worth it**: with a tick every 10 ms (another Thread waits for a pipe) and `--jit`, 5 programs
+(`while`, `times` alone and nested, fib(37), `each_slice`) run 65 to 75 M instructions more in all, of which loading io.rb and process.rb
+is about 65 M; what is left is below 1 % of each (2026-12-25, trials `2026-12-25-garuby-threads`).
+What did cost: a tick in a deep recursion makes the records of all its frames, which was counted as if helpers needed
+them often, and the next body wrote each record (fib(37) +29.6 % for good).  Not counted now (`jit_fill`).
+
+What was written before it was built:
 
 The same arming serves a timer: "switch" is one more reason to be pending, done where the handlers are run.  Needed
 besides: a timer that signals the interpreter's thread; the switch of `Vm::ec`, as Fiber's; `held` is per context already.

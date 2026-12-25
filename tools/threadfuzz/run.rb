@@ -28,9 +28,12 @@ ALL = {
   "jit30" => JIT.merge("GARUBY_THREAD_STRESS" => "SEED", "GARUBY_INT_STRESS" => "31"),
   "jit-exit" => JIT.merge("GARUBY_JIT_THRESHOLD" => "3", "GARUBY_THREAD_STRESS" => "SEED", "GARUBY_JIT_EXIT_STRESS" => "5", "GARUBY_INT_STRESS" => "11"),
   "jit-gc" => JIT.merge("GARUBY_JIT_THRESHOLD" => "1", "GARUBY_THREAD_STRESS" => "SEED", "GARUBY_GC_STRESS" => "11", "GARUBY_INT_STRESS" => "17"),
+  # (for a checking build: `--features garuby/gc_check`)
+  "calls" => { "GARUBY_THREAD_STRESS" => "SEED", "GARUBY_GC_STRESS" => "3", "GARUBY_GC_STRESS_CALLS" => "1", "GARUBY_GC_BACKING" => "fresh-ranges" },
+  "jit-calls" => JIT.merge("GARUBY_JIT_THRESHOLD" => "1", "GARUBY_THREAD_STRESS" => "SEED", "GARUBY_GC_THRESHOLD_MIN" => "4096", "GARUBY_GC_STRESS_CALLS" => "1", "GARUBY_INT_STRESS" => "23"),
   "locals" => { "GARUBY_THREAD_STRESS" => "SEED", "GARUBY_CHECK_LOCALS" => "1", "GARUBY_GC_STRESS" => "19" },
 }
-modes ||= ALL.keys
+modes ||= ALL.keys - %w[calls jit-calls]
 FileUtils.mkdir_p(out)
 LIMIT = Integer(ENV["LIMIT"] || 60)
 def cap(env, *cmd, o, e) = system(env, "systemd-run", "--user", "--scope", "-q", "-p", "MemoryMax=4G", "-p", "MemorySwapMax=0", "timeout", "-s", "KILL", LIMIT.to_s, *cmd, in: File::NULL, out: o, err: e)

@@ -118,6 +118,8 @@ pub(crate) struct Threads {
     /// Those that could run, but the one that does.
     queue: VecDeque<usize>,
     waiters: Vec<Waiter>,
+    /// By `On`: how many of them are not woken.
+    waiting: [usize; On::Sleep as usize + 1],
     next_waiter: u64,
     /// When the one running was switched to.
     since: Option<Instant>,
@@ -145,7 +147,7 @@ impl Threads {
     pub(crate) fn new() -> Self {
         let c = ClassId::OBJECT;
         let e = ClassId::STANDARD_ERROR;
-        Threads { list: vec![Thread::new(Value::NIL, State::Run)], cur: 0, live: 1, queue: VecDeque::new(), waiters: Vec::new(), next_waiter: 0, since: None, timer: None, tick_at: None, stress: 0, report: true, abort: false, ignore_deadlock: false, class: c, location: c, mutex: c, monitor: c, error: e, closed_error: e, fatal: ClassId::EXCEPTION, names: None }
+        Threads { list: vec![Thread::new(Value::NIL, State::Run)], cur: 0, live: 1, queue: VecDeque::new(), waiters: Vec::new(), waiting: Default::default(), next_waiter: 0, since: None, timer: None, tick_at: None, stress: 0, report: true, abort: false, ignore_deadlock: false, class: c, location: c, mutex: c, monitor: c, error: e, closed_error: e, fatal: ClassId::EXCEPTION, names: None }
     }
 
     pub(crate) fn current(&self) -> usize { self.cur }
@@ -275,7 +277,7 @@ impl Vm<'_> {
     }
 
     /// Somebody waits for what comes from outside.
-    fn threads_have_hope(&self) -> bool { self.threads.ignore_deadlock || self.blop.as_ref().is_some_and(|b| b.has_hope()) || self.threads.waiters.iter().any(|w| w.what == On::Sleep && !w.woken) }
+    fn threads_have_hope(&self) -> bool { self.threads.ignore_deadlock || self.blop.as_ref().is_some_and(|b| b.has_hope()) || self.threads.waiting[On::Sleep as usize] != 0 }
 
     /// CRuby's rb_check_deadlock: a `fatal` for the main Thread.  False: it has one already.
     fn threads_deadlock(&mut self) -> bool {
@@ -359,7 +361,7 @@ impl Vm<'_> {
         }
         let now = Instant::now();
         let slice = (!self.threads.queue.is_empty()).then(|| self.threads.since.unwrap_or(now) + self.quantum());
-        let (fds, deadline) = self.blop.as_ref().map_or((None, None), |b| (b.has_fds().then(|| now + LOOK), b.next_deadline()));
+        let (fds, deadline) = self.blop.as_mut().map_or((None, None), |b| (b.has_fds().then(|| now + LOOK), b.next_deadline()));
         if let Some(at) = [slice, fds, deadline].into_iter().flatten().min() {
             self.thread_tick_at(at, now);
         }
@@ -375,7 +377,8 @@ impl Vm<'_> {
     }
 
     fn thread_tick_at(&mut self, at: Instant, now: Instant) {
-        if self.threads.tick_at.is_some_and(|t| t <= at && t > now) {
+        // (one whose time has come is on its way: set again and again it would never fire)
+        if self.threads.tick_at.is_some_and(|t| t <= at || t <= now) {
             return;
         }
         if self.threads.timer.is_none() {
@@ -528,13 +531,22 @@ impl Vm<'_> {
     fn waiter(&mut self, what: On, on: Value) -> u64 {
         self.threads.next_waiter += 1;
         let id = self.threads.next_waiter;
+        self.threads.waiting[what as usize] += 1;
         self.threads.waiters.push(Waiter { id, thread: self.threads.cur, what, on, woken: false, op: None });
         id
     }
 
     fn end_waiter(&mut self, id: u64) -> Waiter {
         let i = self.threads.waiters.iter().rposition(|w| w.id == id).expect("a waiter ends once");
-        self.threads.waiters.remove(i)
+        let w = self.threads.waiters.remove(i);
+        self.threads.waiting[w.what as usize] -= !w.woken as usize;
+        w
+    }
+
+    /// `w` is woken (`Waiter::woken`).
+    fn mark_woken(&mut self, i: usize) {
+        let w = &mut self.threads.waiters[i];
+        self.threads.waiting[w.what as usize] -= !std::mem::replace(&mut w.woken, true) as usize;
     }
 
     /// (`blop_wait_or`) Its operation is `op`.  It may have been woken already: a check comes before the operation, and
@@ -551,8 +563,8 @@ impl Vm<'_> {
     pub(crate) fn wait_is_hard(&self) -> bool { self.threads.list[self.threads.cur].hard }
 
     fn wake_at(&mut self, i: usize) {
-        let w = &mut self.threads.waiters[i];
-        w.woken = true;
+        self.mark_woken(i);
+        let w = &self.threads.waiters[i];
         let (t, op) = (w.thread, w.op);
         if let (Some(op), Some(b)) = (op, &mut self.blop) {
             b.complete(op, Ok(1));
@@ -562,7 +574,7 @@ impl Vm<'_> {
 
     /// Wakes the first that waits for `what` of `on`.
     fn wake_first(&mut self, what: On, on: Value) -> bool {
-        if self.threads.waiters.is_empty() {
+        if self.threads.waiting[what as usize] == 0 {
             return false;
         }
         match self.threads.waiters.iter().position(|w| w.what == what && w.on == on && !w.woken) {
@@ -817,6 +829,9 @@ impl Vm<'_> {
 
     /// The Mutexes of Threads that ended are open.
     fn wake_for_dead_owners(&mut self) {
+        if self.threads.waiting[On::Lock as usize] == 0 {
+            return;
+        }
         for i in 0..self.threads.waiters.len() {
             let w = &self.threads.waiters[i];
             if w.what == On::Lock && !w.woken && self.owner_index(w.on).is_none() {
@@ -1431,9 +1446,12 @@ fn define_cond(vm: &mut Vm, c: ClassId) {
     });
     /// Wakes the first that waits for `c`.
     fn signal(vm: &mut Vm, c: Value) -> bool {
-        let Some(w) = vm.threads.waiters.iter_mut().find(|w| w.what == On::Cond && w.on == c && !w.woken) else { return false };
-        w.woken = true;
-        let t = w.thread;
+        if vm.threads.waiting[On::Cond as usize] == 0 {
+            return false;
+        }
+        let Some(i) = vm.threads.waiters.iter().position(|w| w.what == On::Cond && w.on == c && !w.woken) else { return false };
+        vm.mark_woken(i);
+        let t = vm.threads.waiters[i].thread;
         vm.wake_sleeper(t);
         true
     }

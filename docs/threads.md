@@ -25,6 +25,9 @@ Mutex・ConditionVariable・Queue・SizedQueue・Monitor・`join`・`value`・`s
 - 起こされた側は必ず条件を見直す（起こされてから走るまでに、ほかの Thread が取っていることがある）。
 - **起こされたのに例外で抜けるときは、起こされたことを次の待ち手に渡す**（失うと、物があるのに全員が眠る）。
 - `Vm::park` の順番は「済んだか → 割り込み → ほかの Thread に切り替え → 誰も走れなければ pump」。**完了と cancel が重なったら完了が勝つ**。割り込みは直後の検査で届く。
+  byte を動かさないもの（`Timer`・`Poll`: Mutex・Queue・`join`・`sleep`・`select`）は割り込みが先（CRuby と同じ。`handle_interrupt` の block を出てから届くと、届く場所が変わる）。失うものは無い: 起こされたことは次の待ち手に渡る。
+- **割り込まれてはいけない待ち**（`Mutex#sleep` が lock を取り戻す所、`p` の書き出し）は `Vm::uninterrupted`。割り込みと signal は、その後に見る。
+- 費用: 誰も待っていない Mutex の `unlock` は待ち手の列を見ない（種類ごとの数だけを見る）。待ち手が居るときは先頭から探すので、別々の Queue で待つ Thread が 1,000 本あると `push` 1 回が約 8,000 命令増える。
 
 Mutex の持ち主は「fiber の通し番号と Thread の番号」の Integer 1 つ。Thread が終わると、その番号を持つ Mutex は開いたものとして扱う（持っている Mutex の一覧は作らない）。終わるときに、それを待っている Thread を起こす。
 
@@ -50,10 +53,10 @@ Mutex・ConditionVariable・Queue・SizedQueue・Monitor は Rust で書く: 途
 
 ## 4. 時間切れ
 
-- timer は `timer_create`（`SIGEV_THREAD_ID`、`SIGVTALRM`: CRuby が自分用に取っている signal）。handler は interpreter の thread で走り、`interrupt::tick` が印を立てて arm するだけ。signal と同じく、もともとある検査が失敗する形なので、通常の道に命令は増えない。
+- timer は `timer_create`（`SIGEV_THREAD_ID`、`SIGVTALRM`: CRuby が自分用に取っている signal。`trap` は断る）。C のライブラリの system call は続く（`SA_RESTART`）。子 process には timer も handler も残らない（tests/rb/thread_child.rb）。handler は interpreter の thread で走り、`interrupt::tick` が印を立てて arm するだけ。signal と同じく、もともとある検査が失敗する形なので、通常の道に命令は増えない。
 - **1 回ずつ仕掛ける**: 走れる Thread がほかに居るか、待っている blop に fd か期限があるときだけ。次の時刻は、fd があれば 10 ms 後、なければ「持ち時間の残り」と「いちばん近い期限」の早い方。全員が待っているときは仕掛けず、pump で眠る。
 - 検査では、`pump` を時間 0 で 1 回（計算中でも、よその Thread の IO と期限が進む）、持ち時間（100 ms、CRuby と同じ）を使い切っていて走れる Thread が居れば切り替える。
-- 機械語の loop は、今までの印で抜けて、interpreter が切り替える。inline 化した loop に戻れない件（interrupts.md 6）は、費用を測って決める（8 章）。
+- 機械語の loop は、今までの印で抜けて、interpreter が切り替える。inline 化した loop に戻れない件は、費用を測って見送った（interrupts.md 6）。
 
 ## 5. 割り込み
 
@@ -92,4 +95,5 @@ Mutex・ConditionVariable・Queue・SizedQueue・Monitor は Rust で書く: 途
 ## 9. 試験
 
 - `GARUBY_THREAD_STRESS=<seed>`: 検査の所ごとに、乱数で切り替える（相手も乱数で選ぶ）。`GARUBY_INT_STRESS` と同じく、interpreter の検査はいつも遅い道を通る。
+- CRuby の `test/ruby/test_thread*.rb` は `tools/upstream/mini_unit.rb`（test/unit の小さい代わり）で流す。
 - `tools/threadfuzz`: Thread の数 × Queue / Mutex / ConditionVariable / sleep / raise / kill / ensure / Fiber の組を作り、不変条件（更新が失われない・`ensure` が 1 回ずつ・全部終わる）を見る。止まったものは deadlock の検出が、誰が何を待っているかを出す。

@@ -362,8 +362,9 @@ impl<'p> Vm<'p> {
                 self.ec.frames[i] = Frame { func: br.func, base, pc: 0, dst: 0, blk: br.outer, own: h, cref: br.cref, flags: ENTRY | NATIVE, method: br.method, home: br.home };
                 continue;
             }
-            // Often: the caller's next body writes the record (`Callee::full`).
-            if self.jit.fills[n] < crate::jit::FILLS {
+            // Often: the caller's next body writes the record (`Callee::full`).  Not counted for an interrupt, which
+            // makes those of all the frames there are (a tick in a deep recursion made each call cost a third more for good).
+            if self.jit.fills[n] < crate::jit::FILLS && !crate::interrupt::came() {
                 self.jit.fills[n] += 1;
                 if self.jit.fills[n] == crate::jit::FILLS || self.jit.full.get(d.func as usize).is_some_and(|f| *f) {
                     self.jit.fills[n] = crate::jit::FILLS;

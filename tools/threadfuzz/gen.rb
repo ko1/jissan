@@ -156,7 +156,19 @@ def timeouts
   S
 end
 
-KINDS = %i[counter counter pipeline pipeline condition victims victims losers losers locals pipes timeouts]
+# Threads that only compute until another, which sleeps or waits for a pipe, says so.
+def spinners
+  i = id
+  wait = pick("sleep 0.00#{n(1, 9)}", "x#{i}.gets", "Queue.new.pop(timeout: 0.00#{n(1, 9)})", "`echo a`", "3.times { sleep 0.001 }")
+  <<~S
+    x#{i}, y#{i} = IO.pipe
+    stop#{i} = false
+    s#{i} = #{n(1, 3)}.times.map { Thread.new { k = 0; #{pick("k += 1 until stop#{i}", "loop { k += 1; break if stop#{i} }", "until stop#{i}; #{work}; end")}; :stopped } }
+    checks << -> { y#{i}.puts "go"; #{wait}; stop#{i} = true; "spinners #{i} \#{s#{i}.map(&:value).uniq}" }
+  S
+end
+
+KINDS = %i[spinners counter counter pipeline pipeline condition victims victims losers losers locals pipes timeouts]
 puts "require \"monitor\"; require \"timeout\"", "$stdout.sync = true", "checks = []"
 n(2, 7).times { puts send(KINDS[R.rand(KINDS.size)]) }
 puts "checks.each { |c| puts c.call }", "puts \"end \#{(Thread.list - [Thread.current]).count { |t| t.name != \"Timeout stdlib thread\" && t.status != \"sleep\" }}\""

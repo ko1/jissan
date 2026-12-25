@@ -19,10 +19,10 @@
 | `crates/garuby/src/cext/ffi.rs` | 15 | 15 | C 拡張の互換層と C の境目（下の 7 章、cext-1） |
 | ほかの garuby のファイル | 0 | 0 | `lib.rs` の `#![deny(unsafe_code)]`。`allow` は `prism`・`fiber_os`・`signal_os`・`heap`（heap4-e までは `heap2`）・`io_fd` と `jit::enter`（`jit/mod.rs` の宣言）、`cext::ffi`（`cext/mod.rs` の宣言）の 7 モジュールだけ。KASSAN・builder・lowering・helper の本体（`jit/rt.rs`）は safe |
 | `crates/jissan/src/mem.rs` | 9 | 6 | JIT の実行可能メモリと生成コードへの入口（下の 3 章） |
-| `crates/garuby/src/signal_os.rs` | 13 | 12 | signal の登録・待ち・インタプリタが読む表（下の 5 章、int-1。io-2 が `KICK` の登録と `keeping` を足した） |
+| `crates/garuby/src/signal_os.rs` | 17 | 16 | signal の登録・待ち・インタプリタが読む表（下の 5 章、int-1。io-2 が `KICK` の登録と `keeping`、thr-1 が Thread の timer を足した） |
 | ほかの jissan のファイル | 0 | 0 | `lib.rs` の `#![deny(unsafe_code)]`。`allow` は `mem` の 1 モジュールだけ。TOSSAN（LIR）・検証器・レジスタ割り付け・アセンブラ・emitter は safe |
 
-合計は 104 キーワード（io-2 の後。`io_fd.rs` 20 と `signal_os.rs` の +3）。81（cext-1 の後。前は 66: int-1 の後の「65」は 1 つ数え落としていた。+15 は全部 `cext/ffi.rs`）。int-1 の前は 55 キーワード（garuby 46 + jissan 9）。fiber_os でキーワードが操作より 1 つ多いのは、naked 関数 `switch_stack` が `#[unsafe(naked)]` と `unsafe extern "C" fn` の 2 つを持つため。heap で操作が 1 つ多いのは、#6 が 1 つの block で `mprotect` と `madvise` を呼ぶため。
+合計は 108 キーワード（thr-1 の後、`signal_os.rs` の +4）。104（io-2 の後。`io_fd.rs` 20 と `signal_os.rs` の +3）。81（cext-1 の後。前は 66: int-1 の後の「65」は 1 つ数え落としていた。+15 は全部 `cext/ffi.rs`）。int-1 の前は 55 キーワード（garuby 46 + jissan 9）。fiber_os でキーワードが操作より 1 つ多いのは、naked 関数 `switch_stack` が `#[unsafe(naked)]` と `unsafe extern "C" fn` の 2 つを持つため。heap で操作が 1 つ多いのは、#6 が 1 つの block で `mprotect` と `madvise` を呼ぶため。
 
 関門の `grep -rn unsafe crates/*/src | wc -l` は属性とコメントの行も数える: heap1-newheap の前 38（jit-s1 の後）→ 後 79（+41 = heap2 のキーワードの行 19 + `// unsafe N:` のコメント 19 + doc コメント 2〔`mod.rs`・`object.rs`〕+ `lib.rs` の `allow` 1）。
 
@@ -248,6 +248,7 @@ io-2（docs/io.md）の前 115（int-1 の後）→ 後は下の 6 章。
 | S6 | `wait` | `ppoll`（`sleep` と、backquote の出力を待つ所） | 「見てから待つ」の間に来た signal を取りこぼさない | `thread::sleep` を短く刻む | 起きる回数が増え、届くのが刻みの分遅れる |
 | S7 | `Shared` の `Sync` | `UnsafeCell` の static | インタプリタの loop が読む表 | `AtomicU8` / `AtomicU16` | **測った**: LLVM が atomic の読みを `test` のメモリ operand に畳まない。演算 1 つにつき +1 命令。atomic の版は全体で loop +2.6 %、gcd +2.0 %、fib +1.4 %、tak +1.1 %（呼び出しの検査と `check_ints` の置き方の分も入った値）、今の形は 4 本とも 0.001 % 以下。1 byte にするのは、2 byte の volatile も畳まれなかったため |
 | S8・S9 | `Shared::get` / `set` | volatile の読みと書き | 同上 | 同上 | 同上 |
+| S10〜S12 | `Timer` | `gettid`・`timer_create`・`timer_settime`（と S3 の `sigaction`） | 計算だけの Thread を止める時間切れ（docs/threads.md 4）。signal は interpreter の thread に届くので、`Shared` の前提（書くのは同じ thread）が保たれる | 2 本目の native thread が眠って印を立てる | `Shared` の表を別の thread から書くことになり、S7 で測った atomic の費用が全部の program にかかる。atomic の印 1 つだけにすると、loop の検査が増える |
 
 守らせていること: 添字は `assert!`、表への参照は作らない（値で読み書きする）、`connect` と `disconnect` は `Vm::run_main` の中だけ。
 守らせていないこと: `Shared` をインタプリタ以外の thread から触らないこと（触るのは `vm.rs`・`interrupt.rs` だけ）。S2 の `Words` は `&mut Vm` の中にあり、handler の `&Words` と重なる。中身が全部 atomic で、handler は同じ thread の命令の間で走るので動くが、Rust の借用の決まりの上では機械語が `Vm` を書くのと同じ扱い（3.3 の J4 と同じ根拠）。
@@ -274,7 +275,7 @@ io-2（docs/io.md）の前 115（int-1 の後）→ 後は下の 6 章。
 | IO13 | `pthread_kill`（blop の worker を止める） | `JoinHandle` を借りている間は join されていないので、id は有効 |
 | IO14 | `Command::pre_exec` | closure は fork の前に作った Vec を読み、system call だけをする（割り当て・lock なし） |
 
-`signal_os.rs` に足したもの: S3 と同じ `sigaction`（`KICK` = SIGVTALRM の、何もしない handler。`keeping` = 失敗した `exec` の後に SIGPIPE を元へ戻す 2 つ）、S6 の `ppoll` は 1 つの fd から slice になった。
+`signal_os.rs` に足したもの: S3 と同じ `sigaction`（`KICK` = 64 番の、何もしない handler。thr-1 までは SIGVTALRM。Thread の timer は system call を続けさせる `SA_RESTART` つき、`KICK` は終わらせるので付けない。handler の flag は signal の番号ごとなので、番号を分けた。`keeping` = 失敗した `exec` の後に SIGPIPE を元へ戻す 2 つ）、S6 の `ppoll` は 1 つの fd から slice になった。
 
 ## 7. C 拡張の互換層（`crates/garuby/src/cext/ffi.rs`）
 

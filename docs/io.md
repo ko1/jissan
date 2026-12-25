@@ -44,7 +44,8 @@ koruby の **blop**（BLocking OPeration。user 2026-12-24）を、saruby が Ru
 - **park 規律**: buffer は `IoData` の中（GC の heap の外）。`Read` には空の buffer を渡し、返ってから足す。String の byte への参照を待ちをまたいで持たない。
 - **signal**: `Poll` と `Timer` は、handler を走らせて（`check_ints_at`）待ち続ける。`Read` / `Write` は `EINTR` で**返る**: 呼んだ側が buffer を `IoData` に戻し、handler を走らせ、object を取り直して最初から試す。handler が同じ IO を閉じても、同じ IO に書いても、GC が object を動かしてもよい（待っている `Write` が、handler の後に古い buffer を書くことがない）。
 - **signal の取りこぼし**は `ppoll` の sigmask で防ぐ: signal を止めてから「来ているか」を見て、`ppoll` が眠るときだけ通す。眠る所が pump 1 か所なので、これで全部に効く（前の案の timer は要らない）。数え上げの確認: `~/ruby/src/trials/2026-12-25-garuby-blop/blop_model.py`。
-- **Thread（束 6）が入る所**: `Vm::park(id, top)`。今は「signal を見る → pump → 済んだか」の loop。Thread では、済むまでほかの Thread に切り替え、run queue が空のときだけ pump する。`blop_wait` を呼ぶ側は変わらない。
+- **Thread**（docs/threads.md）: `Vm::park` は、済むまでほかの Thread に切り替え、誰も走れないときだけ pump する。`blop_wait` を呼ぶ側は変わらない。
+- **1 つの IO を 2 つの Thread が使うとき**: 待つ間、`rbuf` / `wbuf` は操作の側にある。ほかの Thread がその IO を読む・書き出すと、戻った buffer が上書きして失われるので、読む側・書く側に 1 本ずつ順番待ちがある（`IoData::reader` / `writer`、`Vm::io_hold`。CRuby の `write_lock` に当たる）。大きい String の `write` は、途中でほかの Thread の分が混ざらない。同じ Thread の signal の handler は待たずに通る。
 
 | Ruby | blop |
 |---|---|
@@ -53,7 +54,7 @@ koruby の **blop**（BLocking OPeration。user 2026-12-24）を、saruby が Ru
 | `sleep` | `Timer` |
 | `system`・`` ` ``・popen の `close`・`Process.wait(pid)` | `pidfd_open` の fd の `Poll`、その後 `waitpid(WNOHANG)`。どの子でもよい `wait` と、pidfd が無いときは `Timer`（1 ms から 20 ms まで倍々）で聞き直す（SIGCHLD を trap していれば、それでも起きる） |
 | `flock` | `LOCK_NB` で試し、`Timer` で聞き直す。worker に任せないのは、途中でやめたときに取れた lock が残るから |
-| FIFO の `open` | `O_NONBLOCK` で試せるのは書く側だけ（ENXIO）。読む側は `Cfunc`。やめるときは worker に `SIGVTALRM` を送って `open(2)` を終わらせる（送っては済んだかを見る、を繰り返す） |
+| FIFO の `open` | `O_NONBLOCK` で試せるのは書く側だけ（ENXIO）。読む側は `Cfunc`。やめるときは worker に signal（`KICK`、64 番）を送って `open(2)` を終わらせる（送っては済んだかを見る、を繰り返す） |
 | C 拡張の `rb_wait_for_single_fd`・`rb_io_wait`・`rb_nogvl` | `Poll`・`Cfunc`（cext の側から呼べる入口を置く） |
 
 ## 3. 寿命

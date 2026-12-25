@@ -169,6 +169,11 @@ pub struct Slab {
     free: Vec<u32>,
     /// The Threads whose operations ended since the scheduler looked.
     pub(crate) woken: Vec<u32>,
+    /// Of the pending ones: how many wait for a descriptor, how many have a deadline, and the first of those
+    /// (None with some: not known, `first_deadline` looks).
+    fds: usize,
+    timed: usize,
+    first: Option<Instant>,
 }
 
 /// One descriptor of an operation is ready (engine -> slab).
@@ -180,6 +185,11 @@ pub struct Ready {
 
 impl Slab {
     fn insert(&mut self, op: Op, deadline: Option<Instant>, thread: u32) -> Id {
+        self.fds += op.interest().next().is_some() as usize;
+        if let Some(d) = deadline {
+            self.first = if self.timed == 0 { Some(d) } else { self.first.map(|f| f.min(d)) };
+            self.timed += 1;
+        }
         let index = self.free.pop().unwrap_or_else(|| {
             self.slots.push((0, Slot::Free, 0));
             self.slots.len() as u32 - 1
@@ -193,13 +203,32 @@ impl Slab {
 
     fn done(&mut self, id: Id) -> bool { !matches!(self.slot(id), Some(Slot::Pending(..))) }
 
+    /// A pending operation is one no longer.
+    fn ended(&mut self, op: &Op, deadline: Option<Instant>) {
+        self.fds -= op.interest().next().is_some() as usize;
+        if deadline.is_some() {
+            self.timed -= 1;
+            if self.first == deadline {
+                self.first = None;
+            }
+        }
+    }
+
+    fn first_deadline(&mut self) -> Option<Instant> {
+        if self.timed != 0 && self.first.is_none() {
+            self.first = self.pending().filter_map(|p| p.2).min();
+        }
+        self.first.filter(|_| self.timed != 0)
+    }
+
     /// (koruby's post) The result of a pending operation; a second one is dropped: the first to end it wins.
     pub fn complete(&mut self, id: Id, r: Res) {
         if let Some(s) = self.slot(id)
             && let Slot::Pending(..) = s
-            && let Slot::Pending(op, _) = std::mem::replace(s, Slot::Free)
+            && let Slot::Pending(op, deadline) = std::mem::replace(s, Slot::Free)
         {
-            *s = Slot::Done(op, r);
+            self.ended(&op, deadline);
+            self.slots[id.index as usize].1 = Slot::Done(op, r);
             self.woken.push(self.slots[id.index as usize].2);
         }
     }
@@ -212,7 +241,10 @@ impl Slab {
         self.free.push(id.index);
         match s {
             Slot::Done(op, r) => (op, r),
-            Slot::Pending(op, _) => (op, Err(ECANCELED)),
+            Slot::Pending(op, deadline) => {
+                self.ended(&op, deadline);
+                (op, Err(ECANCELED))
+            }
             Slot::Free => unreachable!("a slot of this generation is not free"),
         }
     }
@@ -231,7 +263,7 @@ impl Slab {
     }
 
     fn expire(&mut self) {
-        if self.pending().any(|p| p.2.is_some()) {
+        if self.first_deadline().is_some_and(|d| d <= Instant::now()) {
             let now = Instant::now();
             let due: Vec<(Id, bool)> = self.pending().filter(|p| p.2.is_some_and(|d| d <= now)).map(|p| (p.0, matches!(p.1, Op::Poll(_) | Op::Timer))).collect();
             due.iter().for_each(|&(id, none)| self.complete(id, if none { Ok(0) } else { Err(ETIMEDOUT) }));
@@ -310,9 +342,9 @@ impl Default for Blop {
 
 impl Blop {
     /// Something here can end by itself: a descriptor, a deadline.
-    pub(crate) fn has_hope(&self) -> bool { self.slab.pending().any(|p| p.2.is_some() || p.1.interest().next().is_some()) }
-    pub(crate) fn has_fds(&self) -> bool { self.slab.pending().any(|p| p.1.interest().next().is_some()) }
-    pub(crate) fn next_deadline(&self) -> Option<Instant> { self.slab.pending().filter_map(|p| p.2).min() }
+    pub(crate) fn has_hope(&self) -> bool { self.slab.fds != 0 || self.slab.timed != 0 }
+    pub(crate) fn has_fds(&self) -> bool { self.slab.fds != 0 }
+    pub(crate) fn next_deadline(&mut self) -> Option<Instant> { self.slab.first_deadline() }
     /// `id` waits, and its time ends.
     pub(crate) fn ends(&self, id: Id) -> bool { self.slab.pending().any(|p| p.0 == id && p.2.is_some()) }
     pub(crate) fn complete(&mut self, id: Id, r: Res) { self.slab.complete(id, r); }
@@ -328,7 +360,7 @@ impl Blop {
 
     /// Sleeps until an operation can go on; its results are in the slab then.
     pub(crate) fn pump(&mut self) {
-        let next = self.slab.pending().filter_map(|p| p.2).min();
+        let next = self.slab.first_deadline();
         let mut ready = Vec::new();
         self.engine.pump(&mut self.slab, next.map(|d| d.saturating_duration_since(Instant::now())), &mut ready);
         self.slab.apply(&ready);

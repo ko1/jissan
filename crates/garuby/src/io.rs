@@ -427,6 +427,7 @@ impl Vm<'_> {
             d.rbuf = buf;
             match r {
                 Ok(k) => return Ok(k),
+                Err(sys::EBADF) if d.is(CLOSED) => return io_error(self, "stream closed in another thread"),
                 Err(sys::EINTR) => self.io_ints(s, top)?,
                 Err(ETIMEDOUT) => return self.io_timed_out(top),
                 Err(e) if func == "io_fillbuf" => {
@@ -473,7 +474,9 @@ impl Vm<'_> {
             let d = self.heap.external_mut::<IoData>(v).expect("an IO");
             buf.append(&mut d.wbuf);
             d.wbuf = buf;
+            let closed = d.is(CLOSED);
             match r {
+                Err(sys::EBADF) if closed => return Ok(io_error(self, "stream closed in another thread")),
                 Ok(_) => {}
                 Err(sys::EINTR) => self.io_ints(s, top)?,
                 Err(ETIMEDOUT) => return Ok(self.io_timed_out(top)),
@@ -503,6 +506,7 @@ impl Vm<'_> {
             buf = b;
             match r {
                 Ok(n) => at += n,
+                Err(sys::EBADF) if self.heap.external::<IoData>(self.at(s)).is_some_and(|d| d.is(CLOSED)) => return io_error(self, "stream closed in another thread"),
                 Err(sys::EINTR) => {
                     self.io_ints(s, top)?;
                     continue;
