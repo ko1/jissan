@@ -50,6 +50,31 @@ t_nap(VALUE self, VALUE how, VALUE ms)
     return INT2FIX(errno);
 }
 
+static VALUE
+thread_body(void *p)
+{
+    VALUE a = (VALUE)p;
+    rb_thread_wait_for((struct timeval){ 0, 2000 });
+    return rb_ary_push(a, rb_mutex_locked_p(rb_ary_entry(a, 0)));
+}
+
+static VALUE
+t_threads(VALUE self)
+{
+    VALUE m = rb_mutex_new(), a = rb_ary_new_from_args(1, m), r = rb_ary_new();
+    rb_mutex_lock(m);
+    VALUE t = rb_thread_create(thread_body, (void *)a);
+    rb_ary_push(r, rb_mutex_trylock(m));
+    rb_funcall(t, rb_intern("join"), 0);
+    rb_ary_push(r, rb_ary_entry(a, 1));
+    rb_mutex_sleep(m, rb_float_new(0.001));
+    rb_mutex_unlock(m);
+    rb_ary_push(r, rb_mutex_locked_p(m));
+    rb_ary_push(r, rb_mutex_trylock(m));
+    RB_GC_GUARD(a);
+    return r;
+}
+
 void
 Init_cext_core_test(void)
 {
@@ -75,6 +100,7 @@ Init_cext_core_test(void)
     const VALUE a = rb_define_class("CPair", k);
     rb_define_method(a, "to_ary", key_to_ary, 0);
     rb_define_singleton_method(m, "const_missing", const_missing, 1);
+    rb_define_singleton_method(m, "threads", t_threads, 0);
     rb_define_singleton_method(m, "nap", t_nap, 2);
     rb_define_singleton_method(m, "override", t_override, 0);
     rb_define_method(rb_define_class("CWriter", rb_cObject), "write", write_, 1);

@@ -307,11 +307,11 @@ impl<'p> Vm<'p> {
     fn lookup_steps(&self, steps: &[(ClassId, bool, Holder)], mid: Sym, set: SetId) -> Option<(Method, Visibility, ClassId, usize)> {
         let table = self.refine.as_ref();
         let mut vis = None;
-        let mut look = |k: ClassId| match self.methods.get(&(k, mid)) {
+        let mut look = |k: ClassId| match self.entry_at(k, mid) {
             None => None,
             Some(Method::Undef) => Some(None),
-            Some(&m) => {
-                let v = *vis.get_or_insert_with(|| (self.visibility.get(&(k, mid)).copied().unwrap_or(Visibility::Public), k));
+            Some(m) => {
+                let v = *vis.get_or_insert_with(|| (self.entry_visibility(k, mid, m), k));
                 (!matches!(m, Method::ZSuper)).then_some(Some((m, v.0, v.1)))
             }
         };
@@ -545,7 +545,7 @@ impl<'p> Vm<'p> {
         self.reserve(top + 1 + args.len())?;
         self.ec.regs[top] = recv;
         self.ec.regs[top + 1..top + 1 + args.len()].copy_from_slice(args);
-        let to = Args { at: top, argc: args.len(), blk: a.blk, kw: a.kw };
+        let to = Args { at: top, argc: args.len(), blk: a.blk, kw: a.kw, own: false };
         match d.entry {
             Method::Proc(i, owner, mid) => self.invoke_bmethod_as(i, owner, mid, to, holder),
             Method::Func(id, owner, mid, cref) => {
@@ -581,7 +581,10 @@ impl<'p> Vm<'p> {
         };
         let class = self.class_of(recv);
         let set = if plain_first && self.lookup(class, name).is_some() { 0 } else { self.refine_set(cref) };
-        match self.lookup_refined(class, name, set).or_else(|| self.lookup_entry(class, name)) {
+        let refined = self.lookup_refined(class, name, set);
+        match refined.or_else(|| self.lookup_entry(class, name)) {
+            // (CRuby calls a refined one that is private)
+            Some((_, vis @ (Visibility::Private | Visibility::Protected), _)) if refined.is_none() => self.method_missing(recv, name, args, NO_BLOCK, kw, top, Self::missing_of(vis)),
             Some((m, ..)) => self.call_kw(m, recv, args, NO_BLOCK, kw, top),
             None => self.method_missing(recv, name, args, NO_BLOCK, kw, top, Missing::NoEntry),
         }
@@ -606,7 +609,7 @@ impl<'p> Vm<'p> {
         if self.string_bytes(s).is_some() {
             return Ok(s);
         }
-        let text = self.any_to_s(self.ec.regs[r]);
+        let text = crate::builtins::addr_to_s(self, self.ec.regs[r]);
         Ok(self.new_string(text.into_bytes()))
     }
 
@@ -1038,6 +1041,7 @@ fn import_methods(vm: &mut Vm, a: Args) -> Result {
         .collect();
     let own = t.set_id(fixed);
     for m in modules {
+        vm.load_core_of(m, a.top())?;
         let mut all: Vec<(Sym, Method)> = vm.methods.iter().filter(|(k, _)| k.0 == m).map(|(k, &e)| (k.1, e)).collect();
         all.sort_by_key(|e| e.0.0);
         for (mid, e) in all {

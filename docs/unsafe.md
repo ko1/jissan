@@ -282,7 +282,7 @@ io-2（docs/io.md）の前 115（int-1 の後）→ 後は下の 6 章。
 
 設計は docs/cext.md。`unsafe` はこの 1 ファイルだけで、C から呼ばれる関数の本体（`api.rs`）、呼び出し・登録・T_DATA（`mod.rs`）、handle の表（`heap/handles.rs`）は safe。
 
-**この層には、Rust の外にも検査されないコードがある**: `cext/gcext.c`（約 1,900 行の C）と、拡張そのもの。拡張は渡された番地に何でも書けるので、読んだ時点で garuby のメモリ安全性は拡張を信じることになる（CRuby と同じ）。`gcext.c` には object の配置を書かず、heap の中は必ず `api.rs` の関数で触る。
+**この層には、Rust の外にも検査されないコードがある**: `cext/gcext.c`（約 2,300 行の C）と、拡張そのもの。拡張は渡された番地に何でも書けるので、読んだ時点で garuby のメモリ安全性は拡張を信じることになる（CRuby と同じ）。`gcext.c` には object の配置を書かず、heap の中は必ず `api.rs` の関数で触る。
 
 番号はコードのコメント（`// unsafe N:`）と同じ。
 

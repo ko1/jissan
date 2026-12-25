@@ -93,6 +93,10 @@ fn dup_class(vm: &mut Vm, c: ClassId, initialize_copy: bool, top: usize) -> Resu
     if let Some(&m @ Method::Builtin(..)) = vm.classes[c.0 as usize].meta.and_then(|meta| vm.methods.get(&(meta, mm))) {
         vm.call(m, Value::class(c), &[Value::symbol(intern("class"))], NO_BLOCK, top)?;
     }
+    vm.load_core_of(c, top)?;
+    if let Some(meta) = vm.classes[c.0 as usize].meta {
+        vm.load_core_of(meta, top)?;
+    }
     let k = &vm.classes[c.0 as usize];
     if k.is_singleton {
         return err(ClassId::TYPE_ERROR, "can't copy singleton class");
@@ -326,8 +330,8 @@ fn kernel(vm: &mut Vm) {
         let name = vm.name_arg(&a, 0)?;
         let recv = vm.recv(&a);
         let args: Vec<Value> = (1..a.argc).map(|i| vm.arg(&a, i)).collect();
-        match vm.lookup_entry(vm.class_of(recv), name) {
-            Some((_, vis @ (Visibility::Private | Visibility::Protected), _)) => vm.method_missing(recv, name, &args, a.blk, a.kw, a.top(), Vm::missing_of(vis)),
+        match vm.send_entry(vm.class_of(recv), name) {
+            Some((_, vis @ (Visibility::Private | Visibility::Protected))) => vm.method_missing(recv, name, &args, a.blk, a.kw, a.top(), Vm::missing_of(vis)),
             _ => vm.send_passing(recv, name, &args, &a),
         }
     });
@@ -386,7 +390,6 @@ fn kernel(vm: &mut Vm) {
         if a.argc > 1 {
             return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..1)", a.argc));
         }
-        vm.load_ext_all(a.top())?;
         let all = a.argc == 0 || vm.arg(&a, 0).truthy();
         let names = singleton_methods(vm, vm.class_of(vm.recv(&a)), all);
         Ok(vm.new_array(names.into_iter().map(Value::symbol).collect()))
@@ -422,16 +425,15 @@ fn kernel(vm: &mut Vm) {
             }
         };
         let all = a.argc == 2 && vm.arg(&a, 1).truthy();
-        if vm.lookup_entry(vm.class_of(vm.recv(&a)), name).is_none() {
-            vm.load_ext_for(name, a.top())?;
+        if vm.send_entry(vm.class_of(vm.recv(&a)), name).is_none() {
             vm.load_stubbed(vm.recv(&a), name, a.top())?;
         }
-        if vm.lookup_entry(vm.class_of(vm.recv(&a)), name).is_some_and(|(_, vis, _)| all || vis == Visibility::Public) {
+        if vm.send_entry(vm.class_of(vm.recv(&a)), name).is_some_and(|(m, vis)| (all || vis == Visibility::Public) && !vm.cext.is_unimplemented(m)) {
             return Ok(Value::TRUE);
         }
         // Not found or not visible: as CRuby's basic_obj_respond_to, ask respond_to_missing?.
         // A BasicObject subclass has none: false.
-        let Some(m) = vm.lookup(vm.class_of(vm.recv(&a)), intern("respond_to_missing?")) else { return Ok(Value::FALSE) };
+        let Some(m) = vm.send_lookup(vm.class_of(vm.recv(&a)), intern("respond_to_missing?")) else { return Ok(Value::FALSE) };
         let r = vm.call(m, vm.recv(&a), &[Value::symbol(name), Value::bool(all)], NO_BLOCK, a.top())?;
         Ok(Value::bool(r.truthy()))
     });
@@ -491,7 +493,6 @@ fn kernel(vm: &mut Vm) {
         vm.send(r, crate::insn::INITIALIZE_COPY, &[vm.arg(&a, 0)], a.top())?;
         Ok(vm.recv(&a))
     });
-    vm.def(kernel, "clone", -1, |vm, a| crate::structs::late_load(vm, a, "Kernel", "clone"));
     vm.def(kernel, "hash", 0, |vm, a| {
         // Array#hash itself is not the recursion-checked walk: its elements are (CRuby's rb_ary_hash).
         let h = if vm.array(vm.recv(&a)).is_some() { vm.array_hash(vm.recv(&a), a.top())? } else { vm.key_hash(vm.recv(&a), a.top())? };
@@ -771,11 +772,7 @@ fn classes(vm: &mut Vm) {
         vm.check_class_frozen(c)?;
         for i in 0..a.argc {
             let name = vm.name_arg(&a, i)?;
-            vm.load_late_for(name, a.top())?;
-            if !vm.methods.contains_key(&(c, name)) {
-                vm.load_ext_for(name, a.top())?;
-            }
-            let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+            vm.settle_own(c, name, a.top())?;
             match vm.methods.get(&(c, name)) {
                 Some(Method::Undef | Method::ZSuper) | None => return err(ClassId::NAME_ERROR, format!("method '{}' not defined in {}", name.name(), vm.class_label(c))),
                 Some(_) => {
@@ -798,20 +795,12 @@ fn classes(vm: &mut Vm) {
         }
         let name = vm.name_arg(&a, 0)?;
         if a.argc == 2 && !vm.arg(&a, 1).truthy() {
-            if !matches!(vm.methods.get(&(c, name)), Some(m) if !matches!(m, Method::Undef)) {
-                vm.load_ext_for(name, a.top())?;
-            }
-            let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
-            let own = match vm.methods.get(&(c, name)) {
+            let own = match vm.entry_at(c, name) {
                 None | Some(Method::Undef) => false,
-                Some(_) => vm.visibility.get(&(c, name)).copied().unwrap_or(Visibility::Public) != Visibility::Private,
+                Some(m) => vm.entry_visibility(c, name, m) != Visibility::Private,
             };
             return Ok(Value::bool(own));
         }
-        if vm.lookup_entry(c, name).is_none() {
-            vm.load_ext_for(name, a.top())?;
-        }
-        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
         Ok(Value::bool(vm.lookup_entry(c, name).is_some_and(|(_, vis, _)| vis != Visibility::Private)))
     });
     // `inherit` false looks at the class's own method table only (CRuby's check_definition).
@@ -822,16 +811,12 @@ fn classes(vm: &mut Vm) {
         }
         let name = vm.name_arg(a, 0)?;
         let inherit = a.argc < 2 || vm.arg(a, 1).truthy();
-        if (inherit && vm.lookup_entry(c, name).is_none()) || (!inherit && !vm.methods.contains_key(&(c, name))) {
-            vm.load_ext_for(name, a.top())?;
-        }
-        let Kind::Class(c) = vm.recv(a).kind() else { unreachable!() };
         let vis = if inherit {
             vm.lookup_entry(c, name).map(|(_, v, _)| v)
         } else {
-            match vm.methods.get(&(c, name)) {
+            match vm.entry_at(c, name) {
                 None | Some(Method::Undef) => None,
-                Some(_) => Some(vm.visibility.get(&(c, name)).copied().unwrap_or(Visibility::Public)),
+                Some(m) => Some(vm.entry_visibility(c, name, m)),
             }
         };
         Ok(Value::bool(vis == Some(want)))
@@ -857,6 +842,7 @@ fn classes(vm: &mut Vm) {
             return Ok(Value::NIL);
         }
         for name in visibility_names(vm, &a)? {
+            vm.settle(c, name, a.top())?;
             let Some(m) = vm.lookup(c, name) else {
                 return err(ClassId::NAME_ERROR, format!("undefined method '{}' for module '{}'", name.name(), vm.class_display(c)));
             };
@@ -933,6 +919,7 @@ fn singleton_methods(vm: &Vm, mut c: ClassId, all: bool) -> Vec<Sym> {
         .filter(|&(&(k, mid), m)| owners.contains(&k) && !matches!(m, Method::Undef | Method::ZSuper) && vm.visibility.get(&(k, mid)) != Some(&Visibility::Private))
         .map(|(&(_, mid), _)| mid)
         .collect();
+    names.extend(owners.iter().flat_map(|&k| vm.lazy_methods(k)).filter(|e| e.1 != Visibility::Private).map(|e| e.0));
     names.sort_by_key(|s| s.0);
     names.dedup();
     names
@@ -2026,6 +2013,13 @@ fn set_message(vm: &mut Vm, e: Value, m: Value) {
     }
 }
 
+/// The message that exception `e` was made with, whatever its `to_s` is.
+fn own_message(vm: &mut Vm, e: Value) -> Value {
+    let Some(d) = vm.heap.external::<ExceptionData>(e) else { return vm.new_ascii(b"") };
+    let (b, e) = (d.raw.as_ref().map_or_else(|| d.msg.as_bytes().to_vec(), |r| r.to_vec()), d.enc);
+    vm.new_str(b, e)
+}
+
 fn exception(vm: &mut Vm) {
     let exc = ClassId::EXCEPTION;
     vm.def(exc, "initialize", -1, |vm, a| {
@@ -2038,17 +2032,26 @@ fn exception(vm: &mut Vm) {
         }
         Ok(Value::NIL)
     });
-    let message: Builtin = |vm, a| {
-        let Some(d) = vm.heap.external::<ExceptionData>(vm.recv(&a)) else { return Ok(vm.new_ascii(b"")) };
-        let (b, e) = (d.raw.as_ref().map_or_else(|| d.msg.as_bytes().to_vec(), |r| r.to_vec()), d.enc);
-        Ok(vm.new_str(b, e))
-    };
-    vm.def(exc, "message", 0, message);
-    vm.def(exc, "to_s", 0, message);
+    vm.def(exc, "message", 0, |vm, a| {
+        let (e, name) = (vm.recv(&a), intern("to_s"));
+        if vm.is_default(vm.class_of(e), name) { Ok(own_message(vm, e)) } else { vm.send(e, name, &[], a.top()) }
+    });
+    vm.def(exc, "to_s", 0, |vm, a| {
+        let e = vm.recv(&a);
+        Ok(own_message(vm, e))
+    });
     vm.def(exc, "inspect", 0, |vm, a| {
         let s = vm.recv(&a);
         let class = vm.class_display(vm.real_class(vm.class_of(s)));
-        let (mut msg, raw) = vm.heap.external::<ExceptionData>(s).map_or_else(Default::default, |d| (d.msg.clone(), d.raw.clone().map(|r| (r, d.enc))));
+        let (mut msg, raw) = if vm.is_default(vm.class_of(s), intern("to_s")) {
+            vm.heap.external::<ExceptionData>(s).map_or_else(Default::default, |d| (d.msg.clone(), d.raw.clone().map(|r| (r, d.enc))))
+        } else {
+            let m = to_s(vm, s, a.top())?;
+            let m = vm.str(m).unwrap();
+            let text = crate::vm_str::text(m);
+            let raw = (text.as_bytes() != m.b).then(|| (m.b.into(), m.enc()));
+            (text, raw)
+        };
         if msg.is_empty() {
             return Ok(vm.new_text(class));
         }
@@ -2062,13 +2065,14 @@ fn exception(vm: &mut Vm) {
         }
         Ok(vm.new_formatted(format!("#<{class}: {msg}>")))
     });
-    // Exception#==: the same class, and `message` and `backtrace` ==.
+    // Exception#==: the same class, and what they were made with and `backtrace` ==.
     vm.def(exc, "==", 1, |vm, a| {
         let (s, o) = (vm.recv(&a), vm.arg(&a, 0));
         if s == o {
             return Ok(Value::TRUE);
         }
         let (rs, ro) = (vm.push_root(s), vm.push_root(o));
+        let mut converted = false;
         // Another class's object is converted with its #exception (a delegator); an error there is false.
         if vm.real_class(vm.class_of(s)) != vm.real_class(vm.class_of(o)) {
             let resp = vm.send(vm.root(ro), intern("respond_to?"), &[Value::symbol(intern("exception"))], a.top()).is_ok_and(|r| r.truthy());
@@ -2079,15 +2083,18 @@ fn exception(vm: &mut Vm) {
                 return Ok(Value::FALSE);
             };
             vm.ec.roots[ro] = conv;
+            converted = true;
         }
         let mut result = Ok(true);
         for name in ["message", "backtrace"] {
-            let x = vm.send(vm.root(rs), intern(name), &[], a.top());
+            // (no `to_s` or `message` of the program is called, but that of a converted one)
+            let own = name == "message";
+            let x = if own { Ok(own_message(vm, vm.root(rs))) } else { vm.send(vm.root(rs), intern(name), &[], a.top()) };
             let x = match x {
                 Ok(x) => vm.push_root(x),
                 Err(e) => { result = Err(e); break; }
             };
-            let y = vm.send(vm.root(ro), intern(name), &[], a.top());
+            let y = if own && !converted { Ok(own_message(vm, vm.root(ro))) } else { vm.send(vm.root(ro), intern(name), &[], a.top()) };
             result = match y {
                 Ok(y) => crate::array::equal(vm, vm.root(x), y, a.top()),
                 Err(e) => Err(e),
@@ -2227,7 +2234,6 @@ pub(crate) fn raise_makes(vm: &mut Vm, a: Args) -> Result {
         }
         1 if vm.heap.is_a(vm.arg(&a, 0), HeapKind::Exception) && !vm.program_defines(vm.arg(&a, 0), intern("exception")) => vm.arg(&a, 0),
         1 | 2 => {
-            vm.load_ext_for(intern("exception"), a.top())?;
             let e = if argc == 1 { check_funcall_arg(vm, &a, 0, "exception", |_| [])? } else { check_funcall_arg(vm, &a, 0, "exception", |vm| [vm.arg(&a, 1)])? };
             match e {
                 None => return raise_caused(vm, ClassId::TYPE_ERROR, "exception class/object expected", a.top()),
@@ -2236,7 +2242,6 @@ pub(crate) fn raise_makes(vm: &mut Vm, a: Args) -> Result {
             }
         }
         3 => {
-            vm.load_ext_for(intern("exception"), a.top())?;
             let Some(e) = check_funcall_arg(vm, &a, 0, "exception", |vm| [vm.arg(&a, 1)])? else {
                 return raise_caused(vm, ClassId::TYPE_ERROR, "exception class/object expected", a.top());
             };
@@ -2849,6 +2854,7 @@ pub(crate) fn ruby2_keywords(vm: &mut Vm, a: &Args, c: ClassId) -> Result {
     vm.check_class_frozen(c)?;
     for i in 0..a.argc {
         let name = vm.name_arg_conv(a, i)?;
+        vm.settle_own(c, name, a.top())?;
         let why = match vm.methods.get(&(c, name)).copied() {
             Some(Method::Undef) => return no_method_of(vm, c, name),
             None if vm.lookup_from(c, name).is_none() => return no_method_of(vm, c, name),
@@ -2999,7 +3005,6 @@ fn module_const_get(vm: &mut Vm) {
     vm.def(ClassId::MODULE, "private_instance_methods", -1, |vm, a| instance_methods(vm, &a, &[Visibility::Private]));
     vm.def(ClassId::MODULE, "protected_instance_methods", -1, |vm, a| instance_methods(vm, &a, &[Visibility::Protected]));
     vm.def(ClassId::KERNEL, "methods", -1, |vm, a| {
-        vm.load_ext_all(a.top())?;
         if a.argc == 1 && !vm.arg(&a, 0).truthy() {
             let names = singleton_methods(vm, vm.class_of(vm.recv(&a)), true);
             return Ok(vm.new_array(names.into_iter().map(Value::symbol).collect()));
@@ -3019,7 +3024,6 @@ fn instance_methods(vm: &mut Vm, a: &Args, vis: &[Visibility]) -> Result {
     if a.argc > 1 {
         return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..1)", a.argc));
     }
-    vm.load_ext_all(a.top())?;
     let Kind::Class(c) = vm.recv(a).kind() else { unreachable!() };
     let inherit = a.argc == 0 || vm.arg(a, 0).truthy();
     let mut owners = if inherit { vm.ancestor_list(c) } else { vec![c] };
@@ -3035,7 +3039,6 @@ fn object_methods(vm: &mut Vm, a: &Args, vis: &[Visibility]) -> Result {
     if a.argc > 1 {
         return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..1)", a.argc));
     }
-    vm.load_ext_all(a.top())?;
     let c = vm.class_of(vm.recv(a));
     let mut owners = vm.ancestor_list(c);
     if a.argc == 1 && !vm.arg(a, 0).truthy() {
@@ -3058,6 +3061,7 @@ fn method_list(vm: &mut Vm, owners: &[ClassId], vis: &[Visibility]) -> Value {
             .filter(|&(&(o, _), _)| o == k)
             .map(|(&(_, mid), m)| (mid, if matches!(m, Method::Undef) { None } else { Some(vm.visibility.get(&(k, mid)).copied().unwrap_or(Visibility::Public)) }))
             .collect();
+        own.extend(vm.lazy_methods(k).into_iter().map(|(n, v)| (n, Some(v))));
         own.sort_by_key(|e| e.0.0);
         for (mid, v) in own {
             if seen.contains(&mid) {
@@ -3391,6 +3395,10 @@ pub(crate) fn ext_natives(vm: &mut Vm) {
     });
     let e = const_class(vm, ClassId::OBJECT, "Enumerable").unwrap();
     vm.def_private(e, "__tally_up", 2, tally_up);
+    vm.def_private(ClassId::SYMBOL, "__s", 0, |vm, a| {
+        let Kind::Symbol(s) = vm.recv(&a).kind() else { unreachable!() };
+        Ok(vm.symbol_string(s))
+    });
     // Integer#pow(e, m) (not by the operators: the program may redefine them).
     vm.def_private(ClassId::INTEGER, "__powmod", 2, |vm, a| {
         let (Some(b), Some(e), Some(m)) = (vm.big_of(vm.recv(&a)), vm.big_of(vm.arg(&a, 0)), vm.big_of(vm.arg(&a, 1))) else {
@@ -3779,7 +3787,7 @@ where
     let class = vm.class_of(recv(vm));
     let respond_to = intern("respond_to?");
     let mut responds = false;
-    if let Some(m) = vm.lookup(class, respond_to)
+    if let Some(m) = vm.send_lookup(class, respond_to)
         && !matches!(m, Method::Builtin(_, _, ClassId::KERNEL, n) if n == respond_to)
     {
         let argc = match crate::method::entry_arity(vm, m) {
@@ -3793,12 +3801,12 @@ where
             return Ok(None);
         }
     }
-    if vm.lookup(vm.class_of(recv(vm)), mid).is_some() {
+    if vm.send_lookup(vm.class_of(recv(vm)), mid).is_some() {
         return call(vm).map(Some);
     }
     let respond_missing = intern("respond_to_missing?");
     let class = vm.class_of(recv(vm));
-    if let Some(m) = vm.lookup(class, respond_missing)
+    if let Some(m) = vm.send_lookup(class, respond_missing)
         && !matches!(m, Method::Builtin(_, _, ClassId::KERNEL, n) if n == respond_missing)
     {
         if !vm.call(m, recv(vm), &[Value::symbol(mid), Value::TRUE], NO_BLOCK, top)?.truthy() {
@@ -3807,7 +3815,7 @@ where
         responds = true;
     }
     let missing = intern("method_missing");
-    if vm.lookup(vm.class_of(recv(vm)), missing).is_none_or(|m| {
+    if vm.send_lookup(vm.class_of(recv(vm)), missing).is_none_or(|m| {
         matches!(m, Method::Builtin(_, _, ClassId::BASIC_OBJECT, n) if n == missing)
     }) {
         return Ok(None);
@@ -5066,16 +5074,18 @@ fn case_ascii(vm: &Vm, a: &Args, downcase: bool) -> Result<bool> {
     }
 }
 
-/// `v.to_s` as a String object (`#<Foo>` if `to_s` does not give a String).
+/// `v.to_s` as a String object (`#<Foo:0x...>` if `to_s` does not give a String).
 pub(crate) fn to_s(vm: &mut Vm, v: Value, top: usize) -> Result {
     gc_point!(vm, v);
     if vm.string_bytes(v).is_some() {
         return Ok(v);
     }
-    // `v` may move during the call: what is shown if `to_s` gives no String is made first.
-    let fallback = vm.any_to_s(v);
-    let s = vm.send(v, intern("to_s"), &[], top)?;
-    if vm.string_bytes(s).is_some() { Ok(s) } else { Ok(vm.new_string(fallback.into_bytes())) }
+    let at = vm.push_root(v);
+    let s = vm.send(v, intern("to_s"), &[], top);
+    let v = vm.root(at);
+    vm.pop_root();
+    let s = s?;
+    if vm.string_bytes(s).is_some() { Ok(s) } else { Ok(vm.new_string(addr_to_s(vm, v).into_bytes())) }
 }
 
 /// `v.inspect` as a String object.

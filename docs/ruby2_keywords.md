@@ -33,4 +33,6 @@
 - `Class#attached_object`: 特異クラスは object を引き留めないので、object がもう無ければ NotImplementedError（CRuby は引き留める）
 - `Module#public_instance_method`
 
+（キーワードの受け渡しの全体は docs/keywords.md。印のある Hash は `Hash` の形の道だけを通る）
+
 試験: tests/rb `ruby2_keywords_1225`・`mix_hooks_1225`、fuzzer の `args_mix`。

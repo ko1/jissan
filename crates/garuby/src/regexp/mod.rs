@@ -923,19 +923,7 @@ fn flags_arg(vm: &mut Vm, a: &Args, i: usize) -> Result<u8> {
 
 // ---------------------------------------------------------------- the methods
 
-/// regexp.rb: the methods that few programs call.
-#[cold]
-#[inline(never)]
-pub(crate) fn load(vm: &mut Vm, top: usize) -> Result<()> {
-    if !vm.regexp_loaded {
-        vm.regexp_loaded = true;
-        crate::require::load_source(vm, "<internal:regexp>", include_bytes!("../regexp.rb"), top)?;
-    }
-    Ok(())
-}
-fn late(vm: &mut Vm, a: Args, owner: &str, name: &str) -> Result {
-    crate::structs::stub_run(vm, a, load, true, owner, name)
-}
+// (the methods that few programs call are in regexp.rb: docs/lazy-core.md)
 
 pub fn define(vm: &mut Vm) {
     let re = ClassId::REGEXP;
@@ -1024,7 +1012,6 @@ fn define_class_methods(vm: &mut Vm) {
         TIMEOUT.set(t);
         Ok(vm.arg(&a, 0))
     });
-    vm.def(meta, "try_convert", 1, |vm, a| late(vm, a, "Regexp.", "try_convert"));
 }
 
 fn define_regexp(vm: &mut Vm) {
@@ -1191,7 +1178,6 @@ fn define_regexp(vm: &mut Vm) {
         let p = recv_re(vm, &a)?.core.prog.clone();
         Ok(names_array(vm, &p))
     });
-    vm.def(re, "named_captures", 0, |vm, a| late(vm, a, "Regexp", "named_captures"));
     // [[name, [group, ..]], ..]
     vm.def_private(re, "__named", 0, |vm, a| {
         let p = recv_re(vm, &a)?.core.prog.clone();
@@ -1318,7 +1304,7 @@ fn define_match_data(vm: &mut Vm) {
         Vm::check_args(&a, 1, 2)?;
         let x = vm.arg(&a, 0);
         if a.argc == 2 || !(x.is_fixnum() || matches!(x.kind(), Kind::Symbol(_)) || vm.str(x).is_some()) {
-            return late(vm, a, "MatchData", "__aref");
+            return vm.call_own(ClassId::MATCH_DATA, "__aref", a);
         }
         let k = group_index(vm, &a, 0, vm.recv(&a))?;
         Ok(k.map_or(Value::NIL, |k| group_string(vm, vm.recv(&a), k)))
@@ -1433,10 +1419,6 @@ fn define_match_data(vm: &mut Vm) {
         out.push('>');
         Ok(vm.new_string(out.into_bytes()))
     });
-    macro_rules! late {
-        ($($n:literal),*) => { $( vm.def(md, $n, -1, |vm, a| late(vm, a, "MatchData", $n)); )* };
-    }
-    late!("values_at", "named_captures", "deconstruct_keys", "match_length", "integer_at");
     vm.def(md, "match", 1, |vm, a| {
         if place(vm, &a, 0)? == Value::NIL {
             return Ok(Value::NIL);

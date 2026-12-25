@@ -174,6 +174,7 @@ fn compile_in(vm: &mut Vm, d: &BindingData, source: Str, path: &str, line: i64, 
         "*" => b"__fwd_rest".to_vec(),
         "**" => b"__fwd_kw".to_vec(),
         "&" => b"__fwd_blk".to_vec(),
+        "..." => b"__fwd_all".to_vec(),
         n => n.as_bytes().to_vec(),
     };
     let scopes = layers.iter().map(|(l, _)| l.iter().map(|(n, _)| fwd(&n.name())).collect()).chain([own]).collect();
@@ -381,8 +382,8 @@ fn kernel_local_variables(vm: &mut Vm, _a: Args) -> Result {
     Ok(local_variables(vm, f))
 }
 
-/// What `local_variables` lists: not a numbered parameter, nor the anonymous `*` / `**` / `&`.
-fn listed(n: &str) -> bool { !matches!(n.as_bytes(), [b'_', b'1'..=b'9'] | [b'*', ..] | [b'&']) }
+/// What `local_variables` lists: not a numbered parameter, nor the anonymous `*` / `**` / `&` / `...`.
+fn listed(n: &str) -> bool { !matches!(n.as_bytes(), [b'_', b'1'..=b'9'] | [b'*', ..] | [b'&'] | [b'.', ..]) }
 
 /// The name of argument 0, checked as a local variable's.
 fn local_name(vm: &mut Vm, a: &Args) -> Result<Sym> {

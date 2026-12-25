@@ -172,7 +172,7 @@ fn load_full(vm: &mut Vm, io: ClassId, top: usize) -> Result<()> {
     crate::process::define(vm);
     crate::require::load_source(vm, "<internal:io>", include_bytes!("io.rb"), top)?;
     // (which has stubs of what process.rb defines)
-    vm.load_ext_all(top)?;
+    vm.load_core(crate::vm::lazydefs::File::Ext, top)?;
     crate::require::load_source(vm, "<internal:process>", include_bytes!("process.rb"), top).map(|_| ())
 }
 

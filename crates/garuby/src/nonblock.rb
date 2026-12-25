@@ -6,8 +6,10 @@ class IO
   def nonblock=(on)
     f = __io_fcntl(self, 3, 0)
     __io_fcntl(self, 4, on ? f | 0o4000 : f & ~0o4000)
+    self
   end
   def nonblock(on = true)
+    raise LocalJumpError, "no block given" unless block_given?
     was = nonblock?
     self.nonblock = on
     yield self

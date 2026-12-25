@@ -7,6 +7,7 @@
 
 use crate::builtins::class_new;
 use crate::insn::intern;
+use crate::vm::lazydefs::File;
 use crate::value::{ClassId, Kind, Value};
 use crate::vm::{Args, Method, Result, Visibility, Vm, err};
 
@@ -109,29 +110,9 @@ pub fn define_data(vm: &mut Vm) {
 pub fn define_set(vm: &mut Vm) {
     let s = vm.new_class(ClassId::OBJECT, intern("Set"), Some(ClassId::OBJECT), false);
     let meta = vm.classes[s.0 as usize].meta.unwrap();
-    vm.def(meta, "new", -1, |vm, a| set_stub(vm, a, "new"));
-    vm.def(meta, "[]", -1, |vm, a| set_stub(vm, a, "[]"));
+    vm.def(meta, "new", -1, set_stub);
     let e = vm.new_class(ClassId::OBJECT, intern("Enumerable"), None, true);
-    vm.def(e, "to_set", -1, |vm, a| set_stub(vm, a, "to_set"));
-    vm.def(e, "lazy", 0, lazy_stub);
-    vm.def(e, "collect_concat", -1, |vm, a| late_load(vm, a, "Enumerable", "collect_concat"));
-    vm.def(e, "cycle", -1, |vm, a| late_load(vm, a, "Enumerable", "cycle"));
-    vm.def(e, "zip", -1, |vm, a| late_load(vm, a, "Enumerable", "zip"));
-    vm.def(e, "sum", -1, |vm, a| late_load(vm, a, "Enumerable", "sum"));
-    vm.def_private(e, "__enum_sum", -1, |vm, a| late_load(vm, a, "Enumerable", "__enum_sum"));
     vm.def(e, "minmax", 0, crate::array::enum_minmax);
-    vm.def(e, "chain", -1, |vm, a| enumx_load(vm, a, "Enumerable", "chain"));
-}
-
-/// `Enumerable#lazy` loads lazy.rb, which replaces this stub.
-fn lazy_stub(vm: &mut Vm, a: Args) -> Result { stub_run(vm, a, load_lazy, false, "Enumerable", "lazy") }
-
-pub(crate) fn load_lazy(vm: &mut Vm, top: usize) -> Result<()> {
-    if !vm.lazy_loaded {
-        vm.lazy_loaded = true;
-        crate::require::load_source(vm, "<internal:lazy>", include_bytes!("lazy.rb"), top)?;
-    }
-    Ok(())
 }
 
 /// `Enumerator::Yielder`: like Set, only the class and a `new` stub that loads yielder.rb (which removes the stub) exist at start.
@@ -141,22 +122,6 @@ pub fn define_yielder(vm: &mut Vm) {
     let meta = vm.classes[y.0 as usize].meta.unwrap();
     vm.def(meta, "new", -1, yielder_stub);
     vm.def(e, "__gen_init", -1, yielder_stub);
-    vm.def(e, "with_object", -1, |vm, a| late_load(vm, a, "Enumerator", "with_object"));
-    vm.def(e, "each_with_index", -1, |vm, a| late_load(vm, a, "Enumerator", "each_with_index"));
-    macro_rules! x {
-        ($d:ident, $c:expr, $o:literal, $n:literal) => { vm.$d($c, $n, -1, |vm, a| enumx_load(vm, a, $o, $n)); };
-    }
-    x!(def, e, "Enumerator", "next_values");
-    x!(def, e, "Enumerator", "peek_values");
-    x!(def, e, "Enumerator", "+");
-    x!(def, e, "Enumerator", "feed");
-    x!(def, e, "Enumerator", "next");
-    x!(def, e, "Enumerator", "peek");
-    x!(def, e, "Enumerator", "rewind");
-    x!(def_private, e, "Enumerator", "initialize_copy");
-    let emeta = vm.classes[e.0 as usize].meta.unwrap();
-    x!(def, emeta, "Enumerator.", "produce");
-    x!(def_private, e, "Enumerator", "__each_args");
     // `each(*args)` adds arguments to the call (enumx.rb); without them it is prelude.rb's `__each0`.
     vm.def(e, "each", -1, |vm, a| {
         let recv = vm.recv(&a);
@@ -166,15 +131,12 @@ pub fn define_yielder(vm: &mut Vm) {
         }
         vm.send_kw(recv, intern("__each0"), &[], a.blk, false, a.top())
     });
-    x!(def, ClassId::NUMERIC, "Numeric", "step");
-    x!(def_private, ClassId::NUMERIC, "Numeric", "__nstep");
-    x!(def_private, ClassId::KERNEL, "Kernel", "__aseq");
     // `Enumerator::Lazy` named before the first `lazy`: load lazy.rb (which has no stub to remove: the const exists afterwards).
     let esc = vm.singleton_class(Value::class(e)).expect("Enumerator has a singleton class");
     vm.def_private(esc, "const_missing", 1, |vm, a| {
         let name = vm.name_arg(&a, 0)?;
         if matches!(name.name().as_str(), "Chain" | "ArithmeticSequence") {
-            load_enumx(vm, a.top())?;
+            vm.load_core(File::Enumx, a.top())?;
             let recv = vm.recv(&a);
             return vm.send_kw(recv, intern("const_get"), &[Value::symbol(name)], a.blk, a.kw, a.top());
         }
@@ -182,22 +144,14 @@ pub fn define_yielder(vm: &mut Vm) {
             let m = format!("uninitialized constant Enumerator::{}", name.name());
             return crate::vm::err_named(ClassId::NAME_ERROR, m, name, vm.recv(&a));
         }
-        load_lazy(vm, a.top())?;
+        vm.load_core(File::Lazy, a.top())?;
         let recv = vm.recv(&a);
         vm.send_kw(recv, intern("const_get"), &[Value::symbol(name)], a.blk, a.kw, a.top())
     });
 }
 
-/// enumx.rb (Enumerator::Chain, ArithmeticSequence, next_values, Numeric#step): loaded at the first call of any stub, then `name` is sent again.
-#[cold]
-#[inline(never)]
-fn enumx_load(vm: &mut Vm, a: Args, owner: &str, name: &str) -> Result { stub_run(vm, a, load_enumx, false, owner, name) }
-
-pub(crate) fn load_enumx(vm: &mut Vm, top: usize) -> Result<()> {
-    if vm.enumx_loaded {
-        return Ok(());
-    }
-    vm.enumx_loaded = true;
+/// What enumx.rb (Enumerator::Chain, ArithmeticSequence, next_values, Numeric#step) calls.
+pub(crate) fn enumx_natives(vm: &mut Vm) {
     vm.def_private(ClassId::KERNEL, "__fstep_size", 4, |vm, a| {
         let (Some(b), Some(e), Some(u)) = (vm.num_of(vm.arg(&a, 0)), vm.num_of(vm.arg(&a, 1)), vm.num_of(vm.arg(&a, 2))) else {
             return err(ClassId::TYPE_ERROR, "step: not a number");
@@ -211,8 +165,6 @@ pub(crate) fn load_enumx(vm: &mut Vm, top: usize) -> Result<()> {
             vm.new_integer(big)
         })
     });
-    crate::require::load_source(vm, "<internal:enumx>", include_bytes!("enumx.rb"), top)?;
-    Ok(())
 }
 
 fn yielder_stub(vm: &mut Vm, a: Args) -> Result {
@@ -225,87 +177,27 @@ fn yielder_stub(vm: &mut Vm, a: Args) -> Result {
     vm.send_kw(recv, intern(name), &args, a.blk, a.kw, a.top())
 }
 
-/// Methods of later additions (late.rb): the first call of any loads the file, which redefines them all, and calls again.
+/// What late.rb and pack.rb call.
 pub fn define_late(vm: &mut Vm) {
-    vm.def(ClassId::ARRAY, "values_at", -1, |vm, a| late_load(vm, a, "Array", "values_at"));
-    vm.def(ClassId::ARRAY, "product", -1, |vm, a| late_load(vm, a, "Array", "product"));
-    vm.def(ClassId::KERNEL, "at_exit", -1, |vm, a| late_load(vm, a, "Kernel", "at_exit"));
-    vm.def(ClassId::NUMERIC, "nonzero?", 0, |vm, a| late_load(vm, a, "Numeric", "nonzero?"));
-    vm.def(ClassId::PROC, "clone", -1, |vm, a| late_load(vm, a, "Proc", "clone"));
-    vm.def(ClassId::NUMERIC, "to_int", 0, |vm, a| late_load(vm, a, "Numeric", "to_int"));
     crate::pack::define(vm);
-    vm.def(ClassId::STRING, "unpack", -1, |vm, a| pack_load(vm, a, "unpack"));
-    vm.def(ClassId::STRING, "unpack1", -1, |vm, a| pack_load(vm, a, "unpack1"));
 }
 
-#[cold]
-#[inline(never)]
-pub(crate) fn load_late(vm: &mut Vm, top: usize) -> Result<()> {
-    if !vm.late_loaded {
-        vm.late_loaded = true;
-        crate::require::load_source(vm, "<internal:late>", include_bytes!("late.rb"), top)?;
-    }
-    Ok(())
-}
-
-/// A stub of late.rb: loads it, then runs the method late.rb defined in `owner` (not a dispatch by name:
-/// the stub may be an alias, or the name overridden, and a send would come back here).
-#[cold]
-#[inline(never)]
-pub(crate) fn late_load(vm: &mut Vm, a: Args, owner: &str, name: &str) -> Result { stub_run(vm, a, load_late, true, owner, name) }
-
-/// `direct`: late.rb and pack.rb define the real method in the stub's own class; set.rb, lazy.rb and enumx.rb define it in
-/// subclasses too (`Range#to_set`), so those stubs dispatch by name again.
-pub(crate) fn stub_run(vm: &mut Vm, a: Args, load: fn(&mut Vm, usize) -> Result<()>, direct: bool, owner: &str, name: &str) -> Result {
-    load(vm, a.top())?;
-    // Read after the load (a GC point): the receiver and block stay rooted in the args.
-    let recv = vm.recv(&a);
-    let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
-    let mid = intern(name);
-    // "Set." is the singleton class of Set.  The owner's own table: a prepended module must not be asked again.
-    let (cname, meta) = owner.strip_suffix('.').map_or((owner, false), |n| (n, true));
-    let owner = vm.classes[ClassId::OBJECT.0 as usize].constants.get(&intern(cname)).and_then(|v| if let Kind::Class(c) = v.kind() { Some(c) } else { None });
-    let owner = if meta { owner.and_then(|c| vm.classes[c.0 as usize].meta) } else { owner };
-    match owner.and_then(|c| vm.methods.get(&(c, mid)).cloned()).filter(|_| direct) {
-        Some(m) => vm.call_kw(m, recv, &args, a.blk, a.kw, a.top()),
-        None => vm.send_kw(recv, mid, &args, a.blk, a.kw, a.top()),
-    }
-}
-
-/// pack.rb (String#unpack, unpack1): loaded at the first call of either; the float native comes with it.
-#[cold]
-#[inline(never)]
-pub(crate) fn load_pack(vm: &mut Vm, top: usize) -> Result<()> {
-    if !vm.pack_loaded {
-        vm.pack_loaded = true;
+/// What pack.rb (String#unpack, unpack1) calls.
+pub(crate) fn pack_natives(vm: &mut Vm) {
         vm.def_private(ClassId::STRING, "__bytes_float", 0, |vm, a| {
             let b = vm.string_bytes(vm.recv(&a)).unwrap();
             let x = if b.len() == 4 { f32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64 } else { f64::from_le_bytes(b.try_into().unwrap()) };
             Ok(vm.new_float(x))
         });
-        crate::require::load_source(vm, "<internal:pack>", include_bytes!("pack.rb"), top)?;
-    }
-    Ok(())
 }
 
-#[cold]
-#[inline(never)]
-fn pack_load(vm: &mut Vm, a: Args, name: &str) -> Result { stub_run(vm, a, load_pack, true, "String", name) }
-
-fn set_stub(vm: &mut Vm, a: Args, name: &str) -> Result {
-    // `to_set` is Enumerable's; `new` and `[]` are Set's singleton methods.
-    let owner = if name == "to_set" { "Enumerable" } else { "Set." };
-    stub_run(vm, a, load_set, false, owner, name)
-}
-
-pub(crate) fn load_set(vm: &mut Vm, top: usize) -> Result<()> {
-    let set = vm.classes[ClassId::OBJECT.0 as usize].constants.get(&intern("Set")).and_then(|v| if let Kind::Class(c) = v.kind() { Some(c) } else { None }).unwrap();
-    // set.rb replaces the stubs: only the first stub loads it.
-    if vm.classes[set.0 as usize].constants.get(&intern("__Loaded")).is_none() {
-        vm.classes[set.0 as usize].constants.insert(intern("__Loaded"), Value::TRUE);
-        crate::require::load_source(vm, "<internal:set>", include_bytes!("set.rb"), top)?;
-    }
-    Ok(())
+/// `Set.new` until set.rb is loaded, which removes it (Class#new is the real one).
+fn set_stub(vm: &mut Vm, a: Args) -> Result {
+    vm.load_core(File::Set, a.top())?;
+    // Read after the load (a GC point): the receiver and block stay rooted in the args.
+    let recv = vm.recv(&a);
+    let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
+    vm.send_kw(recv, crate::insn::NEW, &args, a.blk, a.kw, a.top())
 }
 
 fn data_stub(vm: &mut Vm, a: Args, name: &str) -> Result {

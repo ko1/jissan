@@ -1357,7 +1357,7 @@ fn define_thread(vm: &mut Vm, thread: ClassId) {
                 let at = vm.ec.sp;
                 vm.reserve(at + 2)?;
                 vm.ec.regs[at + 1] = zero;
-                crate::builtins::places_value(vm, &Args { at, argc: 1, blk: NO_BLOCK, kw: false }, p, locations)
+                crate::builtins::places_value(vm, &Args { at, argc: 1, blk: NO_BLOCK, kw: false, own: false }, p, locations)
             });
         }
         crate::builtins::places_value(vm, &a, p, locations)
