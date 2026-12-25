@@ -80,6 +80,13 @@ impl Vm<'_> {
             }
         }
         // (`hold(false)` armed for those that the loop took since)
+        if self.weak.as_ref().is_some_and(|w| w.is_due()) {
+            if blocking || self.may_switch() {
+                self.run_finalizers(top)?;
+            } else {
+                interrupt::poke();
+            }
+        }
         if self.threads.quiet() { Ok(()) } else { self.thread_ints(blocking) }
     }
 

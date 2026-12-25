@@ -555,16 +555,8 @@ fn kernel(vm: &mut Vm) {
         let h = if vm.array(vm.recv(&a)).is_some() { vm.array_hash(vm.recv(&a), a.top())? } else { vm.key_hash(vm.recv(&a), a.top())? };
         Ok(Value::fixnum((h >> 2) as i64).unwrap())
     });
-    let object_id: Builtin = |vm, a| {
-        let s = vm.recv(&a);
-        Ok(vm.new_integer_i128(match s.kind() {
-            Kind::Fixnum => 2 * s.as_fixnum() as i128 + 1,
-            Kind::Object => 8 * vm.heap.identity(s) as i128,
-            _ => (s.raw() as i64 >> 1) as i128,
-        }))
-    };
-    vm.def(kernel, "object_id", 0, object_id);
-    vm.def(ClassId::BASIC_OBJECT, "__id__", 0, object_id);
+    vm.def(kernel, "object_id", 0, |vm, a| Ok(object_id(vm, vm.recv(&a))));
+    vm.def(ClassId::BASIC_OBJECT, "__id__", 0, |vm, a| Ok(object_id(vm, vm.recv(&a))));
     vm.def_private(kernel, "loop", 0, |vm, a| {
         if a.blk == NO_BLOCK {
             let inf = vm.new_float(f64::INFINITY);
@@ -1245,7 +1237,7 @@ pub(crate) fn class_allocate(vm: &mut Vm, a: Args) -> Result {
     }
     // Binding: `vm.binding_class` is OBJECT until its first `binding` call.
     let binding = vm.binding_class != ClassId::OBJECT && vm.subclass_of(c, vm.binding_class);
-    let Some(kind) = class_alloc_kind(vm, c).filter(|_| !vm.subclass_of(c, ClassId::PROC) && !binding) else {
+    let Some(kind) = class_alloc_kind(vm, c).filter(|_| !vm.subclass_of(c, ClassId::PROC) && !binding && !vm.subclass_of(c, vm.threads.class)) else {
         return err(ClassId::TYPE_ERROR, format!("allocator undefined for {}", vm.class_name(c)));
     };
     Ok(new_of_kind(vm, c, kind))
@@ -1514,6 +1506,15 @@ fn integer(vm: &mut Vm) {
 }
 
 /// `Kernel#dup` with the hook `initialize_dup`; `__copy0` (None) installs the singleton class before late.rb calls initialize_clone.
+/// `v.object_id` (a small number: it allocates nothing).
+pub(crate) fn object_id(vm: &mut Vm, v: Value) -> Value {
+    vm.new_integer_i128(match v.kind() {
+        Kind::Fixnum => 2 * v.as_fixnum() as i128 + 1,
+        Kind::Object => 8 * vm.heap.identity(v) as i128,
+        _ => (v.raw() as i64 >> 1) as i128,
+    })
+}
+
 fn dup_with(vm: &mut Vm, a: Args, hook: Option<Sym>) -> Result {
     let r = vm.recv(&a);
     if !r.is_object() {
@@ -1567,6 +1568,7 @@ fn dup_with(vm: &mut Vm, a: Args, hook: Option<Sym>) -> Result {
         },
     };
     vm.heap.copy_slots(vm.recv(&a), copy);
+    vm.copy_finalizers(vm.recv(&a), copy);
     let copy = match hook {
         // The builtins change nothing more: they are not called.
         Some(_) if vm.copies_plainly(class) => copy,
@@ -1621,7 +1623,7 @@ fn string(vm: &mut Vm) {
     // One of the class itself without instance variables: no hook (rb_str_dup_m).
     vm.def(string, "dup", 0, |vm, a| {
         let r = vm.recv(&a);
-        if vm.heap.class(r) == ClassId::STRING && !vm.heap.has_side(r) {
+        if vm.heap.class(r) == ClassId::STRING && !vm.heap.has_side(r) && !vm.has_finalizers() {
             let n = vm.string_bytes(r).unwrap().len();
             return Ok(vm.new_string_part(ClassId::STRING, r, 0, n, true));
         }
@@ -2232,6 +2234,10 @@ pub(crate) fn set_cause(vm: &mut Vm, e: Value, given: Option<Value>) -> std::res
         None if !vm.has_ivar(e, cause_sym()) => vm.errinfo(),
         None => return Ok(()),
     };
+    if given == Some(Value::NIL) && !vm.is_frozen(e) {
+        // (none, also where another fiber or Thread raises it on)
+        vm.set_ivar_unchecked(e, cause_sym(), Value::NIL).expect("not frozen");
+    }
     if c == Value::NIL || c == e || vm.is_frozen(e) {
         return Ok(());
     }
@@ -4226,8 +4232,10 @@ pub(crate) fn warning_cat_warn(vm: &mut Vm, text: Vec<u8>, cat: Option<usize>, t
 fn gc_module(vm: &mut Vm) {
     let gc = vm.new_class(ClassId::OBJECT, intern("GC"), None, true);
     let meta = vm.classes[gc.0 as usize].meta.expect("GC's singleton class");
-    vm.def(meta, "start", -1, |vm, _| {
+    vm.def(meta, "start", -1, |vm, a| {
         vm.start_collection();
+        // (as CRuby's, which runs the finalizers before it returns)
+        vm.run_finalizers(a.top())?;
         Ok(Value::NIL)
     });
     vm.def(meta, "count", 0, |vm, _| Ok(Value::fixnum(vm.heap.stats().collections as i64).unwrap()));

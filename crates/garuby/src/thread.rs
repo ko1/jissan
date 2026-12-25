@@ -391,7 +391,7 @@ impl Vm<'_> {
     }
 
     /// Is the frame on top the program's?  Not in a method of the core that is written in Ruby and got no block (docs/threads.md 3).
-    fn may_switch(&self) -> bool {
+    pub(super) fn may_switch(&self) -> bool {
         self.internal_load == 0
             && self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0).is_none_or(|f| {
                 let file = self.codes[f.func.0 as usize].file;
@@ -465,7 +465,7 @@ impl Vm<'_> {
 
     /// The next check looks again, if there is something to see.
     pub(super) fn int_again(&self) {
-        if !self.threads.list[self.threads.cur].ints.is_empty() {
+        if !self.threads.list[self.threads.cur].ints.is_empty() || self.weak.as_ref().is_some_and(|w| w.is_due()) {
             interrupt::poke();
         }
     }
@@ -951,6 +951,38 @@ impl Vm<'_> {
     }
 }
 
+/// What `Thread#raise` and `Fiber#raise` raise elsewhere (rb_exception_setup): what Kernel#raise makes of the arguments
+/// (without any a new RuntimeError, not `$!`), with `$!` here as its cause.  Err: the arguments are wrong.
+pub(crate) fn raised(vm: &mut Vm, a: &Args) -> Result<Box<RubyError>> {
+    if a.kw {
+        let h = vm.hash(vm.arg(a, a.argc - 1)).expect("the keywords");
+        let cause = h.pairs().find(|p| p.0 == Value::symbol(crate::builtins::cause_sym())).map(|p| p.1);
+        if cause.is_some() && a.argc == 1 {
+            return err(ClassId::ARGUMENT_ERROR, "only cause is given with no arguments");
+        }
+        if cause.is_some_and(|c| c != Value::NIL && !vm.heap.is_a(c, HeapKind::Exception)) {
+            return err(ClassId::TYPE_ERROR, "exception object expected");
+        }
+    }
+    let first = if a.argc == 1 { vm.arg(a, 0) } else { Value::NIL };
+    // (one that was raised before keeps its backtrace)
+    let old = vm.heap.external::<ExceptionData>(first).is_some_and(|d| !d.backtrace.is_empty());
+    let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(a, i)).collect();
+    let mut e = if args.is_empty() {
+        err::<()>(ClassId::RUNTIME_ERROR, "").unwrap_err()
+    } else {
+        match vm.send_kw(vm.main, intern("raise"), &args, NO_BLOCK, a.kw, a.top()) {
+            Err(e) => e,
+            Ok(_) => unreachable!("Kernel#raise returned"),
+        }
+    };
+    vm.cause_here(&mut e);
+    if !old {
+        e.clear_backtrace();
+    }
+    Ok(e)
+}
+
 /// A time in seconds as `Mutex#sleep` takes it (rb_time_interval).
 fn interval(vm: &mut Vm, a: &Args, i: usize) -> Result<Option<Duration>> {
     if a.argc <= i || vm.arg(a, i) == Value::NIL {
@@ -1130,8 +1162,10 @@ fn define_thread(vm: &mut Vm, thread: ClassId) {
     });
     vm.def(meta, "pass", 0, |vm, a| {
         vm.thread_yield();
-        if vm.int_waits() || interrupt::came() {
-            vm.check_ints_blocking(a.top())?;
+        // (no wait: what `:on_blocking` holds back stays)
+        if vm.int_index(false).is_some() || interrupt::came() {
+            interrupt::poke();
+            vm.check_ints_at(a.top())?;
         }
         Ok(Value::NIL)
     });
@@ -1176,16 +1210,7 @@ fn define_thread(vm: &mut Vm, thread: ClassId) {
     }
     vm.def(thread, "raise", -1, |vm, a| {
         let Some(t) = vm.thread_index(vm.recv(&a))? else { return Ok(Value::NIL) };
-        let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
-        // (the exception is what Kernel#raise makes; without arguments it is a new one, `$!` or not)
-        let mut e = if a.argc == 0 { err::<()>(ClassId::RUNTIME_ERROR, "unhandled exception").unwrap_err() } else {
-            match vm.send_kw(vm.main, intern("raise"), &args, NO_BLOCK, a.kw, a.top()) {
-                Err(e) => e,
-                Ok(_) => unreachable!("Kernel#raise returned"),
-            }
-        };
-        vm.cause_here(&mut e);
-        e.clear_backtrace();
+        let e = raised(vm, &a)?;
         let v = vm.exception_value(*e);
         // (making it may have run other Threads)
         if vm.thread_index(vm.recv(&a))? != Some(t) {
@@ -1235,6 +1260,13 @@ fn define_thread(vm: &mut Vm, thread: ClassId) {
     });
     fn backtrace(vm: &mut Vm, a: Args, locations: bool) -> Result {
         let Some(t) = vm.thread_index(vm.recv(&a))? else { return Ok(Value::NIL) };
+        for i in 0..a.argc {
+            let v = vm.arg(&a, i);
+            if v.is_object() && vm.heap.range(v).is_none() {
+                let n = crate::builtins::implicit(vm, &a, i, "to_int", "Integer")?;
+                vm.set_arg(&a, i, n);
+            }
+        }
         let mut p = vm.thread_places(t);
         if t == vm.threads.cur && !p.is_empty() {
             // (as CRuby, whose own frame is in it)
@@ -1265,7 +1297,7 @@ fn define_thread(vm: &mut Vm, thread: ClassId) {
         Ok(Value::bool(vm.threads.list[t].ints.iter().any(|&v| vm.ancestors(if v == Value::TRUE { ClassId::INTEGER } else { vm.class_of(v) }).contains(&c))))
     });
     vm.def(thread, "[]", 1, |vm, a| {
-        let k = Value::symbol(vm.name_arg(&a, 0)?);
+        let k = Value::symbol(vm.name_arg_conv(&a, 0)?);
         let h = vm.thread_locals(vm.recv(&a))?;
         if h == Value::NIL {
             return Ok(Value::NIL);
@@ -1273,7 +1305,7 @@ fn define_thread(vm: &mut Vm, thread: ClassId) {
         Ok(vm.hash_get(h, k, a.top())?.unwrap_or(Value::NIL))
     });
     vm.def(thread, "[]=", 2, |vm, a| {
-        let k = Value::symbol(vm.name_arg(&a, 0)?);
+        let k = Value::symbol(vm.name_arg_conv(&a, 0)?);
         if vm.is_frozen(vm.recv(&a)) {
             return err(ClassId::FROZEN_ERROR, "can't modify frozen thread locals");
         }
@@ -1342,6 +1374,11 @@ fn define_mutex(vm: &mut Vm, c: ClassId) {
         Ok(vm.recv(&a))
     });
     vm.def(c, "locked?", 0, |vm, a| Ok(Value::bool(vm.owner_index(vm.recv(&a)).is_some())));
+    // (a copy is not locked)
+    vm.def_private(c, "initialize_copy", 1, |vm, a| {
+        vm.set_owner(vm.recv(&a), Value::NIL);
+        Ok(vm.recv(&a))
+    });
     vm.def(c, "owned?", 0, |vm, a| Ok(Value::bool(vm.owns(vm.recv(&a)))));
     vm.def(c, "synchronize", 0, |vm, a| {
         if a.blk == NO_BLOCK {
@@ -1395,6 +1432,10 @@ fn define_monitor(vm: &mut Vm, c: ClassId) {
         set_count(vm, m, n);
         if n > 0 { Ok(()) } else { vm.unlock(m) }
     }
+    vm.def_private(c, "initialize_copy", 1, |vm, a| {
+        vm.set_owner(vm.recv(&a), Value::NIL);
+        Ok(vm.recv(&a))
+    });
     vm.def(c, "enter", 0, |vm, a| enter(vm, &a).map(|()| Value::NIL));
     vm.def(c, "exit", 0, |vm, a| exit(vm, &a).map(|()| Value::NIL));
     vm.def(c, "try_enter", 0, |vm, a| {
@@ -1512,14 +1553,16 @@ fn define_queue(vm: &mut Vm, queue: ClassId, sized: ClassId) {
         if now && time != Value::NIL {
             return err(ClassId::ARGUMENT_ERROR, "can't set a timeout if non_block is enabled");
         }
-        if len(vm, vm.recv(&a))? == 0 {
-            if now {
-                return vm.thread_err("queue empty");
-            }
-            if is_zero(vm, time) {
-                return Ok(Value::NIL);
-            }
-            let end = deadline(vm, time, a.top())?;
+        let empty = len(vm, vm.recv(&a))? == 0;
+        if empty && now {
+            return vm.thread_err("queue empty");
+        }
+        if empty && is_zero(vm, time) {
+            return Ok(Value::NIL);
+        }
+        // (a wrong `timeout:` is an error also when nothing is waited for)
+        let end = deadline(vm, time, a.top())?;
+        if empty {
             while len(vm, vm.recv(&a))? == 0 {
                 if closed(vm, vm.recv(&a)) || end.is_some_and(|e| e <= Instant::now()) {
                     return Ok(Value::NIL);
@@ -1549,7 +1592,7 @@ fn define_queue(vm: &mut Vm, queue: ClassId, sized: ClassId) {
             l = vm.send(l, intern("to_a"), &[], a.top())?;
             if vm.array(l).is_none() {
                 let got = vm.class_name(vm.real_class(vm.class_of(l))).to_string();
-                return err(ClassId::TYPE_ERROR, format!("can't convert {class} to Array ({class}#to_a gives {got})"));
+                return err(ClassId::TYPE_ERROR, format!("can't convert {class} into Array ({class}#to_a gives {got})"));
             }
         }
         let l = vm.array(l).expect("an Array").to_vec();
@@ -1565,14 +1608,15 @@ fn define_queue(vm: &mut Vm, queue: ClassId, sized: ClassId) {
                 return err(ClassId::ARGUMENT_ERROR, "can't set a timeout if non_block is enabled");
             }
             let q = vm.recv(&a);
-            if len(vm, q)? >= max(vm, q) {
-                if now {
-                    return vm.thread_err("queue full");
-                }
-                if is_zero(vm, time) {
-                    return Ok(Value::NIL);
-                }
-                let end = deadline(vm, time, a.top())?;
+            let full = len(vm, q)? >= max(vm, q);
+            if full && now {
+                return vm.thread_err("queue full");
+            }
+            if full && is_zero(vm, time) {
+                return Ok(Value::NIL);
+            }
+            let end = deadline(vm, time, a.top())?;
+            if full {
                 while len(vm, vm.recv(&a))? >= max(vm, vm.recv(&a)) {
                     if closed(vm, vm.recv(&a)) {
                         return err(vm.threads.closed_error, "queue closed");

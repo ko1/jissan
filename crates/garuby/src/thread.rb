@@ -1,8 +1,6 @@
 # What Thread and its family have besides thread.rs: loaded with it, at the first reference to one of their names.
 class Thread
   class << self
-    undef_method :allocate
-
     def kill(thread)
       raise TypeError, "wrong argument type #{thread.nil? ? "nil" : thread.class} (expected VM/thread)" unless Thread === thread
       thread.kill
@@ -22,7 +20,7 @@ class Thread
       __default(2, v ? true : false)
     end
 
-    def each_caller_location(...)
+    def each_caller_location(*, **nil)
       raise LocalJumpError, "no block given" unless block_given?
       caller_locations(2).each { |l| yield l }
       nil
@@ -113,8 +111,9 @@ class Thread
 
   def to_s
     s = "#{Kernel.instance_method(:to_s).bind_call(self).chop}"
-    s << "@#{@__name}" if @__name
-    s << " #{@__at[0]}:#{@__at[1]}" if @__at
+    s.force_encoding(Encoding::BINARY)
+    s << "@" << @__name.b if @__name
+    s << " " << @__at[0].b << ":" << @__at[1].to_s if @__at
     st = status || "dead"
     st = "sleep_forever" if st == "sleep" && __forever?
     s << " #{st}>"

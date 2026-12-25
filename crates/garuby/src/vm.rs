@@ -53,6 +53,8 @@ pub(crate) mod jit_clone;
 pub(crate) mod signals;
 #[path = "thread.rs"]
 pub(crate) mod thread;
+#[path = "weak.rs"]
+pub(crate) mod weak;
 
 thread_local! {
     /// `missing_error_named` is calling a `name` / `inspect` (one that fails the same way would recurse).
@@ -184,6 +186,9 @@ pub fn err<T>(class: ClassId, msg: impl Into<String>) -> Result<T> { Err(Box::ne
 pub fn err_named<T>(class: ClassId, msg: impl Into<String>, name: Sym, recv: Value) -> Result<T> {
     Err(Box::new(RubyError { class, msg: msg.into(), obj: None, extra: Some((name, recv)), cause: Value::NIL, jump: None, backtrace: Vec::new() }))
 }
+
+/// What ends the fiber with this number (`Fiber#kill`); 0: the Thread.
+pub(crate) fn kill_fiber(serial: usize) -> Box<RubyError> { jump::<()>(JumpKind::Kill, serial, Value::NIL).unwrap_err() }
 
 fn jump<T>(kind: JumpKind, tag: usize, value: Value) -> Result<T> {
     let msg = match kind {
@@ -832,6 +837,8 @@ pub struct Vm<'p> {
     pub(crate) fibers: crate::fiber::Fibers<'p>,
     /// The Threads (thread.rs); until the program makes one, the main one.
     pub(crate) threads: thread::Threads,
+    /// Finalizers and weak maps, once there is one.
+    weak: Option<Box<weak::Weak>>,
     pub(crate) heap: Heap,
     pub(crate) classes: Vec<Class>,
     /// The lexical scopes: (the class or module, the scope around it).  0 is Object's.
@@ -1009,6 +1016,7 @@ impl<'p> Vm<'p> {
             ec: Ctx::main(),
             fibers: crate::fiber::Fibers::new(),
             threads: thread::Threads::new(),
+            weak: None,
             heap: Heap::new(heap),
             classes: Vec::new(),
             crefs: vec![(ClassId::OBJECT, 0)],
@@ -1238,6 +1246,7 @@ impl<'p> Vm<'p> {
         }
         let mut end = self.finish(r);
         self.threads_end();
+        self.finalizers_at_end();
         // As CRuby: the exception is told of, and then the IOs write what they have.
         if let Err(e) = &mut end
             && std::mem::take(&mut e.reported)
@@ -1467,7 +1476,7 @@ impl<'p> Vm<'p> {
     /// `GC.start`: with a C extension it collects at once (a `dfree` is to be seen after it), else
     /// in the next allocation.
     pub(crate) fn start_collection(&mut self) {
-        if self.cext.used() {
+        if self.cext.used() || self.weak.is_some() {
             self.collect(ClassId::OBJECT, &mut ());
         } else {
             self.heap.request_collection();
@@ -1594,6 +1603,9 @@ impl<'p> Vm<'p> {
         c.forward(&mut self.main);
         self.autoloads.values_mut().for_each(|v| c.forward(v));
         self.threads.trace(&mut c);
+        if let Some(w) = &mut self.weak {
+            w.trace_roots(&mut c);
+        }
         if self.cext.used() {
             self.cext.trace(&mut c);
             self.ec.cext.trace(&mut c, None);
@@ -1607,7 +1619,8 @@ impl<'p> Vm<'p> {
             let mut scanned = None;
             loop {
                 c.drain();
-                if !self.fibers.trace_reached(&mut c, &mut traced) && (dead_matches.is_empty() || !self.trace_dead_matches(&mut c, &mut dead_matches, &mut scanned)) {
+                let more = self.weak.as_mut().is_some_and(|w| w.trace_reached(&mut c));
+                if !more && !self.fibers.trace_reached(&mut c, &mut traced) && (dead_matches.is_empty() || !self.trace_dead_matches(&mut c, &mut dead_matches, &mut scanned)) {
                     break;
                 }
             }
@@ -1615,6 +1628,9 @@ impl<'p> Vm<'p> {
         };
         for home in dead_matches {
             self.matches.remove(&home);
+        }
+        if let Some(w) = &mut self.weak {
+            w.finish(&mut c);
         }
         self.heap.finish(c);
         if crate::locals::on() {
@@ -2285,7 +2301,10 @@ impl<'p> Vm<'p> {
                 crate::stdio::load_io(self, top)?;
                 crate::require::load_source(self, "<internal:argf>", include_bytes!("argf.rb"), top).map(|_| ())?
             }
-            "ObjectSpace" => crate::require::load_source(self, "<internal:objspace>", include_bytes!("objspace.rb"), top).map(|_| ())?,
+            "ObjectSpace" => {
+                weak::define(self);
+                crate::require::load_source(self, "<internal:objspace>", include_bytes!("objspace.rb"), top).map(|_| ())?
+            }
             // CRuby has RbConfig at boot (rubygems loads it); here the first reference requires it.
             "RbConfig" => crate::require::require(self, "rbconfig", None, top).map(|_| ())?,
             "TOPLEVEL_BINDING" => {

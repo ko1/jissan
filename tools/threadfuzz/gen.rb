@@ -168,7 +168,32 @@ def spinners
   S
 end
 
-KINDS = %i[spinners counter counter pipeline pipeline condition victims victims losers losers locals pipes timeouts]
+# Finalizers and weak maps while others run: each finalizer at most once, what is held stays.
+def weak
+  i = id
+  th, k = n(1, 4), n(5, 60)
+  <<~S
+    ran#{i} = Hash.new(0)
+    kept#{i} = Array.new(#{n(1, 9)}) { |j| "k\#{j}" }
+    wm#{i} = ObjectSpace::WeakMap.new
+    wk#{i} = ObjectSpace::WeakKeyMap.new
+    kept#{i}.each { |x| wm#{i}[x] = x; wk#{i}[x] = [x] }
+    t#{i} = #{th}.times.map { |w| Thread.new { #{k}.times { |j| o = "o\#{w}.\#{j}"; m = o.dup; ObjectSpace.define_finalizer(o, ->(_) { ran#{i}[m] += 1; #{pick("", "Thread.pass", "Array.new(9) { |z| z.to_s }")} }); wm#{i}[o] = m; wk#{i}[o] = m; #{work} }; GC.start if w == 0 } }
+    checks << -> { t#{i}.each(&:join); GC.start; "weak #{i} \#{ran#{i}.values.uniq - [1]} \#{kept#{i}.all? { |x| wm#{i}[x].equal?(x) && wk#{i}[x.dup] == [x] }}" }
+  S
+end
+
+# Fiber#kill, in Threads that are killed or not.
+def fibers
+  i = id
+  <<~S
+    log#{i} = []
+    t#{i} = #{n(1, 4)}.times.map { |w| Thread.new { f = Fiber.new { begin; Fiber.yield 1; #{work}; Fiber.yield 2; ensure; #{work}; log#{i} << w; end }; f.resume; #{pick("f.resume", "")}; #{work}; f.kill; [f.alive?, begin; f.resume; rescue FiberError; :dead; end] } }
+    checks << -> { r = t#{i}.map(&:value).uniq; "fibers #{i} \#{r} \#{log#{i}.sort == [*0...t#{i}.size]}" }
+  S
+end
+
+KINDS = %i[weak fibers spinners counter counter pipeline pipeline condition victims victims losers losers locals pipes timeouts]
 puts "require \"monitor\"; require \"timeout\"", "$stdout.sync = true", "checks = []"
 n(2, 7).times { puts send(KINDS[R.rand(KINDS.size)]) }
 puts "checks.each { |c| puts c.call }", "puts \"end \#{(Thread.list - [Thread.current]).count { |t| t.name != \"Timeout stdlib thread\" && t.status != \"sleep\" }}\""

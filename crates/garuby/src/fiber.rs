@@ -241,6 +241,7 @@ impl<'p> Host for Vm<'p> {
             self.call_proc_with(self.fibers.list[me].block, &args, kw, NO_BLOCK, 0)
         };
         let r = match r {
+            Err(e) if e.jump.is_some_and(|j| j.kind == crate::heap::JumpKind::Kill && j.tag == self.fibers.list[me].serial as usize) => Ok(Value::NIL),
             // `break` or `return` out of the block: there is nothing to leave.  (A kill ends its Thread: it goes on.)
             Err(e) if e.jump.is_some_and(|j| j.kind != crate::heap::JumpKind::Kill) => err(ClassId::LOCAL_JUMP_ERROR, e.msg),
             r => r,
@@ -571,15 +572,24 @@ pub fn define(vm: &mut Vm) {
         r
     });
     vm.def(class, "alive?", 0, |vm, a| Ok(Value::bool(vm.fibers.list[vm.fiber_index(vm.recv(&a))].state != State::Terminated)));
+    // It ends: its `ensure`s run.
+    vm.def(class, "kill", 0, |vm, a| {
+        let i = vm.fiber_index(vm.recv(&a));
+        let f = &mut vm.fibers.list[i];
+        match f.state {
+            State::Terminated => {}
+            State::Created => (f.state, f.block) = (State::Terminated, Value::NIL),
+            _ => {
+                let tag = f.serial as usize;
+                vm.fiber_raise(i, crate::vm::kill_fiber(tag))?;
+            }
+        }
+        Ok(vm.recv(&a))
+    });
     // The exception is what Kernel#raise makes of the arguments; its backtrace is where the
     // fiber is suspended.
     vm.def(class, "raise", -1, |vm, a| {
-        let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
-        let mut e = match vm.send(vm.main, intern("raise"), &args, a.top()) {
-            Err(e) => e,
-            Ok(_) => unreachable!("Kernel#raise returned"),
-        };
-        e.clear_backtrace();
+        let e = crate::vm::thread::raised(vm, &a)?;
         vm.fiber_raise(vm.fiber_index(vm.recv(&a)), e)
     });
 }
