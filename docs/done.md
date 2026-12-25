@@ -6,6 +6,29 @@
 
 `docs/todo.md` の整理で、済みの項目をここへ移す（文面は変えない。元の節見出しの下に、新しい順）。
 
+## 2026-12-26 整理（lead。現状のまとめのときに `todo_probe.rb` で確かめた）
+
+- [x] `[P3][S]` 要旨: `rescue "str"` のように class でない式のとき、actual は元の例外がそのまま出る / expected `TypeError: class or module required for rescue clause`（確認 12-24）（旧 L48）。
+  - 済み（master 8772c90、CRuby fc64ea34e8 と並べて確認 12-26）
+- [x] `[P2][S]` 要旨: Method の proc の引数。`{a: 1}.map(&method(:reg))`（引数 2 個）が actual ArgumentError・expected `[[:a, 1]]`。`method(:m).to_proc.parameters` が `[]`、arity が -1（確認 12-24）（旧 L104・L226）。
+  - `map(&method(:reg))` は済み（12-26 確認）。`to_proc` の arity と parameters は todo の「`Method#to_proc` が arity -1」に
+- [x] `[P2][S]` 要旨: main の `private` / `public` が無い（確認 12-24）。actual NameError。起動を増やさず、最初の呼び出しで作る（旧 L25 (1)）。
+  - 済み（12-26 確認）
+- [x] `[P1][S]` 要旨: `ENV[]=` で入れた値が backquotes・`system` の子 process に届かない（rev-enc、前から）。確かめ: `ENV["X"] = "1"` の後の `system("echo $X")`。
+  - 済み（12-26 確認）
+- [x] `[P2][S]` 要旨: 任意の `succ` を持つ object の Range を回せない（確認 12-24）。`(Cm.new(1)..Cm.new(3)).to_a` が actual TypeError "can't iterate from Cm"。`(o..o)` で `<=>` が nil のとき actual Range ができる・expected `ArgumentError: bad value for range`（vm.rs の `object_ranges_ok`）（旧 L48・L243・L408）。
+  - 済み。`(o..o)` で `<=>` が nil の形も同じ（12-26 確認）
+- [x] `[P2][S]` 要旨: Hash の残り（確認 12-24）: `value?` / `has_value?`、`<=` `<` `>=` `>` が無い。subclass の再定義した `default` を `h[k]` が呼ばない。`Proc#dup` を Hash のキーで引けない。`compact!` が無く、反復中の変更の差が `cov_itmut342_1201` に残る（旧 L45・L103・L512・L518 (1)）。
+  - 済み（`value?`・`<=`・subclass の `default`・`compact!`・`Proc#dup` の鍵。12-26 確認）
+- [x] `[P2][S]` 要旨: `while true; puts "x"; end` を `| head -1` につなぐと終わらない（書き込みの EPIPE を捨てている。expected: Errno::EPIPE で終わる。review 12-24、前から）。
+  - 済み（12-26 確認）
+- [x] `[P3][S]` 要旨: `defined?(obj.m)` が `respond_to_missing?` を聞かない（oc-6 2026-12-24、JIT とは無関係）。`class H; def respond_to_missing?(n, p = false) = n == :zork; end; defined?(H.new.zork)` #=> nil (expected: "method")。
+  - 済み（12-26 確認）
+- [x] `[P3][L]` 要旨: Thread を入れるか。Fiber の上に、同時に 1 本だけ動く形。中断の検査は入った（docs/interrupts.md 6 に、足すもの）。user と 2026-12-24 に話した時点では、優先度は低い。
+  - 入れると決まり、branch thr1 で作った（docs/threads.md。関門中、12-26）
+- [x] `[P1][L]` 要旨: 11 本以外のプログラムで測る。いまの数字は目標にしてきたベンチのもの。ruby-bench の `fib.rb` は harness ごと動いた（確認 12-24、ほかは試していない）。動くものを数え、動かないものの理由をここに足す（旧 L91）。
+  - ruby-bench の gem 無しで動く項目を sp4 で測った（docs/status.md、trials 2026-12-26-garuby-status）。gem の要るものは todo「ruby-bench の gem の項目」に
+
 ## 2026-12-25 load-1（ソースの読み込み。docs/lazy-compile.md）
 
 - [x] **ソースの読み込みを軽くする**: 呼ばない 1,400 method（9,800 行）を読むのに garuby 288 M 命令・CRuby 98 M（trials/2026-12-25-garuby-callkinds）。Rails は 1,804 file・34.9 万行を読む。案: method と block の本体の compile（AST → BASSAN → lower → allocate）を、初めて呼ばれるときまで延ばす。構文の誤りは prism が先に出すので変わらない。確かめること: AST を持ち続けるメモリ（または source から読み直す）、compile の時に出す警告の順番、`--dump`、GC の root、機械語の compile との関係
