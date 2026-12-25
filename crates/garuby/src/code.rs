@@ -1122,6 +1122,38 @@ impl Neighbors {
     fn of(&self, v: usize) -> &[u32] { &self.list[self.start[v] as usize..self.start[v + 1] as usize] }
 }
 
+/// The values live at a point: listed, as a long body (thousands of calls in a class) has few of its many.
+struct Live {
+    list: Vec<u32>,
+    /// By value: its place in `list`, if it is there.
+    at: Vec<u32>,
+}
+
+impl Live {
+    fn new(n: usize) -> Self { Live { list: Vec::new(), at: vec![0; n] } }
+    fn contains(&self, v: usize) -> bool { self.list.get(self.at[v] as usize) == Some(&(v as u32)) }
+    fn insert(&mut self, v: usize) {
+        if !self.contains(v) {
+            self.at[v] = self.list.len() as u32;
+            self.list.push(v as u32);
+        }
+    }
+    fn remove(&mut self, v: usize) {
+        if self.contains(v) {
+            let i = self.at[v] as usize;
+            self.list.swap_remove(i);
+            if let Some(&w) = self.list.get(i) {
+                self.at[w as usize] = i as u32;
+            }
+        }
+    }
+    fn set(&mut self, s: &bassan::BitSet) {
+        self.list.clear();
+        s.iter().for_each(|v| self.insert(v));
+    }
+    fn iter(&self) -> impl Iterator<Item = usize> + '_ { self.list.iter().map(|&v| v as usize) }
+}
+
 /// The values of each class of `allocate` (named by its root): rings.
 struct Classes {
     next: Vec<u32>,
@@ -1228,8 +1260,9 @@ fn allocate(f: &Func<Insn>, live: &[bool], imm: &[Option<i32>], lit_read: &[bool
     if full {
         return Alloc::one_per_value(f);
     }
+    let mut now = Live::new(nv);
     for (bi, b) in f.blocks.iter().enumerate() {
-        now.copy_from(&live_out[bi]);
+        now.set(&live_out[bi]);
         term_reads(b, &mut |v| now.insert(v.index()));
         if let Term::Try { inst, to } = &b.term {
             // The exception path, conservatively: the value, and the exception the VM writes

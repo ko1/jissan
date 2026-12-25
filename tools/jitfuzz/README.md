@@ -27,6 +27,7 @@ resident per run (no address-space limit: each fiber of garuby reserves 32 MiB);
 |---|---|---|
 | `interp` | none | CRuby |
 | `noopt` | `GARUBY_NO_OPT=1` | `interp` |
+| `eager`, `jit1-eager` | `GARUBY_EAGER_COMPILE=1`: each method compiled when it is read (docs/lazy-compile.md) | `interp` |
 | `jit` | `--jit` (threshold 30) | `interp` |
 | `jit3` | `--jit`, `GARUBY_JIT_THRESHOLD=3` (a profile of 2 calls) | `interp` |
 | `jit1` | `--jit`, `GARUBY_JIT_THRESHOLD=1` (no profile) | `interp` |
