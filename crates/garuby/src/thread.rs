@@ -459,7 +459,8 @@ impl Vm<'_> {
         let signal = me != 0 && interrupt::signals() && !self.main_holds();
         let over = tick && self.threads.since.is_none_or(|s| s.elapsed() >= self.quantum());
         let switch = signal || !self.threads.queue.is_empty() && (over || self.threads.stress != 0 && self.threads.random(3) == 0);
-        if (switch || self.int_index(blocking).is_some()) && !blocking && !self.may_switch() && (self.internal_load != 0 || self.threads.held < HELD) {
+        let wanted = switch || self.int_index(blocking).is_some();
+        if wanted && !blocking && !self.may_switch() && (self.internal_load != 0 || self.threads.held < HELD) {
             if self.threads.tries < TRIES {
                 self.threads.tries += 1;
                 interrupt::tick();
@@ -470,7 +471,9 @@ impl Vm<'_> {
             }
             return Ok(());
         }
-        (self.threads.tries, self.threads.held) = (0, 0);
+        if wanted {
+            (self.threads.tries, self.threads.held) = (0, 0);
+        }
         if signal {
             self.thread_wake_main();
             self.threads.queue.pop_front();

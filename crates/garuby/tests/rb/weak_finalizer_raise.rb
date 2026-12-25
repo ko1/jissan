@@ -13,7 +13,7 @@ t = Thread.new do
     log << e.message
   end
 end
-sleep 0.02
+Thread.pass until log.include?(:in)
 t.raise "sent"
 t.join
 p log.first(2), log.last, log.count(:in) == log.count(:out), log.include?(:no)

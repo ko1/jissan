@@ -2176,8 +2176,8 @@ pub(crate) fn set_cause(vm: &mut Vm, e: Value, given: Option<Value>) -> std::res
         None if !vm.has_ivar(e, cause_sym()) => vm.errinfo(),
         None => return Ok(()),
     };
-    if given == Some(Value::NIL) && !vm.is_frozen(e) {
-        // (none, also where another fiber or Thread raises it on)
+    if given == Some(Value::NIL) && !vm.is_frozen(e) && !vm.has_ivar(e, cause_sym()) {
+        // (one that it has stays; none, also where another fiber or Thread raises it on)
         vm.set_ivar_unchecked(e, cause_sym(), Value::NIL).expect("not frozen");
     }
     if c == Value::NIL || c == e || vm.is_frozen(e) {
