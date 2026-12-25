@@ -1,0 +1,14 @@
+stat hash: [true, true, Integer, true]
+stat key: Integer
+stat into: true
+stat unknown: ArgumentError: unknown key: nokey_zz
+stat bad: TypeError: non-hash or symbol given
+count grows: true
+stat count = GC.count: true
+each_object Class: [Base0, Sub1, Sub2]
+each_object singleton: [Base0, Sub1, Sub2]
+each_object Module: [Base0, Mod0]
+each_object count: true
+each_object Class has core: true
+each_object anon: true
+garbage_collect: nil

@@ -347,6 +347,9 @@ fn expand(p: &Path) -> String {
 /// (or is being loaded: a circular require).  The feature is added after the file ran without
 /// an exception.  `top` is the first free register.
 pub(crate) fn require(vm: &mut Vm, name: &str, base: Option<PathBuf>, top: usize) -> Result {
+    if base.is_none() && matches!(name, "pathname" | "pathname.rb") {
+        load_pathname(vm, top)?;
+    }
     let path = match find(vm, name, base)? {
         Found::Loaded | Found::Loading(_) => return Ok(Value::FALSE),
         Found::File(p) => p,
@@ -366,6 +369,18 @@ pub(crate) fn require(vm: &mut Vm, name: &str, base: Option<PathBuf>, top: usize
     r?;
     push_feature(vm, path);
     Ok(Value::TRUE)
+}
+
+/// Pathname is a part of CRuby's core (pathname.c and pathname_builtin.rb, with pathname.so a boot feature);
+/// the oracle's lib/pathname.rb that `require "pathname"` finds only adds find, rmtree and mktmpdir.
+/// The two halves are loaded before it, the first time (pathname.rb says why they are here).
+pub(crate) fn load_pathname(vm: &mut Vm, top: usize) -> Result<()> {
+    static LOADED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if LOADED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return Ok(());
+    }
+    load_source(vm, "<internal:pathname>", include_bytes!("pathname.rb"), top)?;
+    load_source(vm, "<internal:pathname_builtin>", include_bytes!("pathname_builtin.rb"), top).map(|_| ())
 }
 
 fn push_feature(vm: &mut Vm, path: String) {

@@ -1,0 +1,16 @@
+current: [Ractor, true, true, 1]
+inspect: "#<Ractor:#1 running>"
+name: nil
+shareable? basic: [true, true, true, true, true, true, true, true, true, false, false, true]
+shareable? nested: [false, true, true]
+shareable? range: [true, true]
+make_shareable array: [true, true, true, true, true, true, true, true]
+make_shareable object: [true, true, true, true]
+make_shareable struct: [true, true]
+make_shareable cycle: [true, true]
+make_shareable hash default: [true, true]
+not shareable: false
+storage: [1, 2, 1]
+store_if_absent: [5, 5]
+new no block: ArgumentError: must be called with a block
+errors: [RuntimeError, Ractor::Error, Ractor::Error, StopIteration]
