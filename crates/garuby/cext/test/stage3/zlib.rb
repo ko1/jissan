@@ -199,6 +199,27 @@ t(:reader_16) { r = rd("aあ😀b\n".encode("UTF-16"), external_encoding: "UTF-1
 t(:reader_16le) { r = rd("\xff\xfe".b + "aあ😀b".encode("UTF-16LE").b, external_encoding: "UTF-16", internal_encoding: "UTF-8"); [r.getc, r.read] }
 t(:reader_32) { r = rd("aあ😀b".encode("UTF-32"), external_encoding: "UTF-32", internal_encoding: "UTF-8"); r.read }
 t(:reader_16_nomark) { rd("ab", external_encoding: "UTF-16", internal_encoding: "UTF-8").read }
+# (what a conversion that raised leaves behind: the same reader is asked again and again)
+def again(s, from, n = 100, **o)
+  r = rd(s, external_encoding: from, internal_encoding: "UTF-8", **o)
+  a = n.times.map { begin; yield r; rescue => e; "#{e.class}: #{e.message}"; end }
+  a.chunk_while { |x, y| x == y }.map { |c| [c[0], c.size] }.then { |c| c.size > 12 ? [c.size, c.first(6), c.last(3)] : c }
+end
+LONG = "no mark in this text. " * 100
+t(:again_16_getc) { again(LONG, "UTF-16", &:getc) }
+t(:again_32_getc) { again(LONG, "UTF-32", &:getc) }
+t(:again_16_read) { again(LONG, "UTF-16", 5, &:read) }
+t(:again_32_read) { again(LONG, "UTF-32", 5, &:read) }
+t(:again_16_gets) { again("a\nb\nc\n" * 9, "UTF-16", 9, &:gets) }
+t(:again_16_mixed) { i = 0; again(LONG, "UTF-16", 20) { |r| (i += 1).odd? ? r.getc : r.gets } }
+t(:again_16_short) { again("a", "UTF-16", 5, &:getc) }
+t(:again_32_short) { again("abc", "UTF-32", 5, &:getc) }
+t(:again_16_half) { again("\xfe\xff\xd8\x00\x00a\x00b".b, "UTF-16", &:getc) }
+t(:again_16_half_read) { again("\xfe\xff\x00a\xd8\x00\x00a\x00b".b, "UTF-16", 5, &:read) }
+t(:again_16_lone_low) { again("\xff\xfea\x00\x00\xdcb\x00".b, "UTF-16", &:getc) }
+t(:again_32_big) { again("\x00\x00\xfe\xff\x00\x00\x00a\x7f\xff\xff\xff\x00\x00\x00b".b, "UTF-32", &:getc) }
+t(:again_16_cut) { again("\xfe\xff\x00a\x00".b, "UTF-16", 5, &:getc) }
+t(:again_16_replace) { again(LONG, "UTF-16", 3, invalid: :replace, &:getc) }
 t(:reader_euc) { rd("\xC6\xFC\xCB\xDC".b, external_encoding: "EUC-JP", internal_encoding: "UTF-8").read }
 t(:reader_enc_bad) { rd("ab", external_encoding: "no-such").read }
 t(:reader_enc_str) { rd("ab", encoding: "no-such:UTF-8").read.encoding }

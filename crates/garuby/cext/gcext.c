@@ -1429,7 +1429,8 @@ econv_part(const rb_econv_t *ec, rb_encoding *from, const void *p, long n)
     const struct encode e = { rb_str_new(p, n), from, ec->to, ec->flags, rep };
     return encode_with((VALUE)&e);
 }
-/* the byte order, once its mark is there: how long the mark is */
+/* the byte order, once its mark is there: how long the mark is.  (It raises: `rest` is empty by then, or the next call writes on
+ * from where this one stopped; `order` stays unset, and the reader is asked for its mark again, as CRuby's) */
 static int
 econv_mark(rb_econv_t *ec, const unsigned char *p)
 {
@@ -1455,6 +1456,7 @@ rb_econv_str_convert(rb_econv_t *ec, VALUE src, int flags)
     (void)flags;        /* (always a part) */
     VALUE all = rb_str_new((const char *)ec->rest, ec->rest_len);
     rb_str_cat(all, RSTRING_PTR(src), RSTRING_LEN(src));
+    ec->rest_len = 0;       /* (what raises below has taken it) */
     const unsigned char *p = (const unsigned char *)RSTRING_PTR(all);
     long n = RSTRING_LEN(all), used = 0;
     VALUE r = rb_enc_str_new(NULL, 0, ec->to);
@@ -1476,7 +1478,7 @@ rb_econv_convert(rb_econv_t *ec, const unsigned char **sp, const unsigned char *
     if (!(flags & ECONV_AFTER_OUTPUT)) rb_raise(rb_eNotImpError, "rb_econv_convert without ECONV_AFTER_OUTPUT");
     while (*sp < se) {
         ec->rest[ec->rest_len++] = *(*sp)++;
-        if (!ec->order) { if (ec->rest_len == ec->unit) { econv_mark(ec, ec->rest); ec->rest_len = 0; } continue; }
+        if (!ec->order) { if (ec->rest_len == ec->unit) { ec->rest_len = 0; econv_mark(ec, ec->rest); } continue; }
         const long n = econv_char(ec, ec->rest, ec->rest_len);
         if (n == 0) continue;
         ec->rest_len = 0;
@@ -2161,27 +2163,35 @@ rb_io_path(VALUE io)
 }
 API VALUE rb_io_get_write_io(VALUE io) { return io; }
 API VALUE rb_io_getbyte(VALUE io) { return SEND0(io, "getbyte"); }
-API VALUE
-rb_io_gets(VALUE io)
-{
-    const VALUE last = rb_gv_get("$_"), s = SEND1(io, "gets", rb_default_rs);
-    rb_gv_set("$_", last);              /* (it is IO#gets that sets it) */
-    return s;
-}
+static VALUE gets_line(VALUE io) { return SEND1(io, "gets", rb_default_rs); }
+static VALUE set_last_line(VALUE s) { rb_gv_set("$_", s); return Qnil; }
+/* (it is IO#gets that sets `$_`) */
+API VALUE rb_io_gets(VALUE io) { return rb_ensure(gets_line, io, set_last_line, rb_gv_get("$_")); }
 API int rb_io_read_pending(rb_io_t *f) { (void)f; return 0; }
 API void rb_lastline_set(VALUE s) { rb_gv_set("$_", s); }
 /* (nil where IO has no `gets`: nobody has set it) */
 API VALUE rb_garuby_rs(void) { const VALUE v = rb_gv_get("$/"); return NIL_P(v) && !RESPONDS(rb_cIO, "for_fd") ? rb_default_rs : v; }
+struct open_io { VALUE klass; int fd, mode; VALUE path; };
+static VALUE
+open_io(VALUE p)
+{
+    const struct open_io *const o = (const struct open_io *)p;
+    if (!RESPONDS(o->klass, "for_fd")) rb_raise(rb_eNotImpError, "garuby has no %"PRIsVALUE" of a descriptor yet", o->klass);
+    const VALUE h = rb_hash_new(), a[3] = { INT2FIX(o->fd), rb_str_new_cstr((o->mode & FMODE_READWRITE) == FMODE_READWRITE ? "r+" : o->mode & FMODE_WRITABLE ? "w" : "r"), h };
+    if (!NIL_P(o->path)) rb_hash_aset(h, SYMBOL("path"), o->path);
+    int n = 3;
+    const int kw = kw_args(&n, a, 1);
+    return ck(api->send(o->klass, NAME("for_fd"), n, a, 0, kw));
+}
+/* the descriptor is the object's, or closed */
 API VALUE
 rb_io_open_descriptor(VALUE klass, int fd, int mode, VALUE path, VALUE timeout, struct rb_io_encoding *encoding)
 {
     (void)encoding;
-    if (!RESPONDS(klass, "for_fd")) { close(fd); rb_raise(rb_eNotImpError, "garuby has no %"PRIsVALUE" of a descriptor yet", klass); }
-    const VALUE h = rb_hash_new(), a[3] = { INT2FIX(fd), rb_str_new_cstr((mode & FMODE_READWRITE) == FMODE_READWRITE ? "r+" : mode & FMODE_WRITABLE ? "w" : "r"), h };
-    if (!NIL_P(path)) rb_hash_aset(h, SYMBOL("path"), path);
-    int n = 3;
-    const int kw = kw_args(&n, a, 1);
-    const VALUE io = ck(api->send(klass, NAME("for_fd"), n, a, 0, kw));
+    const struct open_io o = { klass, fd, mode, path };
+    int state = 0;
+    const VALUE io = rb_protect(open_io, (VALUE)&o, &state);
+    if (state) { close(fd); rb_jump_tag(state); }
     if (mode & FMODE_SYNC) SEND1(io, "sync=", Qtrue);
     if (!NIL_P(timeout)) SEND1(io, "timeout=", timeout);
     return io;
