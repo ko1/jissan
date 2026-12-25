@@ -2364,7 +2364,8 @@ fn range(vm: &mut Vm) {
         let mut i = b.as_fixnum();
         if let Some(mut c) = vm.block_call(&a) {
             while hi.is_none_or(|h| i <= h) {
-                vm.block_yield(&mut c, &a, Value::fixnum(i).unwrap())?;
+                let x = Value::fixnum(i).unwrap_or_else(|| vm.new_integer_i128(i as i128));
+                vm.block_yield(&mut c, &a, x)?;
                 i += 1;
             }
             return Ok(vm.recv(&a));
@@ -2373,7 +2374,8 @@ fn range(vm: &mut Vm) {
             if hi.is_some_and(|h| i > h) {
                 break;
             }
-            vm.yield_block(&a, &[Value::fixnum(i).unwrap()])?;
+            let x = Value::fixnum(i).unwrap_or_else(|| vm.new_integer_i128(i as i128));
+            vm.yield_block(&a, &[x])?;
             i += 1;
         }
         Ok(vm.recv(&a))

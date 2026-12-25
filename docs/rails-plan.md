@@ -22,7 +22,7 @@
 | 束 | 中身 | 大きさ | 中核 | 先に要るもの | 途中の目標 |
 |---|---|---|---|---|---|
 | 1A〜C（済み、rails-1c） | autoload・const_added、include の hook、Module のサブクラス、ruby2_keywords | M | はい | ref-1 の merge | `repro/core1.rb` |
-| 1D | File / Dir / IO、定数、小さい method | M | いいえ | | `repro/file1.rb`、logger・rack が読める |
+| 1D | File / Dir / IO、定数、小さい method。**できた**（io-2、docs/io.md）: 束 D の当て木を外した `explore/shim-io2.rb` で railsbench の 100 リクエストが CRuby と同じ。1A〜1D・C 拡張・正規表現の当て木を全部外した `explore/shim-1abcd-re.rb`（残り 85 行: Thread・Pathname・Ractor・`GC.stat` など）でも、素と `--jit` で同じ | M | いいえ | | `repro/file1.rb`、logger・rack が読める |
 | 2 | encoding の残り: byte の IO と unpack、UTF-16LE / BE への変換、`encode(xml:)`、urandom | M | String | enc-1 | tzinfo の全時間帯が読める、mail・marcel |
 | 3 **済み**（re-1 12-24、[regexp.md](regexp.md)） | 正規表現の本物（後読み・atomic・possessive・`\G`・`\k`・`\g`・`&&`・`\p{}`、step の上限なし） | L | いいえ | encoding の形 | `tables/regexps.txt` の 1,078 個が CRuby と同じ結果（19 個ずつの文字列で 22,210 行）。shimgate は正規表現の当て木なしで通る。uri は autoload（1A）待ち |
 | 4a | C API の互換層、段 1: 仕組み（handle・pin・例外・`.garuby.so` の build と `require`）と、最初の拡張の racc（cparse）・json | L | はい（GC の root） | | 試験用の拡張が CRuby と同じ出力、ruby-json |

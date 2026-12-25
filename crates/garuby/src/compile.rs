@@ -1053,6 +1053,10 @@ impl<'a> Compiler<'a> {
                 }
                 None => {
                     let var = cx.temp();
+                    // (a variable of the core library keeps nothing: its analysis would cost every start)
+                    if !self.internal {
+                        cx.b.name_var(var);
+                    }
                     cx.vars.insert(l, var);
                     cx.b.def_var(var, v);
                 }
@@ -1149,7 +1153,9 @@ impl<'a> Compiler<'a> {
         if let Some(start) = cx.redo {
             cx.b.seal(start);
         }
-        Ok(cx.b.finish())
+        let mut f = cx.b.finish();
+        crate::held::find_clears(&mut f);
+        Ok(f)
     }
 
     /// The keyword `name`, given in the entry block's parameter `at` or not: its variable gets that or its default.

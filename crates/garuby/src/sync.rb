@@ -1,11 +1,25 @@
 # Mutex, ConditionVariable, Queue, SizedQueue (also Thread::*), made at the first reference (vm.rs lazy_const).
 # garuby has Fibers and no Threads (as monitor.rb): the owner is the current Fiber, and a wait that nothing can end raises.
-class ThreadError < StandardError; end unless defined?(ThreadError)
+class ThreadError < StandardError; end
 class ClosedQueueError < StopIteration; end
 
 class Thread; end
 class Thread::Mutex
-  def sleep(*args) = Kernel.sleep(*args)
+  # (nothing wakes it before its time: nil)
+  def sleep(secs = nil)
+    unless secs.nil?
+      raise TypeError, "can't convert #{secs.class} into time interval" unless secs.is_a?(Numeric)
+      raise ArgumentError, "time interval must not be negative" if secs < 0
+    end
+    unlock
+    begin
+      Kernel.sleep(*secs)
+      nil
+    ensure
+      lock
+    end
+  end
+
   def initialize
     @owner = nil
   end

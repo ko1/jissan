@@ -8,7 +8,7 @@ C 拡張の gem を、ソースを変えずに garuby の `ruby.h` で build し
 | `crates/garuby/cext/include/` | 拡張に見せる header（`ruby.h` と、それを読むだけの `ruby/*.h`） |
 | `crates/garuby/cext/gcext.c` | `rb_*` の C の側: 可変引数、setjmp / longjmp、型の変換と誤りの文言、`st_table` |
 | `crates/garuby/src/cext/mod.rs` | Rust の側の本体（safe）: 呼び出し、method の登録、T_DATA、読み込み |
-| `crates/garuby/src/cext/ffi.rs` | C との境目。この層の `unsafe` は全部ここ（docs/unsafe.md 6） |
+| `crates/garuby/src/cext/ffi.rs` | C との境目。この層の `unsafe` は全部ここ（docs/unsafe.md 7） |
 | `crates/garuby/src/heap/handles.rs` | handle の表（safe） |
 | `crates/garuby/cext/build.sh`、`cext/test/` | 拡張を build する script、試験 |
 

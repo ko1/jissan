@@ -1,0 +1,49 @@
+"l1\nXX\nl3\n"
+"l1\nXX\nl3\n"
+"XX\n"
+"XY23"
+IOError
+IOError
+["ab\n", "cd\n"]
+"ab"
+"a\x00b\x00"
+"a\u0000b\u0000"
+"\xFE\xFF\x00a\x00b"
+"a\r\nb"
+"\n"
+97
+13
+10
+"aé"
+#<ArgumentError: unknown encoding name - nosuch>
+#<ArgumentError: fd 1 specified twice>
+"mid\nprepost"
+#<Errno::ENOENT: No such file or directory - getcwd>
+1
+"é"
+"éèz"
+"é"
+"è"
+"z\n"
+"a"
+#<Encoding::InvalidByteSequenceError: "\xE9" followed by "\r" on UTF-8>
+"ab"
+"éèz"
+false
+false
+true
+"XY23456789"
+"T23456789"
+"XY23456789"
+["ab\n", "cd\n"]
+["ab\n", "cd\n"]
+["ab\n", "cd\n"]
+"あ\n"
+false
+#<Encoding:UTF-8>
+#<Encoding:ISO-8859-1>
+#<Encoding:UTF-8>
+#<Encoding:BINARY (ASCII-8BIT)>
+true
+#<Encoding:UTF-16LE>
+#<Encoding:UTF-8>

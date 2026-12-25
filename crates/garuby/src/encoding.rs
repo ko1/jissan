@@ -168,6 +168,33 @@ fn from_unicode(e: Enc, c: u32, out: &mut Vec<u8>) -> bool {
     true
 }
 
+/// The character at the start of `s`, read as `from`.
+pub(crate) enum One {
+    /// In `to` it was appended; its bytes there.
+    Char(usize),
+    /// The beginning of one.
+    Cut,
+    /// So many bytes are wrong, or no character of `to`.
+    Bad(usize),
+}
+
+/// Appends the first character of `s` to `out`, in `to`.
+pub(crate) fn convert_one(from: Enc, to: Enc, s: &[u8], out: &mut Vec<u8>) -> One {
+    if s[0] < 0x80 && from.ascii_compat() && to.ascii_compat() {
+        out.push(s[0]);
+        return One::Char(1);
+    }
+    if !known(from) || !known(to) {
+        return One::Bad(1);
+    }
+    let Some(n) = from.precise_len(s) else {
+        let (n, cut) = from.bad_len(s);
+        return if cut { One::Cut } else { One::Bad(n) };
+    };
+    let c = from.char_at(s).expect("a character").0;
+    if to_unicode(from, c as u32).is_some_and(|u| from_unicode(to, u, out)) { One::Char(n) } else { One::Bad(n) }
+}
+
 /// `__convert(from, to, pos, partial)`: the bytes from `pos` on, read as `from`, in `to`, up to
 /// what cannot be: [String, status, pos after, error bytes, bytes read again].  The status: 0
 /// all, 1 invalid, 2 incomplete, 3 undefined, 4 no such conversion.

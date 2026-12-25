@@ -9,7 +9,7 @@ insn.scan(/write!\(f, "(?:\{\w+\} = )?([a-z_]+)[ "]/) { names << $1 }
 insn.scan(/BinaryOp::\w+ => "(opt_\w+)"/) { names << $1 }
 insn.scan(/define_\{\}/) { names.push("define_class", "define_module") }
 code.scan(/write!\(f, "(?:v\{\w+\} = )?([a-z_]+)[ "]/) { names << $1 }
-names -= %w[jump branch branch_nil return move] # terminators / linear-code only
+names -= %w[jump branch branch_nil return move shadow] # terminators / linear-code only
 names.uniq!
 doc = File.read("#{root}/docs/bassan.html")
 rows = doc.scan(%r{<td class="name">([a-z_]+)</td>}).flatten

@@ -5,7 +5,7 @@
 //! No function here is left by a longjmp: an error goes to `CextVm::pending`, and C jumps.
 
 mod api;
-#[allow(unsafe_code)] // the border to C (docs/unsafe.md 6)
+#[allow(unsafe_code)] // the border to C (docs/unsafe.md 7)
 mod ffi;
 
 use crate::heap::{Collector, External, Kind as HeapKind, Pending};

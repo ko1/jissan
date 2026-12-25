@@ -1,0 +1,356 @@
+-- modes_table
+["r"] ["abc\n", "not opened for writing", 4, false]
+"abc\ndef\n"
+["w"] ["not opened for reading", 1, 1, false]
+"X"
+["a"] ["not opened for reading", 1, 9, false]
+"abc\ndef\nX"
+["r+"] ["abc\n", 1, 5, false]
+"abc\nXef\n"
+["w+"] [nil, 1, 1, false]
+"X"
+["a+"] ["abc\n", 1, 9, false]
+"abc\ndef\nX"
+["rb"] ["abc\n", "not opened for writing", 4, true]
+"abc\ndef\n"
+["wb"] ["not opened for reading", 1, 1, true]
+"X"
+["ab"] ["not opened for reading", 1, 9, true]
+"abc\ndef\nX"
+["rb+"] ["abc\n", 1, 5, true]
+"abc\nXef\n"
+["r+b"] ["abc\n", 1, 5, true]
+"abc\nXef\n"
+["wb+"] [nil, 1, 1, true]
+"X"
+["w+b"] [nil, 1, 1, true]
+"X"
+["ab+"] ["abc\n", 1, 9, true]
+"abc\ndef\nX"
+["rt"] ["abc\n", "not opened for writing", 4, false]
+"abc\ndef\n"
+["wt"] ["not opened for reading", 1, 1, false]
+"X"
+["rt+"] ["abc\n", 1, 5, false]
+"abc\nXef\n"
+["rbt"] ArgumentError: invalid access mode rbt
+"abc\ndef\n"
+["rw"] ArgumentError: invalid access mode rw
+"abc\ndef\n"
+["wr"] ArgumentError: invalid access mode wr
+"abc\ndef\n"
+["x"] ArgumentError: invalid access mode x
+"abc\ndef\n"
+["wx"] Errno::EEXIST: File exists @ rb_sysopen - a
+"abc\ndef\n"
+["wbx"] Errno::EEXIST: File exists @ rb_sysopen - a
+"abc\ndef\n"
+["w+x"] Errno::EEXIST: File exists @ rb_sysopen - a
+"abc\ndef\n"
+["ax"] ArgumentError: invalid access mode ax
+"abc\ndef\n"
+["rx"] ArgumentError: invalid access mode rx
+"abc\ndef\n"
+["r++"] ["abc\n", 1, 5, false]
+"abc\nXef\n"
+["rbb"] ["abc\n", "not opened for writing", 4, true]
+"abc\ndef\n"
+["R"] ArgumentError: invalid access mode R
+"abc\ndef\n"
+["a++"] ["abc\n", 1, 9, false]
+"abc\ndef\nX"
+["r:utf-8"] ["abc\n", "not opened for writing", 4, false]
+"abc\ndef\n"
+["r:utf-8:utf-8"] ["abc\n", "not opened for writing", 4, false]
+"abc\ndef\n"
+["rb:utf-8"] ["abc\n", "not opened for writing", 4, true]
+"abc\ndef\n"
+["r+:utf-8"] ["abc\n", 1, 5, false]
+"abc\nXef\n"
+["r:bom|utf-8"] ["abc\n", "not opened for writing", 4, false]
+"abc\ndef\n"
+["w:bom|utf-8"] ["not opened for reading", 1, 1, false]
+"X"
+["r:"] ["abc\n", "not opened for writing", 4, false]
+"abc\ndef\n"
+["r:nope"] ["abc\n", "not opened for writing", 4, false]
+"abc\ndef\n"
+["r:-"] ["abc\n", "not opened for writing", 4, false]
+"abc\ndef\n"
+[""] ArgumentError: invalid access mode 
+[nil] Errno::ENOENT: No such file or directory @ rb_sysopen - new3
+["w"] 1
+["wx"] 1
+-- flags_table
+[:r, true] ["a", "not opened for writing", 1]
+  "abc\n"
+[:r, false] Errno::ENOENT: No such file or directory @ rb_sysopen - a
+  none
+[:r, :creat, true] ["a", "not opened for writing", 1]
+  "abc\n"
+[:r, :creat, false] [nil, "not opened for writing", 0]
+  ""
+[:r, :excl, true] ["a", "not opened for writing", 1]
+  "abc\n"
+[:r, :excl, false] Errno::ENOENT: No such file or directory @ rb_sysopen - a
+  none
+[:r, :creat, :excl, true] Errno::EEXIST: File exists @ rb_sysopen - a
+  "abc\n"
+[:r, :creat, :excl, false] [nil, "not opened for writing", 0]
+  ""
+[:r, :trunc, true] [nil, "not opened for writing", 0]
+  ""
+[:r, :trunc, false] Errno::ENOENT: No such file or directory @ rb_sysopen - a
+  none
+[:r, :creat, :trunc, true] [nil, "not opened for writing", 0]
+  ""
+[:r, :creat, :trunc, false] [nil, "not opened for writing", 0]
+  ""
+[:r, :excl, :trunc, true] [nil, "not opened for writing", 0]
+  ""
+[:r, :excl, :trunc, false] Errno::ENOENT: No such file or directory @ rb_sysopen - a
+  none
+[:r, :creat, :excl, :trunc, true] Errno::EEXIST: File exists @ rb_sysopen - a
+  "abc\n"
+[:r, :creat, :excl, :trunc, false] [nil, "not opened for writing", 0]
+  ""
+[:r, :app, true] ["a", "not opened for writing", 1]
+  "abc\n"
+[:r, :app, false] Errno::ENOENT: No such file or directory @ rb_sysopen - a
+  none
+[:r, :creat, :app, true] ["a", "not opened for writing", 1]
+  "abc\n"
+[:r, :creat, :app, false] [nil, "not opened for writing", 0]
+  ""
+[:r, :excl, :app, true] ["a", "not opened for writing", 1]
+  "abc\n"
+[:r, :excl, :app, false] Errno::ENOENT: No such file or directory @ rb_sysopen - a
+  none
+[:r, :creat, :excl, :app, true] Errno::EEXIST: File exists @ rb_sysopen - a
+  "abc\n"
+[:r, :creat, :excl, :app, false] [nil, "not opened for writing", 0]
+  ""
+[:r, :trunc, :app, true] [nil, "not opened for writing", 0]
+  ""
+[:r, :trunc, :app, false] Errno::ENOENT: No such file or directory @ rb_sysopen - a
+  none
+[:r, :creat, :trunc, :app, true] [nil, "not opened for writing", 0]
+  ""
+[:r, :creat, :trunc, :app, false] [nil, "not opened for writing", 0]
+  ""
+[:r, :excl, :trunc, :app, true] [nil, "not opened for writing", 0]
+  ""
+[:r, :excl, :trunc, :app, false] Errno::ENOENT: No such file or directory @ rb_sysopen - a
+  none
+[:r, :creat, :excl, :trunc, :app, true] Errno::EEXIST: File exists @ rb_sysopen - a
+  "abc\n"
+[:r, :creat, :excl, :trunc, :app, false] [nil, "not opened for writing", 0]
+  ""
+[:w, true] ["not opened for reading", 1, 1]
+  "Xbc\n"
+[:w, false] Errno::ENOENT: No such file or directory @ rb_sysopen - a
+  none
+[:w, :creat, true] ["not opened for reading", 1, 1]
+  "Xbc\n"
+[:w, :creat, false] ["not opened for reading", 1, 1]
+  "X"
+[:w, :excl, true] ["not opened for reading", 1, 1]
+  "Xbc\n"
+[:w, :excl, false] Errno::ENOENT: No such file or directory @ rb_sysopen - a
+  none
+[:w, :creat, :excl, true] Errno::EEXIST: File exists @ rb_sysopen - a
+  "abc\n"
+[:w, :creat, :excl, false] ["not opened for reading", 1, 1]
+  "X"
+[:w, :trunc, true] ["not opened for reading", 1, 1]
+  "X"
+[:w, :trunc, false] Errno::ENOENT: No such file or directory @ rb_sysopen - a
+  none
+[:w, :creat, :trunc, true] ["not opened for reading", 1, 1]
+  "X"
+[:w, :creat, :trunc, false] ["not opened for reading", 1, 1]
+  "X"
+[:w, :excl, :trunc, true] ["not opened for reading", 1, 1]
+  "X"
+[:w, :excl, :trunc, false] Errno::ENOENT: No such file or directory @ rb_sysopen - a
+  none
+[:w, :creat, :excl, :trunc, true] Errno::EEXIST: File exists @ rb_sysopen - a
+  "abc\n"
+[:w, :creat, :excl, :trunc, false] ["not opened for reading", 1, 1]
+  "X"
+[:w, :app, true] ["not opened for reading", 1, 5]
+  "abc\nX"
+[:w, :app, false] Errno::ENOENT: No such file or directory @ rb_sysopen - a
+  none
+[:w, :creat, :app, true] ["not opened for reading", 1, 5]
+  "abc\nX"
+[:w, :creat, :app, false] ["not opened for reading", 1, 1]
+  "X"
+[:w, :excl, :app, true] ["not opened for reading", 1, 5]
+  "abc\nX"
+[:w, :excl, :app, false] Errno::ENOENT: No such file or directory @ rb_sysopen - a
+  none
+[:w, :creat, :excl, :app, true] Errno::EEXIST: File exists @ rb_sysopen - a
+  "abc\n"
+[:w, :creat, :excl, :app, false] ["not opened for reading", 1, 1]
+  "X"
+[:w, :trunc, :app, true] ["not opened for reading", 1, 1]
+  "X"
+[:w, :trunc, :app, false] Errno::ENOENT: No such file or directory @ rb_sysopen - a
+  none
+[:w, :creat, :trunc, :app, true] ["not opened for reading", 1, 1]
+  "X"
+[:w, :creat, :trunc, :app, false] ["not opened for reading", 1, 1]
+  "X"
+[:w, :excl, :trunc, :app, true] ["not opened for reading", 1, 1]
+  "X"
+[:w, :excl, :trunc, :app, false] Errno::ENOENT: No such file or directory @ rb_sysopen - a
+  none
+[:w, :creat, :excl, :trunc, :app, true] Errno::EEXIST: File exists @ rb_sysopen - a
+  "abc\n"
+[:w, :creat, :excl, :trunc, :app, false] ["not opened for reading", 1, 1]
+  "X"
+[:rw, true] ["a", 1, 2]
+  "aXc\n"
+[:rw, false] Errno::ENOENT: No such file or directory @ rb_sysopen - a
+  none
+[:rw, :creat, true] ["a", 1, 2]
+  "aXc\n"
+[:rw, :creat, false] [nil, 1, 1]
+  "X"
+[:rw, :excl, true] ["a", 1, 2]
+  "aXc\n"
+[:rw, :excl, false] Errno::ENOENT: No such file or directory @ rb_sysopen - a
+  none
+[:rw, :creat, :excl, true] Errno::EEXIST: File exists @ rb_sysopen - a
+  "abc\n"
+[:rw, :creat, :excl, false] [nil, 1, 1]
+  "X"
+[:rw, :trunc, true] [nil, 1, 1]
+  "X"
+[:rw, :trunc, false] Errno::ENOENT: No such file or directory @ rb_sysopen - a
+  none
+[:rw, :creat, :trunc, true] [nil, 1, 1]
+  "X"
+[:rw, :creat, :trunc, false] [nil, 1, 1]
+  "X"
+[:rw, :excl, :trunc, true] [nil, 1, 1]
+  "X"
+[:rw, :excl, :trunc, false] Errno::ENOENT: No such file or directory @ rb_sysopen - a
+  none
+[:rw, :creat, :excl, :trunc, true] Errno::EEXIST: File exists @ rb_sysopen - a
+  "abc\n"
+[:rw, :creat, :excl, :trunc, false] [nil, 1, 1]
+  "X"
+[:rw, :app, true] ["a", 1, 5]
+  "abc\nX"
+[:rw, :app, false] Errno::ENOENT: No such file or directory @ rb_sysopen - a
+  none
+[:rw, :creat, :app, true] ["a", 1, 5]
+  "abc\nX"
+[:rw, :creat, :app, false] [nil, 1, 1]
+  "X"
+[:rw, :excl, :app, true] ["a", 1, 5]
+  "abc\nX"
+[:rw, :excl, :app, false] Errno::ENOENT: No such file or directory @ rb_sysopen - a
+  none
+[:rw, :creat, :excl, :app, true] Errno::EEXIST: File exists @ rb_sysopen - a
+  "abc\n"
+[:rw, :creat, :excl, :app, false] [nil, 1, 1]
+  "X"
+[:rw, :trunc, :app, true] [nil, 1, 1]
+  "X"
+[:rw, :trunc, :app, false] Errno::ENOENT: No such file or directory @ rb_sysopen - a
+  none
+[:rw, :creat, :trunc, :app, true] [nil, 1, 1]
+  "X"
+[:rw, :creat, :trunc, :app, false] [nil, 1, 1]
+  "X"
+[:rw, :excl, :trunc, :app, true] [nil, 1, 1]
+  "X"
+[:rw, :excl, :trunc, :app, false] Errno::ENOENT: No such file or directory @ rb_sysopen - a
+  none
+[:rw, :creat, :excl, :trunc, :app, true] Errno::EEXIST: File exists @ rb_sysopen - a
+  "abc\n"
+[:rw, :creat, :excl, :trunc, :app, false] [nil, 1, 1]
+  "X"
+-- crlf_text
+"x\ny\n"
+"x\n"
+"x\r\ny\r\n"
+"p\nq"
+-- write_forms
+[1] 2 "012XY56789"
+[2] 1 "012XY56789\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000Z"
+[3] 1 "W12XY56789\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000Z"
+[4] 1 "W12XY56789\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000ZV"
+[5] 1 "W1UXY56789\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000ZV"
+[6] 2 "12"
+[7] 0 ""
+[8] 1 "q"
+[9] 3 "qabc"
+[10] 1 "n"
+[11] Errno::EINVAL: Invalid argument @ io_setpos - a "n"
+[12] 1 "p"
+[13] 1 "\u0000p"
+[14] 1 "p"
+[15] 1 "q"
+-- nul_everywhere
+[:open] ArgumentError: path name contains null byte
+[:read] ArgumentError: path name contains null byte
+[:binread] ArgumentError: path name contains null byte
+[:readlines] ArgumentError: path name contains null byte
+[:exist?] ArgumentError: path name contains null byte
+[:file?] ArgumentError: path name contains null byte
+[:directory?] ArgumentError: path name contains null byte
+[:stat] ArgumentError: path name contains null byte
+[:lstat] ArgumentError: path name contains null byte
+[:size] ArgumentError: path name contains null byte
+[:zero?] ArgumentError: path name contains null byte
+[:readable?] ArgumentError: path name contains null byte
+[:writable?] ArgumentError: path name contains null byte
+[:expand_path] ArgumentError: path name contains null byte
+[:basename] ArgumentError: path name contains null byte
+[:dirname] ArgumentError: path name contains null byte
+[:extname] ArgumentError: path name contains null byte
+[:delete] ArgumentError: path name contains null byte
+[:realpath] ArgumentError: path name contains null byte
+[:readlink] ArgumentError: path name contains null byte
+[:mtime] ArgumentError: path name contains null byte
+[:ftype] ArgumentError: path name contains null byte
+[:symlink?] ArgumentError: path name contains null byte
+[:path] ArgumentError: path name contains null byte
+[:split] ArgumentError: path name contains null byte
+[:absolute_path] ArgumentError: path name contains null byte
+[:rename] ArgumentError: path name contains null byte
+[:symlink] ArgumentError: path name contains null byte
+[:link] ArgumentError: path name contains null byte
+[:chmod] ArgumentError: path name contains null byte
+[:utime] ArgumentError: path name contains null byte
+[:trunc] ArgumentError: path name contains null byte
+[:write] ArgumentError: path name contains null byte
+[:mkfifo] ArgumentError: path name contains null byte
+[:join] ArgumentError: string contains null byte
+[:fnm] ArgumentError: path name contains null byte
+[:mkdir] ArgumentError: path name contains null byte
+[:rmdir] ArgumentError: path name contains null byte
+[:children] ArgumentError: path name contains null byte
+[:entries] ArgumentError: path name contains null byte
+[:exist?] ArgumentError: path name contains null byte
+[:empty?] ArgumentError: path name contains null byte
+[:chdir] ArgumentError: path name contains null byte
+[:open] ArgumentError: path name contains null byte
+[:glob] ArgumentError: nul-separated glob pattern is deprecated
+[:sys] ArgumentError: string contains null byte
+[:sys2] ArgumentError: string contains null byte
+[:popen] ArgumentError: string contains null byte
+[:popen2] ArgumentError: string contains null byte
+[:bq] ArgumentError: string contains null byte
+[:popen3] ArgumentError: string contains null byte
+["a"]
+"x"
+-- popen_block_value
+zz7
+8
+"x"
+Process::Status
