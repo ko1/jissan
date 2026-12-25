@@ -222,7 +222,7 @@ impl Vm<'_> {
             BlockUse::Yield(b) => b.lo as usize,
             _ => code.nparams as usize,
         };
-        if !code.simple || f.blocks[0].params.len() != takes + 1 || code.frame as usize > SMALL_FRAME {
+        if !(code.simple || code.direct) || f.blocks[0].params.len() != takes + 1 || code.frame as usize > SMALL_FRAME {
             return Err("parameters");
         }
         if !code.handlers.is_empty() || f.blocks.iter().any(|b| matches!(b.term, bassan::Term::Try { .. })) {
@@ -307,10 +307,13 @@ impl Vm<'_> {
                 continue;
             }
             match c.method {
-                Method::Func(id, owner, mid, cref) if c.fast != 0 && c.fast as usize <= SMALL_FRAME => {
+                Method::Func(id, owner, mid, cref) if let Some((frame, bound)) = self.site_call(&c, self.sites[site as usize].args.get(&code.pool)) && frame as usize <= SMALL_FRAME => {
+                    if let Some(b) = bound {
+                        st.bound.insert(site, b);
+                    }
                     let guard = self.jit_recv_guard(c.class);
                     let name = self.sites[site as usize].mid.0;
-                    st.callees.insert(site, Callee { func: id.0, owner: owner.0, mid: mid.0, name, cref, frame: c.fast as u32, class: c.class.0, cell: 0, site, pc: pc as u32, dst, desc: 0, full: false, guard, alloc: None, block: BlockUse::None });
+                    st.callees.insert(site, Callee { func: id.0, owner: owner.0, mid: mid.0, name, cref, frame, class: c.class.0, cell: 0, site, pc: pc as u32, dst, desc: 0, full: false, guard, alloc: None, block: BlockUse::None });
                 }
                 Method::Builtin(..) if c.fast != 0 => {
                     if let Some(k) = self.jit_known(site, &c, code) {
@@ -351,7 +354,7 @@ impl Vm<'_> {
         let st = self.sites[site as usize];
         let SiteBlock::Literal(func, env) = st.block else { return None };
         let o = &self.jit.opts;
-        if !(o.opt && o.inline && o.heap) || st.splat || st.kw {
+        if !(o.opt && o.inline && o.heap) || st.splat.any() || st.kw.any() {
             return None;
         }
         if let Method::Builtin(_, _, owner, mid) = c.method {
@@ -386,7 +389,7 @@ impl Vm<'_> {
     /// the register of its argument, and its variable in line.
     pub(super) fn jit_attr_site(&self, site: u32, c: &Cache, code: &Code) -> Option<(bool, u32, Option<AttrSite>)> {
         let st = self.sites[site as usize];
-        if !matches!(st.block, SiteBlock::None) || st.splat || st.kw {
+        if !matches!(st.block, SiteBlock::None) || st.splat.any() || st.kw.any() {
             return None;
         }
         let (writer, arg) = match (c.method, st.args.get(&code.pool)) {
@@ -507,7 +510,7 @@ impl Vm<'_> {
         self.jit.iterated += 1;
         let (regs, blk) = (self.ec.frames[at].base as usize, self.ec.frames[at].blk);
         // (the registers of the turn and of the Array are arguments: roots)
-        let a = Args { at: regs, argc: ITER_FRAME as usize - 1, blk, kw: false };
+        let a = Args { at: regs, argc: ITER_FRAME as usize - 1, blk, kw: false, own: false };
         // (what `run` puts back: a signal's handler may run, and collect, once the block returned)
         self.ec.sp = a.top();
         let r = if self.ec.frames.len() > at + 1 {

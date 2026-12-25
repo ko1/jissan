@@ -97,6 +97,22 @@ ahead(VALUE self, VALUE io)
     if (f->rbuf.len > 0) { f->rbuf.off++; f->rbuf.len--; }
     return rb_ary_new_from_args(2, s, NIL_P(e) ? Qnil : rb_funcall(e, rb_intern("message"), 0));
 }
+/* a FrozenError whose message asks the object, whose `inspect` does something to the IO: [error, the bit before, what the fd is] */
+static VALUE push(VALUE o) { return rb_ary_push(o, Qnil); }
+static VALUE cat(VALUE o) { return rb_str_cat(o, "x", 1); }
+static VALUE ivar(VALUE o) { return rb_ivar_set(o, rb_intern("@x"), Qnil); }
+static VALUE
+frozen(VALUE self, VALUE io, VALUE o)
+{
+    rb_io_t *f;
+    int state;
+    GetOpenFile(io, f);
+    f->mode |= NOLOOK;
+    rb_protect(RB_TYPE_P(o, T_ARRAY) ? push : RB_TYPE_P(o, T_STRING) ? cat : ivar, o, &state);
+    const VALUE e = rb_errinfo();
+    rb_set_errinfo(Qnil);
+    return rb_ary_new_from_args(3, rb_obj_class(e), rb_funcall(e, rb_intern("message"), 0), f->fd < 0 ? Qtrue : Qfalse);
+}
 static VALUE gcfd(VALUE self, VALUE e) { return INT2FIX(rb_gc_for_fd(NUM2INT(e))); }
 
 void
@@ -118,5 +134,6 @@ Init_iofptr(void)
     rb_define_module_function(m, "fail", fail, 3);
     rb_define_module_function(m, "region", region, 1);
     rb_define_module_function(m, "ahead", ahead, 1);
+    rb_define_module_function(m, "frozen", frozen, 2);
     rb_define_module_function(m, "gcfd", gcfd, 1);
 }

@@ -79,12 +79,25 @@
 
 ## インタプリタ
 
-- [ ] **呼び出しの重い形を軽くする（束 call-1。enc-1・rails-1c・cext-1 が master に入ってから、opus 1 本）**: 53 種の操作の命令数を CRuby・YJIT と並べた（trials/2026-12-25-garuby-callkinds、826f879、loop の分を含む、garuby / `--jit` / CRuby / YJIT）。負けの大きいもの:
-  - `method_missing` で受ける呼び出し 325,090 / 325,224 / 1,503 / 1,365: `Vm::ext_defines` が、method が見つからないたびに ext.rb の全文を探す。「どの class に、どの名前があるか」の表を build 時に作り、受け手の祖先についてだけ引く。表は実行ファイルに埋める（user 2026-12-25「組み込みなら static に情報わかるので簡単なdbはexecutableに埋められるよね」）: (class, 名前) → どの file か、可視性、引数の形。後から読む file（late・pack・lazy・enumx・set）ごとに手で書いた名前の一覧（`load_late_for` ほか）もこの表に替え、`respond_to?`・`instance_methods`・`Method#arity` を file を読まずに答える。表と、実際に読んだ後の class の中身が同じことを cargo test で見る。無かったことも method の cache に覚える（user 2026-12-25「クラスごとに探索するのでは？」。`respond_to?` の道 vm.rs:3286 と vm.rs:2547 も）
-  - `m(...)` の引き渡し 10,453 / 9,709 / 1,028 / 706、キーワード 1 つ 6,472 / 5,879 / 695 / 56、2 つ 9,785 / 8,934 / 712 / 94、渡さない既定値 2,841 / 2,362 / 493 / 55、`new` + キーワード 7,351 / 6,181 / 1,277 / 338: 静的に分かる名前の組は Hash を作らずに register へ置く
-  - Hash literal 2,915 / 2,823 / 167 / 45（この形は YJIT では値を使わないので消えている可能性がある）、`h[:sym]` 1,226 / 1,140 / 378 / 156、`Thread.current[:x]` 1,876 / 1,566 / 667 / 162
-  - `super` 1,315 / 1,103 / 774 / 137、省略できる引数 672 / 719 / 486 / 95（`--jit` でも機械語にならない）
+- [ ] **呼び出しの重い形を軽くする（束 call-1 の残り、opus 1 本）**: 53 種の操作の命令数を CRuby・YJIT と並べた表（trials/2026-12-25-garuby-callkinds、826f879 と、その下の `after-call1.tsv`。loop の分を含む、garuby / `--jit` / CRuby / YJIT）。負けの大きいもの:
+  - `super` 1,315 / 1,103 / 774 / 137: inline cache が無い（`find_super` が毎回祖先を並べる）。class の本体・module が 2 度入る形・block の中の `super`・refinement の無効化が要る（docs/refinements.md）
+  - Hash literal 2,915 / 2,823 / 167 / 45（YJIT では値を使わないので消えている可能性がある）、`h[:sym]` 1,226 / 1,140 / 378 / 156、`Thread.current[:x]` 1,876 / 1,566 / 667 / 162: 割り当てと探索のどこが重いかを perf で
+  - block literal を渡す、省略できる引数やキーワードのある method は、機械語から native に呼ばない（`bind_site` は block の無い呼び出しだけ）。`**rest` のある method も
+  - 引き渡しの残り（docs/keywords.md 6。`f(...)` に位置引数 1 つで約 2,160 命令、CRuby 約 1,000。キーワード 1 つも渡すと 2,641 と 1,249）: `*rest` の Array。`*r, **o, &b` にキーワードを渡す形（約 8,480 と 3,330）は Hash の写し
   - 条件は docs/current_goals.md「特定のベンチマークだけに合わせた調整はしない」。前後の表と、別に書かれたプログラムでの効きを出す
+- [ ] `[P3][S]` 要旨: 初めて使うときに読む組み込みの表（docs/lazy-core.md）に、Rational・Complex・encoding の stub と File・Dir・Time・IO・Encoding・ENV の `method_missing` を移す。stub は alias すると stub の写しになり、`respond_to?` は file を読む。 IO・File では、それが最初の操作だと誤る（6b0620f から、12-25）: `class IO; alias old_read read; end`・`File.instance_method(:size)` は actual NameError、expected ある。`IO.public_method_defined?(:read)` は actual false、expected true。`$stdout.method(:puts).owner` は actual Kernel、expected IO。`Kernel.respond_to?(:spawn)` は actual false、expected true。
+- [ ] `[P3][S]` 要旨: Ruby で書いた組み込みの中で上がる変換の TypeError が `<internal:…>` の行と補助の method を指す（call-1 の review 12-25、c682bec から）。`[1].each_slice("a") { }` の backtrace の先頭が actual `<internal:prelude>:299:in 'Kernel#__conv'`、expected `x.rb:1:in 'Enumerable#each_slice'`。引数の数の誤りは `Vm::leave_unentered` が呼ぶ側の行に直している。同じことを `fill_backtrace`（先頭から続く内部の frame を 1 つにまとめる）でできるか見る。
+- [ ] `[P3][S]` 要旨: 組み込みの引数の形が CRuby と違う 13 個（`ruby tools/core_shapes.rb <garuby> --all`、12-25）。引数を取れないもの（実際の呼び出しも ArgumentError になりうる）: `Symbol#{upcase,downcase,capitalize,swapcase}`・`Enumerable#{each_entry,entries,reverse_each}`・`Hash#transform_keys` は actual `[]`・0、expected `[[:rest]]`・-1。余分に取るもの: `{Range,Enumerable,Set}#to_set` は actual `[[:rest]]`・-1、expected `[]`・0。名前だけ: `Integer#ceildiv`・`Array#fetch_values`。表に無い組み込みも合わせると 950 個のうち 32 個。
+- [ ] `[P2][S]` 要旨: `Array#flatten` が `method_missing` で答える `to_ary` を聞かない（c682bec から、12-25）。`class Q; def respond_to_missing?(m, a) = m == :to_ary; def method_missing(m, *) = m == :to_ary ? [7, 8] : super; end; p [Q.new].flatten.size` は actual 1、expected 2。array.rs の `has_to_ary`（`to_ary_defined` と `lookup` だけを見る）。`Array#join` の `to_str`・`to_ary` も同じ形の探し方なので一緒に確かめる。
+- [ ] `[P2][S]` 要旨: `Proc` のサブクラスが効かない（前から、12-25）。`class SP < Proc; def call(*a) = [:sp, super]; end; s = SP.new { |x| x }; p s.class, s.call(1)` は actual `Proc`・`1`、expected `SP`・`[:sp, 1]`。
+- [ ] `[P2][M]` 要旨: call-1 の review（12-25）で見つかった前からの違い。再現は trials `2026-12-22-garuby-jit-teams/handoff/rev-call/break/repro/`（CRuby と並べて流す）。
+  - `N.prepend(M)` を、N が include された後でする（r7）: 後から足した module が 2 か所目に入らない
+  - `prepend` した class の `remove_method` で無い method を消すときの message（r10。actual `method 'm' not defined in F`、expected `... in #<F:0x…>`。CRuby が内部の class を見せている）
+  - 組み込みの literal の比較（`[q].include?(3)`）の backtrace に `Array#include?` の行が余分に出る（r11。CRuby は `opt_newarray_send`）
+  - 無名 module の method の backtrace の label（r12。actual `#m`）、文字列でない `inspect` の `p`（r12）、`Integer#eql?` の持ち主
+  - refinement を後から足した class の `instance_variables` など、`define` と `prepend` の順（r9）
+  - block の既定値の中の外側の変数（`l = :outer; proc { |n: [l], l:| }` の n。r2。actual [:outer] 系 / expected 渡された l）
+  - `def m(a, )`（master の新しい文法。r4。同梱の prism が古い）
 - [ ] **ソースの読み込みを軽くする**: 呼ばない 1,400 method（9,800 行）を読むのに garuby 288 M 命令・CRuby 98 M（trials/2026-12-25-garuby-callkinds）。Rails は 1,804 file・34.9 万行を読む。案: method と block の本体の compile（AST → BASSAN → lower → allocate）を、初めて呼ばれるときまで延ばす。構文の誤りは prism が先に出すので変わらない。確かめること: AST を持ち続けるメモリ（または source から読み直す）、compile の時に出す警告の順番、`--dump`、GC の root、機械語の compile との関係
 
 - [ ] `[P2][L]` 要旨: binary_trees と alloc_small が CRuby のインタプリタより遅い（sp4: 0.377 対 0.262 秒、0.554 対 0.502）。`Class#new` が主で、`N.new(1, 2)` 1 回が約 1,170 命令（確認 12-24、開発機、1 回。2026-12-22 は 2,167、CRuby は当時 806）。builtin の `new` から `initialize` を `send_kw` で呼び直している。案: `initialize` の inline cache を site に持つ（旧 L196・L411）。

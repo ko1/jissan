@@ -156,9 +156,7 @@ impl Vm<'_> {
     /// An object of one of ext.rb's classes, as its `initialize` would make it.  No method is called: the
     /// program may have its own `Hash#key` or `Array#each`.
     fn ext_exception(&mut self, class: &str, msg: String, ivar: &str, n: usize, top: usize) -> Result<Box<RubyError>> {
-        if !self.ext_loaded {
-            self.load_ext(top)?;
-        }
+        self.load_core(super::lazydefs::File::Ext, top)?;
         let class = const_class(self, ClassId::OBJECT, class).expect("ext.rb");
         let data = crate::heap::ExceptionData { msg, enc: crate::enc::Enc::BINARY, raw: None, backtrace: Vec::new(), jump: None };
         let v = self.new_exception(class, data, &[(intern(ivar), Value::fixnum(n as i64).expect("a small number"))]);
@@ -197,7 +195,7 @@ impl Vm<'_> {
             let v = e.exception_obj().map(|o| self.get_ivar(o, intern("signo"))).filter(|v| v.is_fixnum());
             return v.map(|v| v.as_fixnum() as i32).or(e.ends_by()).map(|n| (n, false));
         }
-        let class = const_class(self, ClassId::OBJECT, "SignalException").filter(|_| self.ext_loaded)?;
+        let class = const_class(self, ClassId::OBJECT, "SignalException").filter(|_| self.core_loaded(super::lazydefs::File::Ext))?;
         if e.jump.is_some() || !self.subclass_of(e.class, class) {
             return None;
         }
@@ -390,7 +388,7 @@ fn kill(vm: &mut Vm, a: Args) -> Result {
 
 /// The natives of ext.rb's `trap`, `Process.kill` and `sleep`.
 pub(crate) fn define(vm: &mut Vm) {
-    // The methods that ext.rb has stubs of (so that `Vm::ext_defines` finds the names): here, for their frames in
+    // The methods that ext.rb has stubs of or names in `#: ` lines (for the table, lazydefs.rs): here, for their frames in
     // backtraces, and because the program may have methods of its own that Ruby code would call.
     vm.def_private(ClassId::KERNEL, "__define_signals", 0, |vm, _| {
         let of = |vm: &Vm, name: &str| {

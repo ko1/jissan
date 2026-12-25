@@ -270,7 +270,7 @@ railsbench の `shimgate` は、骨組み 5 つ（etc・zlib・io/console・io/n
 | `conn.rb`（86 行） | TCP（IPv6 も）・UNIX・UDP・Socket。close_read / close_write / shutdown、`*_nonblock`、`IO.select`、timeout、fd と credential の受け渡し、abstract、`accept_loop`、`udp_server_recv` |
 | `apps.rb`（35 行） | net/http（keep-alive・chunked・gzip・timeout）・open-uri・`IO.select` の server・Fiber の server・TLS（自己署名、両方の側）・https・子 process と共有する socket・signal |
 | `block.rb`（31 行） | blocking の fd・待つ間の signal・fd と memory が残らないこと |
-| `review/iofptr.c`（50 件） | `rb_io_t` の写し（10.1）: 書いた後の例外・`throw`・`break`、Ruby の側の close / reopen、2 つの Fiber、`rb_wait_for_single_fd`・`rb_thread_fd_select` ほか |
+| `review/iofptr.c`（53 件） | `rb_io_t` の写し（10.1）: 書いた後の例外・`throw`・`break`、Ruby の側の close / reopen、2 つの Fiber、`rb_wait_for_single_fd`・`rb_thread_fd_select` ほか |
 
 違いは 2 種類だけ（`known-diff.txt`）: `Marshal` が無い、Thread が無い（名前を渡した `Socket.tcp` は address の種類ごとに Thread を作る）。
 CRuby の `test/socket`（243 件）は、Thread・`Marshal`・`objspace` の要らないものが全部通る。thr1（f69c1e7）と仮に合わせた木では、`Marshal`（4 件）と `objspace`（1 件）のほかは全部通り、上の Thread の違いも消える（相手の子 process を garuby にしても一致）。
@@ -323,6 +323,7 @@ socket は `MakeOpenFile` した構造体に fd と mode を書き、後から `
 
 - 写しは IO ごとに 1 つで、最初に `GetOpenFile` した拡張の frame が終わるまで生きる（`buffer_new`）。同じ IO を 2 回 `GetOpenFile` しても同じ番地が返る（CRuby と同じ）。
 - C から Rust へ行く関数のうち Ruby を動かしうるもの（`send`・`core`・`yield_values`・`check_ints` ほか）は、表の入口を包んである: 呼ぶ前に C が書いた**差分**（変わった bit だけ）を `IoData` に届け、戻ったら写しを取り直す。写しが 1 つも無ければ、比較 1 回だけ。
+  - 一覧（`HOOKED`）の漏れは `tools/check_cext_hooked.rb` が見る（関門の `static` の段）。Ruby を動かすには空いている register の番号（`top`）が要るので、表の関数が `a.top()`・`a.blk` を使うか、`top` を自分で見つける関数（`ec.sp`・0）を呼ぶかで分かる。後の形は、凍結した object に書いたときの FrozenError の文面が利用者の `inspect` を呼ぶ道（`str_cat`・`ary_push`・`ivar_set`）で、最初の版では漏れていた。signal の handler は `check_ints` と、待つ関数だけで動く。回収（`Drop`・`dfree`）は Ruby を動かさない。除外は `block_proc` と `frame`（理由は道具の中）。
 - `gcx_enter` を抜けるとき（普通に戻る・例外の両方）にも届ける。`fp->fd = fd` の後に例外で抜けても、fd は IO の持ち物になり、GC が閉じる。
 - 写しの列は Fiber ごと（`gcx_swap`）。2 つの Fiber が同じ IO を持っていても、届けるのは差分なので上書きし合わない。
 - `rbuf` は、残りがあるときだけ String に写して `ptr` / `len` を見せ、`off` が進んだ分を `IoData` から捨てる。`wbuf` は `len` だけ。

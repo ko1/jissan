@@ -251,7 +251,7 @@ Callee frame を確保し、caller の指定された register slot から直接
     for i in 0..argc:
         callee_regs[i] = caller_regs[arg_regs[i]]
 
-Receiver、keyword arguments、block argument などについては別途 calling convention を定義する。
+Receiver、block argument などについては別途 calling convention を定義する。keyword arguments と省略できる引数は docs/keywords.md。
 
 この方式は Dalvik / ART の register VM に近い。
 

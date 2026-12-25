@@ -137,7 +137,8 @@ static const char api_names[] = GCX_API(X);
 
 /* ---- rb_io_t: copies of what IOs are (docs/cext.md 10.1) ----
  * While Rust runs, the IO is as C wrote it; when C goes on, the copy is as the IO is.  So the functions of the table that
- * may run Ruby are wrapped (`HOOKED`), and gcx_enter hands on what is written when an extension's function ends. */
+ * may run Ruby are wrapped (`HOOKED`; tools/check_cext_hooked.rb finds one that is not; the last three do for the `inspect`
+ * in a FrozenError's message), and gcx_enter hands on what is written when an extension's function ends. */
 struct io_copy {
     rb_io_t f;                  /* what C sees */
     struct io_copy *prev;
@@ -196,7 +197,10 @@ static void io_in(bool raised) { for (struct io_copy *c = ios; c; c = c->prev) i
     X(VALUE, def_method, (VALUE klass, ID id, void *f, int arity, int vis), (klass, id, f, arity, vis)) \
     X(VALUE, undef_method, (VALUE klass, ID id), (klass, id)) \
     X(VALUE, gvar_get, (ID id), (id)) \
-    X(VALUE, gvar_set, (ID id, VALUE v), (id, v))
+    X(VALUE, gvar_set, (ID id, VALUE v), (id, v)) \
+    X(VALUE, str_cat, (VALUE s, const char *p, long n), (s, p, n)) \
+    X(VALUE, ary_push, (VALUE a, VALUE x), (a, x)) \
+    X(VALUE, ivar_set, (VALUE o, ID id, VALUE v), (o, id, v))
 #define X(ret, name, params, args) \
 static ret hooked_##name params \
 { \

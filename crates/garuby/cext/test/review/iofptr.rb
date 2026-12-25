@@ -50,6 +50,15 @@ t("two at once") { a = io; b = io; F.set_mode(b, 0, NOLOOK, false); [F.around(a)
 t("gc") { 2000.times { F.init(IO.allocate, fd, 0) }; GC.start; Dir.children("/proc/self/fd").size < 1500 }
 t("gc, raise") { 2000.times { F.init(IO.allocate, fd, 1) rescue 0 }; GC.start; Dir.children("/proc/self/fd").size < 1500 }
 
+[Array, String, Object].each do |k|
+  t("frozen #{k}") do
+    i = io
+    F.set_mode(i, 0, NOLOOK, false)
+    o = Class.new(k) { define_method(:inspect) { m = F.mode(i); i.close; "mode #{m}" } }.new.freeze
+    r = F.frozen(i, o)
+    [r[0], r[1][/mode \d+/], r[2], i.closed?]
+  end
+end
 t("read ahead") do
   r, w = IO.pipe
   w.write("line\nabcdefgh")
