@@ -105,6 +105,16 @@ p Before.new.f, After.new.f, After.new.g, After.new.h, 1.unused, 5.in_unused
   c = Object.const_get("UsingAfter#{i}").new
   p [i, (c.f rescue $!.class), c.g]
 end
+# .. and where only the parser sees the call.
+{"interpolation" => "x = <<A\n# \#{using ParserSees}\nA\n", "form feed" => "using\fParserSees\n", "label" => "h = {using: 1}\nsend(h.keys[0], ParserSees)\n"}.each do |k, call|
+  Dir.mktmpdir do |d|
+    File.write("#{d}/m.rb", "module ParserSees; refine(Integer) { def rf = :rf }; end\n")
+    File.write("#{d}/u.rb", "#{call}def parser_sees = 1.rf\n")
+    load "#{d}/m.rb" unless defined?(ParserSees)
+    load "#{d}/u.rb"
+  end
+  p [k, (parser_sees rescue $!.class)]
+end
 class OnlyAWord
   # using this word in a comment
   def f(using: 1, **o) = [using, o[:not_using], { using: using }]

@@ -14,7 +14,7 @@
 use crate::enc::{Enc, Tag};
 use crate::code::{Code, SendSite, SiteBlock, SiteForm, Tables, UnitCode, lower, unit_code};
 use crate::insn::{ASET, BLOCK_GIVEN, BinaryOp, BlockArg, CheckMatchType, DefinedType, FuncId, Insn, LENGTH, NOT, SIZE, Sym, intern};
-use crate::prism::{Cst, ParseResult};
+use crate::prism::{Cst, ParseResult, Seen};
 use crate::prism_ast::{self as pa, Kind, Node};
 use crate::value::{ClassId, Value as V};
 use bassan::{ArgList, Block, Builder, Func, Inst, Term, Value, Var};
@@ -382,26 +382,28 @@ fn refine_func(f: &mut Func<Insn>) {
     }
 }
 
+/// The functions made in `f`: of its blocks, its `def`s, its class bodies.
+pub fn functions_in(f: &Func<Insn>) -> Vec<FuncId> {
+    let mut ids = Vec::new();
+    let mut look = |i: &Insn| match i {
+        Insn::Send { block: BlockArg::Literal(id, _), .. } | Insn::Super { block: BlockArg::Literal(id, _), .. } => ids.push(*id),
+        Insn::NewLambda(_, id, _) | Insn::DefineMethod { func: id, .. } | Insn::DefineSingletonMethod { func: id, .. } | Insn::DefineClass { body: id, .. } | Insn::SingletonClass { body: id, .. } => ids.push(*id),
+        _ => {}
+    };
+    for b in &f.blocks {
+        b.insts.iter().for_each(&mut look);
+        if let Term::Try { inst, .. } = &b.term {
+            look(inst);
+        }
+    }
+    ids
+}
+
 /// A copy of the function `id` and of those in it, rewritten by `refine_func`, as a unit of
 /// its own (`Refinement#import_methods`: the methods run with the refinements of the `refine`
 /// block, which their own scope does not have).  Its `main` is the copy.  `of`: the unit of a function's body, and its id
 /// there.
 pub fn refined_copy<'u>(st: &mut CompileState, of: &dyn Fn(FuncId) -> (&'u Unit, FuncId), id: FuncId, file: u32) -> Unit {
-    let inner = |f: &Func<Insn>| {
-        let mut ids = Vec::new();
-        let mut look = |i: &Insn| match i {
-            Insn::Send { block: BlockArg::Literal(id, _), .. } | Insn::Super { block: BlockArg::Literal(id, _), .. } => ids.push(*id),
-            Insn::NewLambda(_, id, _) | Insn::DefineMethod { func: id, .. } | Insn::DefineSingletonMethod { func: id, .. } | Insn::DefineClass { body: id, .. } | Insn::SingletonClass { body: id, .. } => ids.push(*id),
-            _ => {}
-        };
-        for b in &f.blocks {
-            b.insts.iter().for_each(&mut look);
-            if let Term::Try { inst, .. } = &b.term {
-                look(inst);
-            }
-        }
-        ids
-    };
     let u = of(id).0;
     let home = |id: FuncId| {
         let (u, id) = of(id);
@@ -411,7 +413,7 @@ pub fn refined_copy<'u>(st: &mut CompileState, of: &dyn Fn(FuncId) -> (&'u Unit,
     let mut i = 0;
     while i < olds.len() {
         let (u, k) = home(olds[i]);
-        olds.extend(inner(&u.funcs[k]));
+        olds.extend(functions_in(&u.funcs[k]));
         i += 1;
     }
     let first_func = st.next_func;
@@ -459,7 +461,7 @@ pub fn refined_copy<'u>(st: &mut CompileState, of: &dyn Fn(FuncId) -> (&'u Unit,
     let codes = funcs.iter().zip(&infos).zip(&olds).map(|((f, i), old)| {
         let new = new_id(*old).unwrap().0;
         let (u, old) = of(*old);
-        // (one not compiled yet will be, in the refinements)
+        // (one that cannot be compiled raises when it is called, as the original)
         let (code, reg) = if let Some(d) = u.deferred.get(&old.0) {
             deferred.insert(new, DeferredDef { refined: true, ..*d });
             source = u.source.as_ref();
@@ -1627,9 +1629,9 @@ impl<'a> Compiler<'a> {
     fn check_deferred(&mut self, at: u32) -> Result<()> {
         let mut found = Vec::new();
         let mut once = false;
-        self.pr.scan_def(at, &mut |t, loc, flags, text| match t {
-            pa::T_REGULAR_EXPRESSION | pa::T_MATCH_LAST_LINE => found.push((loc.start, flags, text.to_vec())),
-            pa::T_INTERPOLATED_REGULAR_EXPRESSION | pa::T_INTERPOLATED_MATCH_LAST_LINE => once |= flags & pa::REGULAR_EXPRESSION_FLAGS_ONCE != 0,
+        self.pr.scan_def(at, &mut |n| match n {
+            Seen::Node(pa::T_REGULAR_EXPRESSION | pa::T_MATCH_LAST_LINE, loc, flags, text) => found.push((loc.start, flags, text.to_vec())),
+            Seen::Node(pa::T_INTERPOLATED_REGULAR_EXPRESSION | pa::T_INTERPOLATED_MATCH_LAST_LINE, _, flags, _) => once |= flags & pa::REGULAR_EXPRESSION_FLAGS_ONCE != 0,
             _ => {}
         });
         self.once |= once || !found.is_empty();

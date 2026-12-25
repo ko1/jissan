@@ -85,6 +85,8 @@
   - Hash literal 2,915 / 2,823 / 167 / 45（この形は YJIT では値を使わないので消えている可能性がある）、`h[:sym]` 1,226 / 1,140 / 378 / 156、`Thread.current[:x]` 1,876 / 1,566 / 667 / 162
   - `super` 1,315 / 1,103 / 774 / 137、省略できる引数 672 / 719 / 486 / 95（`--jit` でも機械語にならない）
   - 条件は docs/current_goals.md「特定のベンチマークだけに合わせた調整はしない」。前後の表と、別に書かれたプログラムでの効きを出す
+- [ ] `[P2][S]` 要旨: `eval("using M", binding)` の後、その file に書いた `def` と式に refinement が黙って効かない（load-1 の review 12-25、7df177e でも同じ）。`module M; refine(Integer) { def rq = :rq }; end; eval("using M", binding); def f = 1.rq; f` が actual NoMethodError・expected `:rq`。docs/refinements.md 2 の「黙って効かない、にはしない」と合わない（NotImplementedError にするか、効かせる）。
+- [ ] `[P3][S]` 要旨: load-1 の review（12-25）で見つかった前からの違い。(a) `alias_method` した method を持つ module の `import_methods` は expected ArgumentError「Can't import method which is not defined with Ruby code: Mx#b」・actual 通る。(b) 同じ文字列の `eval "END { .. }"` を 2 回すると expected 2 回走る・actual 1 回（eval の cache）。(c) `define_method(:mm, Mo.instance_method(:mm))` した method の frame の label は expected `Mo#mm`・actual `K#mm`。
 - [ ] `[P3][M]` 要旨: 読み込みの残り（load-1 12-25、docs/lazy-compile.md）。(a) 約 2,900 個を超える値が同時に生きる Hash の literal は、割り当て器が 400 万組まで数えてあきらめる（`dup_array` のような形が無い）。(b) `--jit` でないときも BASSAN（Rails の環境で 29 MB）を持っている。使うのは `import_methods` の写しだけ。(c) prism の側の約 1/3 は serialize（activerecord と mail で約 1/3）。(d) 整数が何千も並ぶ配列は、1 個ずつ AST の node になる（mail の残り 959 M の 3 割）
 
 - [ ] `[P2][L]` 要旨: binary_trees と alloc_small が CRuby のインタプリタより遅い（sp4: 0.377 対 0.262 秒、0.554 対 0.502）。`Class#new` が主で、`N.new(1, 2)` 1 回が約 1,170 命令（確認 12-24、開発機、1 回。2026-12-22 は 2,167、CRuby は当時 806）。builtin の `new` から `initialize` を `send_kw` で呼び直している。案: `initialize` の inline cache を site に持つ（旧 L196・L411）。

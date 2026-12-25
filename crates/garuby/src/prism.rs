@@ -29,6 +29,14 @@ pub type Cst = u32;
 #[derive(Debug, Clone, Copy)]
 pub struct Deferred { pub at: u32, pub regexps: bool }
 
+/// What `prism_generic::scan` comes to.
+pub enum Seen<'a> {
+    /// A node: its type, place and flags, and of one that is a text (a String, Symbol or Regexp literal) that.
+    Node(u8, Loc, u32, &'a [u8]),
+    /// The name of a CallNode.
+    Call(Cst),
+}
+
 /// Which `def`s are passed over.
 #[derive(Clone, Copy)]
 pub enum Defer<'a> {
@@ -41,7 +49,7 @@ pub enum Defer<'a> {
 
 /// The words of a source that are looked for again in each body.
 #[derive(Clone, Copy)]
-pub struct Words { retry: bool, yields: bool, percent: bool }
+pub struct Words { retry: bool, yields: bool, percent: bool, shift: bool }
 
 pub struct Reader<'a> { pub buf: &'a [u8], pub pos: usize, defer: Defer<'a>, any: bool }
 
@@ -57,11 +65,14 @@ impl<'a> Reader<'a> {
             Defer::Inner(_) => false,
             Defer::Of(src, words) => {
                 let text = src.get(loc.start as usize..)?.get(..loc.len as usize)?;
-                // (a SyntaxError of the compiler's, not prism's: `retry` in a block, `class << x; yield; end` in an eval)
-                if words.retry && has(text, "retry") || words.yields && has(text, "yield") && has(text, "<<") && has(text, "class") {
+                // (a SyntaxError of the compiler's, not prism's: `retry` in a block, `class << x; yield; end` in an eval.  The text of a
+                // heredoc may be after the node's: with one it is the whole file that has the word or not)
+                let shift = words.shift && has(text, "<<");
+                let heredoc = shift && may_have_heredoc(text);
+                if words.retry && (heredoc || has(text, "retry")) || words.yields && (heredoc || shift && has(text, "yield") && has(text, "class")) {
                     return None;
                 }
-                text.contains(&b'/') || words.percent && has(text, "%r")
+                heredoc || text.contains(&b'/') || words.percent && has(text, "%r")
             }
         };
         let end = self.pos + self.u32le() as usize;
@@ -101,6 +112,9 @@ impl<'a> Reader<'a> {
 }
 
 pub struct Diag { pub msg: String, pub loc: Loc, pub level: u8 }
+
+/// `text` has a `<<` that may start a heredoc (`<<A`, `<<~"A"`), not one with a space after it.
+fn may_have_heredoc(text: &[u8]) -> bool { text.windows(3).any(|w| w[..2] == *b"<<" && (matches!(w[2], b'~' | b'-' | b'"' | b'\'' | b'`' | b'_') || w[2].is_ascii_alphabetic() || w[2] >= 0x80)) }
 
 /// `text` has `word`.
 fn has(text: &[u8], word: &str) -> bool {
@@ -182,7 +196,7 @@ impl ParseResult {
     }
 
     /// Walks the `def` passed over at `at` (`prism_generic::scan`).
-    pub fn scan_def(&self, at: u32, f: &mut dyn FnMut(u8, Loc, u32, &[u8])) { crate::prism_generic::scan(&self.constants.bytes, at as usize, f) }
+    pub fn scan_def(&self, at: u32, f: &mut dyn FnMut(Seen)) { crate::prism_generic::scan(&self.constants.bytes, at as usize, f) }
 }
 
 include!("prism_opts.rs");
@@ -321,7 +335,7 @@ pub fn read_serialized(bytes: Vec<u8>, defer: Option<&[u8]>) -> ParseResult {
     if let Some(src) = defer
         && !(has(src, "using") && names_using(src, &bytes, &p, r.pos))
     {
-        r.defer = Defer::Of(src, Words { retry: has(src, "retry"), yields: has(src, "yield"), percent: has(src, "%r") });
+        r.defer = Defer::Of(src, Words { retry: has(src, "retry"), yields: has(src, "yield") && has(src, "class"), percent: has(src, "%r"), shift: has(src, "<<") });
     }
     let root = r.node();
     let deferred = r.any;
@@ -330,29 +344,32 @@ pub fn read_serialized(bytes: Vec<u8>, defer: Option<&[u8]>) -> ParseResult {
     ParseResult { root, constants, line_offsets: Arc::new(line_offsets), deferred, part: false, start_line, errors, warnings, data_loc, encoding }
 }
 
-/// The tree at `at` may have a call `using(m)`, or it has a literal `:using` or `"using"` (not only a label, `using: x`).
+/// The tree at `at` has a call `using`, a literal `:using` or `"using"`, or a label `using:` and a call that may be given
+/// its name (`send(h.keys[0], m)`).
 fn names_using(src: &[u8], bytes: &[u8], p: &Prefix, at: usize) -> bool {
-    let mut found = p.names(bytes).contains(&&b"using"[..]) && calls_using(src);
-    if !found {
-        let label = |l: Loc| src.get((l.start + l.len).saturating_sub(1) as usize) == Some(&b':');
-        crate::prism_generic::scan(bytes, at, &mut |t, loc, _, text| found |= text == b"using" && (t == crate::prism_ast::T_STRING || t == crate::prism_ast::T_SYMBOL && !label(loc)));
-    }
-    found
-}
-
-/// The text of the source has `using` where it could be a call with an argument: not as a part of another word, a label, a
-/// variable that is assigned or passed on, nor in a line that is a comment.
-fn calls_using(src: &[u8]) -> bool {
-    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80;
-    src.split(|&b| b == b'\n').any(|line| {
-        let text = line.trim_ascii_start();
-        if text.first() == Some(&b'#') && text.get(1) != Some(&b'{') {
-            return false;
+    let names = p.names(bytes);
+    let named = |word: &[u8]| names.iter().position(|n| *n == word).map(|i| i as Cst);
+    let using = named(b"using");
+    let sends = [named(b"send"), named(b"__send__"), named(b"public_send"), named(b"method")];
+    let (mut found, mut label, mut send) = (false, false, false);
+    // 1: after the name of a `send`, whose arguments come next; 2: its first argument comes next.
+    let mut args = 0;
+    crate::prism_generic::scan(bytes, at, &mut |n| match n {
+        Seen::Call(name) => {
+            found |= Some(name) == using;
+            args = sends.contains(&Some(name)) as u8;
         }
-        (0..text.len()).filter(|&i| text[i..].starts_with(b"using") && (i == 0 || !word(text[i - 1]))).any(|i| match &text[i + 5..] {
-            [b'(' | b'\\', ..] => true,
-            [b' ' | b'\t', rest @ ..] => !matches!(rest.trim_ascii_start(), [] | [b'=' | b',' | b')' | b'.' | b'|' | b']' | b'}' | b';', ..]),
-            _ => false,
-        })
-    })
+        Seen::Node(t, loc, _, text) => {
+            use crate::prism_ast::{T_ARGUMENTS, T_STRING, T_SYMBOL};
+            if text == b"using" {
+                let is_label = t == T_SYMBOL && src.get((loc.start + loc.len).saturating_sub(1) as usize) == Some(&b':');
+                found |= !is_label;
+                label |= is_label;
+            }
+            // (a literal is what it says)
+            send |= args == 2 && t != T_SYMBOL && t != T_STRING;
+            args = if args == 1 && t == T_ARGUMENTS { 2 } else { 0 };
+        }
+    });
+    found || label && send
 }

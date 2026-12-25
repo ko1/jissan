@@ -1304,6 +1304,8 @@ impl Node {
 }
 
 /// Node types.
+pub const T_ARGUMENTS: u8 = 5;
+pub const T_CALL: u8 = 19;
 pub const T_REGULAR_EXPRESSION: u8 = 126;
 pub const T_MATCH_LAST_LINE: u8 = 100;
 pub const T_INTERPOLATED_REGULAR_EXPRESSION: u8 = 85;

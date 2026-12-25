@@ -135,6 +135,10 @@ about in a `begin` whose `rescue` / `else` / `ensure` / `retry` reads locals tha
   `size`, Hash keys, `sub`, `setbyte`, `force_encoding` ... on Strings of three encodings, ASCII, of
   several bytes a character, broken, empty: what a header says of a String goes from one
   operation to the next (docs/encoding.md).  `--step 25` from 16 runs this family only.
+* `def_mix` (alone, `seed % 25 == 1`, def_mix.rb), 2026-12-25: methods compiled at their first call (docs/lazy-compile.md):
+  `def` in `def`, blocks, evals and class bodies, the order of the first calls, redefinition, kept Method objects,
+  refinements and `import_methods`; the modes `eager` and `jit1-eager` are what they are compared with.  Some differ
+  from CRuby in `interp` (old differences: docs/todo.md)
 * `regexp_mix` (alone, `seed % 25 == 10`, regexp_mix.rb), 2026-12-24: hot loops of matches: literals, `/o`, `$~` and `$1`
   across calls, blocks and iterations, `case`, `gsub` and `scan` with blocks that match too, and handlers.  What a
   pattern matches is for tools/refuzz.

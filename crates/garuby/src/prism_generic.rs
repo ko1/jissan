@@ -1,7 +1,7 @@
 // A prism node read with every field (prism_ast.rs SCHEMA): the compiler's AST drops most locations, but
 // error_highlight re-parses a file and needs them all, as the prism gem's nodes have them.
-use crate::prism::{Loc, Reader};
-use crate::prism_ast::{SCHEMA, T_MATCH_LAST_LINE, T_REGULAR_EXPRESSION, T_STRING, T_SYMBOL};
+use crate::prism::{Loc, Reader, Seen};
+use crate::prism_ast::{SCHEMA, T_CALL, T_MATCH_LAST_LINE, T_REGULAR_EXPRESSION, T_STRING, T_SYMBOL};
 
 pub const F_NODE: u8 = 0;
 pub const F_OPT_NODE: u8 = 1;
@@ -45,13 +45,14 @@ fn read(r: &mut Reader) -> GNode {
     GNode { ty, id, loc, fields }
 }
 
-/// Walks the serialized node at `at` and those in it, without making them: `f` gets the type, the place, the flags and
-/// (of a node that has it) the text of each.
-pub fn scan(bytes: &[u8], at: usize, f: &mut dyn FnMut(u8, Loc, u32, &[u8])) {
+/// Walks the serialized node at `at` and those in it, without making them.
+pub fn scan(bytes: &[u8], at: usize, f: &mut dyn FnMut(Seen)) {
     let mut r = Reader::new(bytes, at);
-    // How many nodes are left of each list and field around, innermost last; as `deeper_than`, without recursion.
-    let mut stack: Vec<(&'static [(&'static str, u8)], u32)> = Vec::new();
-    let enter = |r: &mut Reader, f: &mut dyn FnMut(u8, Loc, u32, &[u8])| {
+    // Of each node around, innermost last: its fields left, the nodes left of its list, and whether it is a CallNode; as
+    // `deeper_than`, without recursion.
+    type Open = (&'static [(&'static str, u8)], u32, bool);
+    let mut stack: Vec<Open> = Vec::new();
+    let enter = |r: &mut Reader, f: &mut dyn FnMut(Seen)| -> Open {
         let t = r.byte();
         r.varu();
         let loc = r.loc();
@@ -65,16 +66,16 @@ pub fn scan(bytes: &[u8], at: usize, f: &mut dyn FnMut(u8, Loc, u32, &[u8])) {
                 match k {
                     F_LOC => { q.loc(); }
                     F_OPT_LOC => { q.opt_loc(); }
-                    _ => { let n = q.varu() as usize; f(t, loc, flags, &bytes[q.pos..q.pos + n]); break; }
+                    _ => { let n = q.varu() as usize; f(Seen::Node(t, loc, flags, &bytes[q.pos..q.pos + n])); break; }
                 }
             }
         } else {
-            f(t, loc, flags, &[]);
+            f(Seen::Node(t, loc, flags, &[]));
         }
-        schema
+        (schema, 0, t == T_CALL)
     };
     let first = enter(&mut r, f);
-    stack.push((first, 0));
+    stack.push(first);
     while let Some(top) = stack.last_mut() {
         if top.1 > 0 {
             top.1 -= 1;
@@ -85,11 +86,13 @@ pub fn scan(bytes: &[u8], at: usize, f: &mut dyn FnMut(u8, Loc, u32, &[u8])) {
                 F_NODE => {}
                 F_OPT_NODE => { if r.buf[r.pos] == 0 { r.pos += 1; continue; } }
                 F_NODES => { top.1 = r.varu(); continue }
+                // (its only name)
+                F_CST if top.2 => { f(Seen::Call(r.varu() - 1)); continue }
                 _ => { skip_field(&mut r, k); continue }
             }
         }
-        let fields = enter(&mut r, f);
-        stack.push((fields, 0));
+        let open = enter(&mut r, f);
+        stack.push(open);
     }
 }
 

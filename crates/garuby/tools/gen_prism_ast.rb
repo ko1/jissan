@@ -136,7 +136,7 @@ out << "    /// Calls `f` with each direct child node, in field order.\n    pub 
 
 # the types prism.rs looks for without making the nodes
 out << "\n/// Node types.\n"
-%w[RegularExpressionNode MatchLastLineNode InterpolatedRegularExpressionNode InterpolatedMatchLastLineNode SymbolNode StringNode].each do |name|
+%w[ArgumentsNode CallNode RegularExpressionNode MatchLastLineNode InterpolatedRegularExpressionNode InterpolatedMatchLastLineNode SymbolNode StringNode].each do |name|
   out << "pub const T_#{name.sub(/Node\z/, '').gsub(/(?<=[a-z])(?=[A-Z])/, '_').upcase}: u8 = #{nodes.index { it.name == name } + 1};\n"
 end
 

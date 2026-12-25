@@ -22,7 +22,7 @@ parse だけなら CRuby の全部より少ない。8 割が compile なので�
 
 - **延ばす: `def` の本体**（引数の既定値の式も）。`def` は新しい scope を開くので、外側の変数・`captured` の判定・`it`・loop・`rescue` のどれとも関係が無い。外から要るのは file ごとのこと（encoding・refinement の印）だけ
 - 延ばさない: class / module の本体とトップレベル（読むとすぐ走る）、block（外側の関数の変数の置き場所〔環境か register か〕が block の中身で決まる。`captured` は本体を歩けば分かるが、外側の AST の木と scope の列を持ち続けることになる）。延ばした `def` の中の block・入れ子の `def`・class の本体は、その `def` と一緒に（入れ子の `def` はもう 1 度延ばして）作る
-- 延ばさない `def`: compile だけが見つける SyntaxError を持ちうるもの（本文に `retry` の字がある、`yield` と `class <<` の両方がある）、`using` が効きうる file の全部（docs/refinements.md 2。source の字面で、`using` が呼び出しになりうる所か、label でない `:using`・`"using"` の literal があるか。`using:` の label や同じ名前の変数だけなら延ばす）。`refine` の block の中の `def` は、refinement の印を付けて延ばす
+- 延ばさない `def`: compile だけが見つける SyntaxError を持ちうるもの（本文に `retry` の字がある、`yield` と `class <<` の両方がある）、heredoc があって file のどこかにそれらの字があるもの（本文が node の範囲の外にありうる）、`using` が効きうる file の全部（docs/refinements.md 2。byte 列を歩いて、`using` の呼び出しか、`:using`・`"using"` の literal か、label の `using:` と literal でないものを渡す `send` の両方があるか。label・同じ名前の変数・comment だけなら延ばす）。`refine` の block の中の `def` は、refinement の印を付けて延ばす
 
 ## 3. 何を持っておくか
 
@@ -44,6 +44,8 @@ prism は `DefNode` にだけ長さを書いていて（飛ばして読むため
 
 - 呼び出しの速い道には検査を足さない。`send_miss`（inline cache を埋める前）で作る。そこを通らない呼び出し（組み込みから・refinement・`send`）は `enter_func` に来て、frame が register に入らないので遅い道に落ち、そこで作ってやり直す
 - できた本体は、file は元のまま、表は後ろに足した unit（`eval` と同じ足し方）。`codes[番号]` を差し替える。元の番号から新しい unit の番号への対応（`Vm::homes`）を、BASSAN（JIT）・`ScopeInfo`（`binding`・`eval`）・refinement の写しを引く所だけが見る。中の block の `ScopeInfo::parent` は新しい方の番号
+- `import_methods` などが関数を写すときは、その関数と中の `def` を先に全部作る（Regexp の literal・`/#{x}/o`・`END` は、元と写しで 1 つ）
+- 自分で frame を積む入り口（`enter_names`・`bind_site` ほか）は、`Code::is_deferred` を先に見るか、`simple`・`direct` が偽なことで避ける。足すときは tests/rb `deferred_def_1225` にその形を足す
 - その間、Ruby のコードも GC も割り込みも走らない（literal は byte 列のまま unit に入り、object を作らない）。だから GC の root は増えず、2 本の Thread が同時に来る形も起きない（VM の lock を持ったまま終わる）
 - 失敗（まだ無い構文の NotImplementedError、native stack が足りない SystemStackError）は、その呼び出しの例外。中身の無い `Code` は残り、次の呼び出しでまた試す。**先に作る形では、対応していない構文は file を読む時に process を終わらせていた**
 

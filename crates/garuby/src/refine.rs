@@ -686,6 +686,16 @@ impl<'p> Vm<'p> {
         if self.unit_of(f).is_none() {
             return f;
         }
+        // The copy shares the Regexp literals, the `/#{x}/o` and the `END`s of the original: all of it is compiled first.
+        let mut todo = vec![f];
+        while let Some(f) = todo.pop() {
+            if self.codes[f.0 as usize].is_deferred() {
+                let _ = self.compile_deferred(f);
+            }
+            let home = self.home(f);
+            let u = self.unit_of(home).expect("a function has its unit");
+            todo.extend(crate::compile::functions_in(&u.funcs[(home.0 - u.first_func) as usize]));
+        }
         let file = self.files.len() as u32;
         let (compile, units, homes) = (&mut self.compile, &self.units, &self.homes);
         let of = |f: FuncId| {
