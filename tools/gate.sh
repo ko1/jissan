@@ -93,7 +93,7 @@ st_build() {
 st_cargo() {
   local f=$D/out/cargo-test.txt rc ok bad
   (cd "$T" && cap 8G 5400 cargo test --release) > "$f" 2>&1; rc=$?
-  ok=$(grep -cE '^test result: ok' "$f"); bad=$(grep -cE '^test .*FAILED' "$f")
+  ok=$(grep -cE '^test result: ok' "$f"); bad=$(grep -cE '^test .* \.\.\. FAILED' "$f")
   echo "exit $rc, $ok suites ok, $bad tests failed, warnings $(grep -cE '^warning' "$f")"
   [ $rc = 0 ] && [ "$ok" -gt 0 ] && [ "$(grep -cE '^warning' "$f")" = 0 ]
 }
