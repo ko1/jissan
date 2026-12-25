@@ -283,9 +283,12 @@ fn forced(f: &Func<Insn>, live: &[bool]) -> Vec<Value> {
 /// The assignments of a value that is written again while the variable still has it (`prev = cur` in a loop, `prev` read
 /// by nothing): (block, instruction, variable, value).
 fn overwritten(f: &Func<Insn>, live: &[bool]) -> Vec<(Block, u32, u32, Value)> {
-    let Some(h) = Held::new(f, live) else { return Vec::new() };
     let made = made_by_try(f);
     let at_def = |a: &Assign| at_def(f, &made, a);
+    if f.assigns.iter().all(at_def) {
+        return Vec::new();
+    }
+    let Some(h) = Held::new(f, live) else { return Vec::new() };
     let pair = |a: &Assign| h.id.get(&(a.var, a.value.index())).copied();
     let mut late: HashMap<usize, Vec<usize>> = HashMap::default();
     f.assigns.iter().filter(|a| !at_def(a)).filter_map(pair).for_each(|p| late.entry(h.value(p)).or_default().push(p));
@@ -373,6 +376,22 @@ fn own_literals(f: &mut Func<Insn>, bi: usize, k: usize) {
     f.num_values += n as u32;
 }
 
+/// No assignment takes an object from a variable: each is assigned one value but for the literals it starts with.
+fn once_each(f: &Func<Insn>) -> bool {
+    let lit = literals(f);
+    let mut has: Vec<u32> = Vec::new();
+    // (they are in the order of the blocks, and the entry runs once)
+    f.assigns.iter().all(|a| {
+        let first = !has.contains(&a.var);
+        if lit[a.value.index()] {
+            a.block.index() == 0 && first
+        } else {
+            has.push(a.var);
+            first
+        }
+    })
+}
+
 /// `Func::clears`; and a value of its own for a variable whose value is written again while it has it.
 pub fn find_clears(f: &mut Func<Insn>) {
     let lit = literals(f);
@@ -393,6 +412,12 @@ pub fn find_clears(f: &mut Func<Insn>) {
         }
         f.clears.extend(new);
         live = crate::code::live_values(f);
+    }
+    if once_each(f) {
+        if cfg!(debug_assertions) && let Some(h) = Held::new(f, &live) {
+            h.walk_all(&|i| i.def(), &mut |_, gone, _| assert!(gone.is_empty(), "{}: a variable is assigned more than once", f.name));
+        }
+        return;
     }
     // `a = b = nil`: a literal of its own for each, as it is to take the place of what each had.
     let lit = literals(f);

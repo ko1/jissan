@@ -438,7 +438,7 @@ pub(crate) fn load_file(vm: &mut Vm, path: &str, top: usize) -> Result {
 pub(crate) fn load_source(vm: &mut Vm, path: &str, src: &[u8], top: usize) -> Result {
     let src = src.to_vec();
     let opts = prism::ParseOpts { filepath: path.as_bytes(), line: 1, scopes: vec![], main_script: false, frozen_string_literal: 0, encoding: b"" };
-    let Some(pr) = prism::parse_within(&src, &opts, vm.native_floor()) else { return err(ClassId::SYSTEM_STACK_ERROR, "stack level too deep") };
+    let Some(pr) = prism::parse_within(&src, &opts, vm.native_floor(), !vm.compile.eager) else { return err(ClassId::SYSTEM_STACK_ERROR, "stack level too deep") };
     if !pr.errors.is_empty() {
         // `path:line: syntax errors found` and the lines, as CRuby's message.
         let (_, msg, _) = prism::format_errors_within(&src, &opts, 1, vm.native_floor());
@@ -446,7 +446,7 @@ pub(crate) fn load_source(vm: &mut Vm, path: &str, src: &[u8], top: usize) -> Re
     }
     let file = vm.files.len() as u32;
     vm.compile.native_floor = vm.native_floor();
-    let unit = match compile_unit(&mut vm.compile, &pr, file, path, TOP_REQUIRED) {
+    let unit = match compile_unit(&mut vm.compile, pr, file, path, TOP_REQUIRED) {
         Ok(u) => u,
         Err(e) if e.too_deep => return err(ClassId::SYSTEM_STACK_ERROR, e.msg),
         Err(e) if e.syntax => return err(ClassId::SYNTAX_ERROR, format!("{path}:{}: syntax error found\n{}", e.line, e.msg)),
@@ -456,7 +456,6 @@ pub(crate) fn load_source(vm: &mut Vm, path: &str, src: &[u8], top: usize) -> Re
             std::process::exit(1);
         }
     };
-    drop(pr);
     // The code lives as long as the process, as the script's (docs/require.md 1.6).
     let unit = Box::leak(Box::new(unit));
     vm.add_unit(unit);
