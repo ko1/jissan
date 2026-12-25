@@ -1074,6 +1074,58 @@ fn find(parent: &mut [u32], mut v: usize) -> usize {
     v
 }
 
+/// The pairs of `allocate` by value: those it is apart from.
+struct Neighbors {
+    start: Vec<u32>,
+    list: Vec<u32>,
+}
+
+impl Neighbors {
+    fn new(n: usize, pairs: &[(u32, u32)]) -> Self {
+        let mut start = vec![0u32; n + 1];
+        for &(a, b) in pairs {
+            start[a as usize] += 1;
+            start[b as usize] += 1;
+        }
+        let mut sum = 0;
+        for s in &mut start {
+            sum += *s;
+            *s = sum;
+        }
+        // (filled from the end: each `start` moves down to its first)
+        let mut list = vec![0u32; sum as usize];
+        for &(a, b) in pairs {
+            for (x, y) in [(a, b), (b, a)] {
+                start[x as usize] -= 1;
+                list[start[x as usize] as usize] = y;
+            }
+        }
+        Neighbors { start, list }
+    }
+    fn of(&self, v: usize) -> &[u32] { &self.list[self.start[v] as usize..self.start[v + 1] as usize] }
+}
+
+/// The values of each class of `allocate` (named by its root): rings.
+struct Classes {
+    next: Vec<u32>,
+    size: Vec<u32>,
+}
+
+impl Classes {
+    fn join(&mut self, big: usize, small: usize) {
+        self.next.swap(big, small);
+        self.size[big] += self.size[small];
+    }
+    fn members(&self, root: usize) -> impl Iterator<Item = usize> + '_ {
+        let mut at = Some(root);
+        std::iter::from_fn(move || {
+            let v = at?;
+            at = Some(self.next[v] as usize).filter(|&n| n != root);
+            Some(v)
+        })
+    }
+}
+
 fn allocate(f: &Func<Insn>, live: &[bool], imm: &[Option<i32>], lit_read: &[bool]) -> Alloc {
     use bassan::BitSet;
     let nv = f.num_values as usize;
@@ -1114,33 +1166,30 @@ fn allocate(f: &Func<Insn>, live: &[bool], imm: &[Option<i32>], lit_read: &[bool
         live_in.push(g);
     }
     let mut live_out = vec![BitSet::new(nv); nb];
+    let mut now = BitSet::new(nv);
     let mut changed = true;
     while changed {
         changed = false;
         for bi in (0..nb).rev() {
-            let mut out = BitSet::new(nv);
+            now.clear();
             for e in f.blocks[bi].term.edges() {
-                out.union_with(&live_in[e.block.index()]);
+                now.union_with(&live_in[e.block.index()]);
             }
-            let mut inn = out.clone();
-            inn.subtract(&kills[bi]);
-            live_out[bi] = out;
-            changed |= live_in[bi].union_with(&inn);
+            live_out[bi].copy_from(&now);
+            now.subtract(&kills[bi]);
+            changed |= live_in[bi].union_with(&now);
         }
     }
     // Interference.  A definition is apart from what is live after it, not from its own
     // operands (an op reads them before it writes its result).
-    let mut adj: Vec<Vec<u32>> = vec![Vec::new(); nv];
     // A function with very many values live at once (a 17,720-pair Hash literal: 20 s, 6 GB)
     // keeps one register per value.
-    let mut pairs = 0usize;
+    let mut pairs: Vec<(u32, u32)> = Vec::new();
     let mut add = |a: usize, b: usize| {
         if a != b {
-            adj[a].push(b as u32);
-            adj[b].push(a as u32);
-            pairs += 1;
+            pairs.push((a as u32, b as u32));
         }
-        pairs > MAX_PAIRS
+        pairs.len() > MAX_PAIRS
     };
     // What is defined where a variable may still have a value is apart from it.
     let mut instead: Vec<(usize, usize)> = Vec::new();
@@ -1163,7 +1212,7 @@ fn allocate(f: &Func<Insn>, live: &[bool], imm: &[Option<i32>], lit_read: &[bool
         return Alloc::one_per_value(f);
     }
     for (bi, b) in f.blocks.iter().enumerate() {
-        let mut now = live_out[bi].clone();
+        now.copy_from(&live_out[bi]);
         term_reads(b, &mut |v| now.insert(v.index()));
         if let Term::Try { inst, to } = &b.term {
             // The exception path, conservatively: the value, and the exception the VM writes
@@ -1195,6 +1244,7 @@ fn allocate(f: &Func<Insn>, live: &[bool], imm: &[Option<i32>], lit_read: &[bool
             }
         }
     }
+    let adj = Neighbors::new(nv, &pairs);
     // Pins: the entry's parameters are where the VM puts them; `self` (register 0, which the
     // VM reads for instance variables, blocks, `binding`) and the environment `binding` reads
     // (`ScopeInfo::env_reg`) keep their registers to themselves while the frame lives.
@@ -1216,7 +1266,7 @@ fn allocate(f: &Func<Insn>, live: &[bool], imm: &[Option<i32>], lit_read: &[bool
     // edge copies it (a `move` for the `lit`, or nothing when the edge reaches a `return`).
     let is_nil = nil_lits(f);
     let mut parent: Vec<u32> = (0..nv as u32).collect();
-    let mut members: Vec<Vec<u32>> = (0..nv as u32).map(|v| vec![v]).collect();
+    let mut classes = Classes { next: parent.clone(), size: vec![1; nv] };
     // (Then what is assigned to a variable gets the register of what it had, which goes with that.)
     let edges = f.blocks.iter().flat_map(|b| edge_pairs(f, b, live)).filter(|&(_, a)| !is_nil[a]);
     let in_place = instead.iter().copied().filter(|&(d, _)| !is_nil[d] || f.clears.contains(&bassan::Value(d as u32)));
@@ -1228,13 +1278,12 @@ fn allocate(f: &Func<Insn>, live: &[bool], imm: &[Option<i32>], lit_read: &[bool
         if x == y || pin[x].is_some() && pin[y].is_some() {
             continue;
         }
-        let (small, big) = if members[x].len() < members[y].len() { (x, y) } else { (y, x) };
-        if members[small].iter().any(|&m| adj[m as usize].iter().any(|&n| find(&mut parent, n as usize) == big)) {
+        let (small, big) = if classes.size[x] < classes.size[y] { (x, y) } else { (y, x) };
+        if classes.members(small).any(|m| adj.of(m).iter().any(|&n| find(&mut parent, n as usize) == big)) {
             continue;
         }
         parent[small] = big as u32;
-        let moved = std::mem::take(&mut members[small]);
-        members[big].extend(moved);
+        classes.join(big, small);
         pin[big] = pin[big].or(pin[small]);
     }
     // Colors: the pinned classes', then the others' in the order they are first defined.
@@ -1263,8 +1312,10 @@ fn allocate(f: &Func<Insn>, live: &[bool], imm: &[Option<i32>], lit_read: &[bool
     // can, so that the copy has no cycle (gcd's `a, b = b, a % b`: 2 moves, not 3 through
     // the scratch register).
     let mut copied_to: Vec<Vec<u32>> = vec![Vec::new(); nv];
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
     for b in &f.blocks {
-        let pairs: Vec<(usize, usize)> = edge_pairs(f, b, live).collect();
+        pairs.clear();
+        pairs.extend(edge_pairs(f, b, live));
         for &(p, a) in &pairs {
             if find(&mut parent, p) != find(&mut parent, a) {
                 copied_to[a].extend(pairs.iter().map(|&(q, _)| q as u32));
@@ -1273,14 +1324,18 @@ fn allocate(f: &Func<Insn>, live: &[bool], imm: &[Option<i32>], lit_read: &[bool
     }
     // The `lit nil`s share one register that nothing else writes, so that none
     // of them is emitted (`wait_one_clock`'s `nil` return).
-    let shared_nil = |r: usize| members[r].len() == 1 && is_nil[r] && pin[r].is_none();
+    let shared_nil = |r: usize| classes.size[r] == 1 && is_nil[r] && pin[r].is_none();
+    let (mut used, mut avoid) = (Vec::new(), Vec::new());
     for &r in &order {
         if color[r] != u32::MAX || shared_nil(r) {
             continue;
         }
-        let mut used: Vec<u32> = members[r].iter().flat_map(|&m| adj[m as usize].clone()).map(|n| color[find(&mut parent, n as usize)]).filter(|&c| c != u32::MAX).collect();
+        let mut colors = |ns: &[u32], to: &mut Vec<u32>| to.extend(ns.iter().map(|&n| color[find(&mut parent, n as usize)]).filter(|&c| c != u32::MAX));
+        used.clear();
+        classes.members(r).for_each(|m| colors(adj.of(m), &mut used));
         used.sort_unstable();
-        let mut avoid: Vec<u32> = members[r].iter().flat_map(|&m| copied_to[m as usize].clone()).map(|p| color[find(&mut parent, p as usize)]).filter(|&c| c != u32::MAX).collect();
+        avoid.clear();
+        classes.members(r).for_each(|m| colors(&copied_to[m], &mut avoid));
         avoid.sort_unstable();
         let free = |c: u32, avoid: &[u32]| used.binary_search(&c).is_err() && avoid.binary_search(&c).is_err() && !(env.is_some() && c == env_reg);
         let limit = used.len() as u32 + avoid.len() as u32 + env_reg + 2;

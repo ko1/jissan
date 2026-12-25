@@ -110,25 +110,22 @@ nodes.each do |n|
 end
 out << "    }\n}\n"
 
-out << "\nimpl Node {\n    /// Direct child nodes, in field order.\n    pub fn children(&self) -> Vec<&Node> {\n        let mut v: Vec<&Node> = vec![];\n        match &self.kind {\n"
+out << "\nimpl Node {\n    /// Is `f` true of a direct child node (in field order, up to the first)?\n    pub fn any_child<'a>(&'a self, f: &mut dyn FnMut(&'a Node) -> bool) -> bool {\n        match &self.kind {\n"
 nodes.each do |n|
   fs = kept(n)
   nf = fs.select { [T::NodeField, T::OptionalNodeField, T::NodeListField].include?(it.class) }
-  if nf.empty?
-    out << "            Kind::#{n.name}#{fs.empty? ? '' : ' { .. }'} => {}\n"
-  else
-    out << "            Kind::#{n.name} { #{nf.map { fname(it.name) }.join(', ')}, .. } => {\n"
-    nf.each do |f|
-      case f
-      when T::NodeField then out << "                v.push(#{fname(f.name)});\n"
-      when T::OptionalNodeField then out << "                if let Some(x) = #{fname(f.name)} { v.push(x); }\n"
-      when T::NodeListField then out << "                for x in #{fname(f.name)} { v.push(x); }\n"
-      end
+  next if nf.empty?
+  tests = nf.map do |f|
+    case f
+    when T::NodeField then "f(#{fname(f.name)})"
+    when T::OptionalNodeField then "#{fname(f.name)}.as_deref().is_some_and(&mut *f)"
+    when T::NodeListField then "#{fname(f.name)}.iter().any(&mut *f)"
     end
-    out << "            }\n"
   end
+  out << "            Kind::#{n.name} { #{nf.map { fname(it.name) }.join(', ')}, .. } => #{tests.join(' || ')},\n"
 end
-out << "        }\n        v\n    }\n}\n"
+out << "            _ => false,\n        }\n    }\n\n"
+out << "    /// Calls `f` with each direct child node, in field order.\n    pub fn each_child<'a>(&'a self, f: &mut dyn FnMut(&'a Node)) {\n        self.any_child(&mut |n| {\n            f(n);\n            false\n        });\n    }\n}\n"
 
 # every field of every node, in serialization order: prism_generic.rs reads a whole node from it (error_highlight)
 FCODE = { T::NodeField => 'F_NODE', T::OptionalNodeField => 'F_OPT_NODE', T::NodeListField => 'F_NODES', T::StringField => 'F_STR',

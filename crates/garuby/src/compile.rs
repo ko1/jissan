@@ -18,7 +18,11 @@ use crate::prism::{Cst, ParseResult};
 use crate::prism_ast::{self as pa, Kind, Node};
 use crate::value::{ClassId, Value as V};
 use bassan::{ArgList, Block, Builder, Func, Inst, Term, Value, Var};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+
+type HashMap<K, V> = crate::insn::FxMap<K, V>;
+/// The string literals: their numbers by their bytes and encoding.
+type StringIds = std::collections::HashMap<(Vec<u8>, u32), u32, std::hash::BuildHasherDefault<crate::insn::NameHasher>>;
 
 /// What the interpreter needs to know of a function besides its code.
 #[derive(Clone, Copy, Debug)]
@@ -189,7 +193,7 @@ pub struct CompileState {
     nsites: u32,
     nclass_defs: u32,
     nivcs: u32,
-    strings: HashMap<(Vec<u8>, u32), u32>,
+    strings: StringIds,
     nregexps: u32,
     /// The lowest native stack address the compiler's recursion may reach (0: unchecked); set
     /// by the caller, as a Fiber's stack is much smaller than the main thread's.
@@ -197,7 +201,7 @@ pub struct CompileState {
 }
 
 impl CompileState {
-    pub fn new(opt: bool) -> Self { CompileState { opt, jit: false, next_func: 0, nsites: 0, nclass_defs: 0, nivcs: 0, strings: HashMap::new(), nregexps: 0, native_floor: 0 } }
+    pub fn new(opt: bool) -> Self { CompileState { opt, jit: false, next_func: 0, nsites: 0, nclass_defs: 0, nivcs: 0, strings: StringIds::default(), nregexps: 0, native_floor: 0 } }
 }
 
 #[derive(Debug)]
@@ -259,7 +263,7 @@ fn has_begin(statements: &Node) -> bool { matches!(&statements.kind, Kind::State
 fn has_using_literal(n: &Node) -> bool {
     match &n.kind {
         Kind::SymbolNode { unescaped } | Kind::StringNode { unescaped } if unescaped == b"using" => true,
-        _ => n.children().into_iter().any(has_using_literal),
+        _ => n.any_child(&mut has_using_literal),
     }
 }
 
@@ -279,7 +283,7 @@ fn names_using(n: &Node, pr: &ParseResult, deep: bool, dynamic: bool) -> bool {
         Kind::DefNode { .. } | Kind::ClassNode { .. } | Kind::ModuleNode { .. } | Kind::SingletonClassNode { .. } if !deep => false,
         Kind::CallNode { name, receiver, arguments, .. } if pr.constants[*name as usize] == b"using" && one_arg_of_self(receiver, arguments) => true,
         Kind::CallNode { name, arguments, .. } if matches!(&pr.constants[*name as usize][..], b"send" | b"__send__" | b"public_send" | b"method") && named(arguments) => true,
-        _ => n.children().into_iter().any(|c| names_using(c, pr, deep, dynamic)),
+        _ => n.any_child(&mut |c| names_using(c, pr, deep, dynamic)),
     }
 }
 
@@ -383,7 +387,7 @@ pub fn refined_copy(st: &mut CompileState, u: &Unit, id: FuncId, file: u32) -> U
     let infos: Vec<FuncInfo> = olds.iter().map(|&o| FuncInfo { file, ..u.infos[at(o)] }).collect();
     let mut tables = Tables { first_site, sites: vec![None; (ncaches - first_site) as usize], first_class_def: st.nclass_defs, class_defs: Vec::new(), first_ivc: st.nivcs, nivcs: 0 };
     let mut maps = Vec::new();
-    let (mut scopes, mut sigs) = (HashMap::new(), HashMap::new());
+    let (mut scopes, mut sigs) = (HashMap::default(), HashMap::default());
     let codes = funcs.iter().zip(&infos).zip(&olds).map(|((f, i), old)| {
         let (code, reg, map) = lower(f, i, &mut tables, st.jit);
         maps.extend(map);
@@ -460,7 +464,7 @@ pub fn compile_eval(st: &mut CompileState, pr: &ParseResult, file: u32, path: &s
     let mut c = Compiler::new(st, pr, file);
     let csts: HashMap<&[u8], Cst> = pr.constants.iter().enumerate().map(|(i, b)| (&b[..], i as Cst)).collect();
     for (names, has_env) in &outer.layers {
-        let (mut env, mut regs) = (HashMap::new(), HashSet::new());
+        let (mut env, mut regs) = (HashMap::default(), HashSet::new());
         for &(n, slot) in names {
             let Some(c) = eval_cst(&csts, n) else { continue };
             match slot {
@@ -524,7 +528,7 @@ pub fn compile_eval(st: &mut CompileState, pr: &ParseResult, file: u32, path: &s
 impl<'a> Compiler<'a> {
     fn new(st: &mut CompileState, pr: &'a ParseResult, file: u32) -> Self {
         let first_func = st.next_func;
-        let mut c = Compiler { pr, file, opt: st.opt, refined: false, refined_funcs: Vec::new(), using_in_file: false, dynamic_using: false, first_func, funcs: Vec::new(), ncaches: st.nsites, native_floor: st.native_floor, envs: Vec::new(), for_envs: Vec::new(), strings: std::mem::take(&mut st.strings), new_strings: Vec::new(), first_regexp: st.nregexps, regexps: Vec::new(), warnings: Vec::new(), once: false, enc: Enc::find(pr.encoding.as_bytes()).unwrap_or(Enc::UTF8), method_params: Vec::new(), body_exits: Vec::new(), redo_in_file: false, flip_flop_in_file: false, marks: Vec::new(), begin_in_file: false, pre_targets: HashMap::new(), sigs: HashMap::new(), scopes: HashMap::new(), scope_ids: Vec::new(), eval_top: false, eval_regs: Vec::new(), eval_label: String::new(), eval_zsuper: None, toplevel_binding: false, proc_binding: false, internal: file == PRELUDE };
+        let mut c = Compiler { pr, file, opt: st.opt, refined: false, refined_funcs: Vec::new(), using_in_file: false, dynamic_using: false, first_func, funcs: Vec::new(), ncaches: st.nsites, native_floor: st.native_floor, envs: Vec::new(), for_envs: Vec::new(), strings: std::mem::take(&mut st.strings), new_strings: Vec::new(), first_regexp: st.nregexps, regexps: Vec::new(), warnings: Vec::new(), once: false, enc: Enc::find(pr.encoding.as_bytes()).unwrap_or(Enc::UTF8), method_params: Vec::new(), body_exits: Vec::new(), redo_in_file: false, flip_flop_in_file: false, marks: Vec::new(), begin_in_file: false, pre_targets: HashMap::default(), sigs: HashMap::default(), scopes: HashMap::default(), scope_ids: Vec::new(), eval_top: false, eval_regs: Vec::new(), eval_label: String::new(), eval_zsuper: None, toplevel_binding: false, proc_binding: false, internal: file == PRELUDE };
         // The prelude has no `redo`: looking for it there would cost every run.
         c.redo_in_file = file != PRELUDE && any_redo(&pr.root);
         c.flip_flop_in_file = file != PRELUDE && any_flip_flop(&pr.root);
@@ -593,7 +597,7 @@ struct Compiler<'a> {
     /// depth of a variable.
     for_envs: Vec<bool>,
     /// The index of each string literal of all units so far; those new in this one.
-    strings: HashMap<(Vec<u8>, u32), u32>,
+    strings: StringIds,
     new_strings: Vec<(Vec<u8>, Tag)>,
     first_regexp: u32,
     once: bool,
@@ -660,7 +664,7 @@ fn has_block(n: &Node) -> bool {
     match &n.kind {
         Kind::DefNode { .. } | Kind::ClassNode { .. } | Kind::ModuleNode { .. } | Kind::SingletonClassNode { .. } => false,
         Kind::BlockNode { .. } | Kind::LambdaNode { .. } | Kind::PostExecutionNode { .. } => true,
-        _ => n.children().into_iter().any(has_block),
+        _ => n.any_child(&mut has_block),
     }
 }
 
@@ -849,7 +853,7 @@ impl<'a> Compiler<'a> {
     #[allow(clippy::too_many_arguments)]
     fn function(&mut self, id: FuncId, name: &str, scope: Scope, block_level: u32, definee: Definee, params: &[Param<'a>], locals: &[Cst], body: Option<&'a Node>, for_body: bool) -> Result<(Func<Insn>, FuncInfo)> {
         let outer = if scope == Scope::Method { (std::mem::take(&mut self.envs), std::mem::take(&mut self.for_envs)) } else { Default::default() };
-        let mut env = HashMap::new();
+        let mut env = HashMap::default();
         // The state of each flip-flop of a method (a block's too) lives in the method's environment.
         // (Of an eval's code: in the environment the caller makes for it.)
         let flip_flops = if (scope == Scope::Method || self.eval_top) && self.flip_flop_in_file { flip_flops(body) } else { Vec::new() };
@@ -964,7 +968,7 @@ impl<'a> Compiler<'a> {
             env: Value(0),
             block_level,
             b,
-            vars: HashMap::new(),
+            vars: HashMap::default(),
             next_var: 0,
             loops: Vec::new(),
             redo: None,
@@ -1305,9 +1309,9 @@ impl<'a> Compiler<'a> {
             Kind::DefNode { .. } | Kind::ClassNode { .. } | Kind::ModuleNode { .. } | Kind::SingletonClassNode { .. } => false,
             Kind::CallNode { receiver, name, arguments, block, .. } if self.marks.contains(name) => {
                 let marked = if self.pr.constants[*name as usize] == *b"binding" { receiver.is_none() && arguments.is_none() && block.is_none() } else { arguments.is_some() };
-                marked || n.children().into_iter().any(|c| self.has_mark(c))
+                marked || n.any_child(&mut |c| self.has_mark(c))
             }
-            _ => n.children().into_iter().any(|c| self.has_mark(c)),
+            _ => n.any_child(&mut |c| self.has_mark(c)),
         }
     }
 
@@ -4177,7 +4181,7 @@ fn literal_truth(n: &Node) -> Option<bool> {
 }
 
 /// `n` has a `redo` anywhere.
-fn any_redo(n: &Node) -> bool { matches!(n.kind, Kind::RedoNode) || n.children().into_iter().any(any_redo) }
+fn any_redo(n: &Node) -> bool { matches!(n.kind, Kind::RedoNode) || n.any_child(&mut any_redo) }
 
 /// `n` has a `redo`, or a `break` / `next` outside of a loop (`in_loop`), of its own scope.
 fn end_bad_jump(n: &Node, in_loop: bool) -> bool {
@@ -4186,13 +4190,13 @@ fn end_bad_jump(n: &Node, in_loop: bool) -> bool {
         Kind::BreakNode { .. } | Kind::NextNode { .. } if !in_loop => true,
         Kind::DefNode { receiver, .. } => receiver.as_deref().is_some_and(|r| end_bad_jump(r, in_loop)),
         Kind::BlockNode { .. } | Kind::LambdaNode { .. } => false,
-        Kind::WhileNode { .. } | Kind::UntilNode { .. } | Kind::ForNode { .. } => n.children().into_iter().any(|c| end_bad_jump(c, true)),
-        _ => n.children().into_iter().any(|c| end_bad_jump(c, in_loop)),
+        Kind::WhileNode { .. } | Kind::UntilNode { .. } | Kind::ForNode { .. } => n.any_child(&mut |c| end_bad_jump(c, true)),
+        _ => n.any_child(&mut |c| end_bad_jump(c, in_loop)),
     }
 }
 
 /// `n` has a flip-flop anywhere.
-fn any_flip_flop(n: &Node) -> bool { matches!(n.kind, Kind::FlipFlopNode { .. }) || n.children().into_iter().any(any_flip_flop) }
+fn any_flip_flop(n: &Node) -> bool { matches!(n.kind, Kind::FlipFlopNode { .. }) || n.any_child(&mut any_flip_flop) }
 
 
 /// `n` has a `redo` of its own scope or of a class body in it (not in a block or method in it).
@@ -4201,7 +4205,7 @@ fn has_redo(n: &Node) -> bool {
         Kind::RedoNode => true,
         Kind::DefNode { receiver, .. } => receiver.as_deref().is_some_and(has_redo),
         Kind::BlockNode { .. } | Kind::LambdaNode { .. } => false,
-        _ => n.children().into_iter().any(has_redo),
+        _ => n.any_child(&mut has_redo),
     }
 }
 
@@ -4213,9 +4217,7 @@ fn flip_flops(body: Option<&Node>) -> Vec<Cst> {
             Kind::FlipFlopNode { .. } => out.push(flip_flop_name(n.id)),
             _ => {}
         }
-        for c in n.children() {
-            walk(c, out);
-        }
+        n.each_child(&mut |c| walk(c, out));
     }
     let mut out = Vec::new();
     if let Some(b) = body {
@@ -4249,10 +4251,7 @@ fn captured(params: &[Param], body: Option<&Node>, zsuper: &[Cst]) -> Vec<Cst> {
             }
             Kind::SingletonClassNode { expression, .. } => return walk(expression, level, scopes, zsuper, out),
             Kind::BlockNode { .. } | Kind::LambdaNode { .. } => {
-                for c in n.children() {
-                    walk(c, level + 1, scopes + 1, zsuper, out);
-                }
-                return;
+                return n.each_child(&mut |c| walk(c, level + 1, scopes + 1, zsuper, out));
             }
             Kind::PostExecutionNode { statements } => {
                 if let Some(s) = statements {
@@ -4300,9 +4299,7 @@ fn captured(params: &[Param], body: Option<&Node>, zsuper: &[Cst]) -> Vec<Cst> {
             }
             _ => {}
         }
-        for c in n.children() {
-            walk(c, level, scopes, zsuper, out);
-        }
+        n.each_child(&mut |c| walk(c, level, scopes, zsuper, out));
     }
     let mut out = Vec::new();
     // The defaults of the parameters are evaluated in the function itself.

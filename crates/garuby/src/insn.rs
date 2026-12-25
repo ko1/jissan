@@ -52,7 +52,7 @@ pub type FxMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<FxHasher>>;
 /// `FxHasher` for the names: its low bits, which choose the bucket, know only the first bytes of
 /// each word, and names often differ in the others (`a1b`, `a2b`, ..).
 #[derive(Default, Clone, Copy)]
-struct NameHasher(FxHasher);
+pub struct NameHasher(FxHasher);
 
 impl std::hash::Hasher for NameHasher {
     #[inline]
