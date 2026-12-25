@@ -302,7 +302,7 @@ tfuzz() {
 st_tfuzz-spin()  { tfuzz tfuzz-spin "$G" 100 10000 1050 --modes plain --spin; }
 st_tfuzz()       { tfuzz tfuzz "$G" 100 12000 1050 --modes plain; }
 st_tfuzz-modes() { tfuzz tfuzz-modes "$G" 150 15000 60 --spin; }
-st_tfuzz-chk()   { [ -x "$D/garuby-chk" ] || { echo "no garuby-chk (stage gcbuild)"; return 1; }; tfuzz tfuzz-chk "$D/garuby-chk" 150 14000 40 --modes calls,jit-calls,gc,jit30; }
+st_tfuzz-chk()   { [ -x "$D/garuby-chk" ] || { echo "no garuby-chk (stage gcbuild)"; return 1; }; tfuzz tfuzz-chk "$D/garuby-chk" 600 14000 40 --modes calls,jit-calls,gc,jit30; }
 st_fuzz() {
   local a b o=$D/out/fuzz rc x
   a=${SEEDS%-*} b=${SEEDS#*-}
