@@ -31,3 +31,9 @@ true
 1
 true
 true
+[#<Encoding:BINARY (ASCII-8BIT)>, "#<Ca:X F run>"]
+[#<Encoding:UTF-8>, "#<Ca:X@名 F run>"]
+[#<Encoding:BINARY (ASCII-8BIT)>, "#<Ca:X@abc F run>"]
+[#<Encoding:UTF-8>, "#<Cス:X F run>"]
+[#<Encoding:UTF-8>, "#<Cス:X@名 F run>"]
+[#<Encoding:UTF-8>, "#<Cス:X@abc F run>"]

@@ -58,3 +58,8 @@ w = ObjectSpace::WeakKeyMap.new
 c = Class.new { attr_accessor :h; def hash = @h }
 ["x", 1.5, 2**80, -3].each { |h| k = c.new; k.h = h; t { w[k] = 1; w[k] } }
 p Process.constants.size > 5, Process.constants.include?(:CLOCK_REALTIME)
+def e(t) = (s = t.inspect; p [s.encoding, s.sub(/0x\h+/, "X").sub(/ [^ ]*\.rb:\d+/, " F").sub("sleep_forever", "run")])
+class Cス < Thread; end
+class Ca < Thread; end
+q = Queue.new
+[Ca, Cス].each { |c| e(c.new { q.pop }); ["名", "abc"].each { |n| t = c.new { q.pop }; t.name = n; e(t) } }

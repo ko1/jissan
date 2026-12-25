@@ -117,9 +117,10 @@ class Thread
 
   def to_s
     s = "#{Kernel.instance_method(:to_s).bind_call(self).chop}"
-    s.force_encoding(Encoding::BINARY)
-    s << "@" << @__name.b if @__name
-    s << " " << @__at[0].b << ":" << @__at[1].to_s if @__at
+    # (BINARY until something that is not ASCII comes in, whose encoding it takes)
+    s.force_encoding(Encoding::BINARY) if s.ascii_only?
+    s << "@" << @__name if @__name
+    s << " " << @__at[0] << ":" << @__at[1].to_s if @__at
     st = status || "dead"
     st = "sleep_forever" if st == "sleep" && __forever?
     s << " #{st}>"
