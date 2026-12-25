@@ -110,6 +110,7 @@
 - [ ] `[P2][L]` 要旨: heap の作り直しの残り（docs/heap2.md 6 章）。H2 は、Array と String が block に移ったので、literal とレジスタから `Vec` を通さずに作る所だけ。H3（世代別）は数字で決める: binary_trees `--jit` の GC の copy は約 16 %（perf）（旧 L36・L404）。
 - [ ] `[P3][S]` 要旨: `Semispaces` は抜けた側の page を返さない。live 3.5 KB でも VmRSS 149,828 kB の例。案: 次の周期に使いうる分を超える部分だけ `madvise`（`unsafe` +1）。sp4 の時間と合わせて決める（旧 L417・L412 (9)）。
 - [ ] `[P3][S]` 要旨: heap の測って決める小さな件。`false` を 0 から動かすか、`EXTERNAL` の `TypeId` の照合を外すか、縮まない Array / String の block を copy のときに詰めるか、strict provenance（docs/unsafe.md 4.3）、`jit_aref` の命令数（旧 L405・L412〜L416）。
+- [ ] `[P3][S]` 要旨: Rails の環境を読んだ後、生きている Ruby のヒープは 7.7 MB（GC の回数 42）なのに、ヒープの領域の RSS は約 30 MB（load-1 12-25、1 回、当て木つき）。半空間の相手の側と、広げ方の分。上の「抜けた側の page を返さない」と一緒に見る。
 - [ ] `[P3][S]` 要旨: 検査の範囲。`GARUBY_GC_STRESS_CALLS=1` は機械語から機械語への call を覆わず、大きい Array で 2 乗になる（rubyharness の 12 本が 600 秒超）。`fresh-ranges` の fault は Rust の backtrace が出ない。`make test STRESS=1` に `GARUBY_GC_POISON=1` を足すかは未決で、費用は小さい（旧 L407・L410・L412 (6)〜(8)・L418・L419）。
 - [ ] `[P3][S]` 要旨: Fiber 1 本が address space を 32 MiB 取り、中断したまま捨てると GC まで返さない。機械スタックの上の Rust の値は drop されない（旧 L51・L424）。
 - [ ] `[P3][S]` 要旨: 例外が handler に着く前に持つ Value（`jump.value`・`extra`）は root でない。builtin がエラーの経路で Ruby を呼ぶと古い参照になる。起きる経路は見つけていない（旧 L107）。
