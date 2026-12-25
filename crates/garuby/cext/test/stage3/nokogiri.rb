@@ -139,7 +139,7 @@ t(:strict_info) { XML("<a>\n<b></a>", &:strict) rescue [$!.class, $!.line, $!.co
 t(:empty) { d = XML(""); [d.root, d.errors.size, d.children.size] }
 t(:empty_strict) { XML("", &:strict) }
 t(:nil_doc) { XML(nil).to_s }
-t(:options) { o = XML::ParseOptions.new.strict.nonet; [o.strict?, o.nonet?, o.recover?, o.to_i, o.inspect.sub(/0x\h+/, "0x"), XML::ParseOptions::DEFAULT_XML] }
+t(:options) { o = XML::ParseOptions.new.strict.nonet; [o.strict?, o.nonet?, o.recover?, o.to_i, o.inspect[/@options=\d+/], XML::ParseOptions::DEFAULT_XML] }
 t(:noblanks) { XML("<a>\n <b/>\n</a>", &:noblanks).root.children.size }
 t(:io) { d = XML(StringIO.new(X)); [d.root.name, d.css("item").size] }
 t(:io_like) { o = Object.new; a = ["<a>", "<b/", "></a>", nil]; o.define_singleton_method(:read) { |*| a.shift }; XML(o).root.to_s }

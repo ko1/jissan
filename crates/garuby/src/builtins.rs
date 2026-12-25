@@ -2003,6 +2003,13 @@ fn set_message(vm: &mut Vm, e: Value, m: Value) {
     }
 }
 
+/// The message that exception `e` was made with, whatever its `to_s` is.
+fn own_message(vm: &mut Vm, e: Value) -> Value {
+    let Some(d) = vm.heap.external::<ExceptionData>(e) else { return vm.new_ascii(b"") };
+    let (b, e) = (d.raw.as_ref().map_or_else(|| d.msg.as_bytes().to_vec(), |r| r.to_vec()), d.enc);
+    vm.new_str(b, e)
+}
+
 fn exception(vm: &mut Vm) {
     let exc = ClassId::EXCEPTION;
     vm.def(exc, "initialize", -1, |vm, a| {
@@ -2015,16 +2022,14 @@ fn exception(vm: &mut Vm) {
         }
         Ok(Value::NIL)
     });
-    const OWN: Builtin = |vm, a| {
-        let Some(d) = vm.heap.external::<ExceptionData>(vm.recv(&a)) else { return Ok(vm.new_ascii(b"")) };
-        let (b, e) = (d.raw.as_ref().map_or_else(|| d.msg.as_bytes().to_vec(), |r| r.to_vec()), d.enc);
-        Ok(vm.new_str(b, e))
-    };
     vm.def(exc, "message", 0, |vm, a| {
         let (e, name) = (vm.recv(&a), intern("to_s"));
-        if vm.is_default(vm.class_of(e), name) { OWN(vm, a) } else { vm.send(e, name, &[], a.top()) }
+        if vm.is_default(vm.class_of(e), name) { Ok(own_message(vm, e)) } else { vm.send(e, name, &[], a.top()) }
     });
-    vm.def(exc, "to_s", 0, OWN);
+    vm.def(exc, "to_s", 0, |vm, a| {
+        let e = vm.recv(&a);
+        Ok(own_message(vm, e))
+    });
     vm.def(exc, "inspect", 0, |vm, a| {
         let s = vm.recv(&a);
         let class = vm.class_name(vm.real_class(vm.class_of(s))).to_string();
@@ -2050,13 +2055,14 @@ fn exception(vm: &mut Vm) {
         }
         Ok(vm.new_formatted(format!("#<{class}: {msg}>")))
     });
-    // Exception#==: the same class, and `message` and `backtrace` ==.
+    // Exception#==: the same class, and what they were made with and `backtrace` ==.
     vm.def(exc, "==", 1, |vm, a| {
         let (s, o) = (vm.recv(&a), vm.arg(&a, 0));
         if s == o {
             return Ok(Value::TRUE);
         }
         let (rs, ro) = (vm.push_root(s), vm.push_root(o));
+        let mut converted = false;
         // Another class's object is converted with its #exception (a delegator); an error there is false.
         if vm.real_class(vm.class_of(s)) != vm.real_class(vm.class_of(o)) {
             let resp = vm.send(vm.root(ro), intern("respond_to?"), &[Value::symbol(intern("exception"))], a.top()).is_ok_and(|r| r.truthy());
@@ -2067,15 +2073,18 @@ fn exception(vm: &mut Vm) {
                 return Ok(Value::FALSE);
             };
             vm.ec.roots[ro] = conv;
+            converted = true;
         }
         let mut result = Ok(true);
         for name in ["message", "backtrace"] {
-            let x = vm.send(vm.root(rs), intern(name), &[], a.top());
+            // (no `to_s` or `message` of the program is called, but that of a converted one)
+            let own = name == "message";
+            let x = if own { Ok(own_message(vm, vm.root(rs))) } else { vm.send(vm.root(rs), intern(name), &[], a.top()) };
             let x = match x {
                 Ok(x) => vm.push_root(x),
                 Err(e) => { result = Err(e); break; }
             };
-            let y = vm.send(vm.root(ro), intern(name), &[], a.top());
+            let y = if own && !converted { Ok(own_message(vm, vm.root(ro))) } else { vm.send(vm.root(ro), intern(name), &[], a.top()) };
             result = match y {
                 Ok(y) => crate::array::equal(vm, vm.root(x), y, a.top()),
                 Err(e) => Err(e),

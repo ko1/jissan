@@ -12,4 +12,5 @@ singleton: ["own", "#<StandardError: own>"]
 detailed: "[a] (E1)"
 full: "[a] (E1)"
 eq: true
+eq_raw: [false, false, true]
 many: ["[a]"]

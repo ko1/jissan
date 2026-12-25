@@ -34,4 +34,5 @@ t(:singleton) { e = StandardError.new("a"); def e.to_s = "own"; [e.message, e.in
 t(:detailed) { E1.new("a").detailed_message }
 t(:full) { E1.new("a").full_message(highlight: false).lines.first[/\[a\].*/] }
 t(:eq) { E1.new("a") == E1.new("a") }
+t(:eq_raw) { [E1.new("a") == E1.new("b"), E4.new("a") == E4.new("b"), E5.new("a") == E5.new("a")] }
 t(:many) { e = E1.new("a"); 1000.times.map { e.message }.uniq }
