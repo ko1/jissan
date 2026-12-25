@@ -88,6 +88,7 @@ garuby は同じプログラムを何通りもの動かし方（JIT 有り無し
   - `stdio_lazy`: `$stdout = $stderr` の後の `p` は STDERR に出るのが CRuby の挙動。garuby は STDOUT に出す（garuby だけの誤り。koruby・saruby は CRuby と同じ）。試験は `STDOUT.puts` に替え、再現は rubyharness の `garuby_stdout_is_stderr_1224`。
   - `stringio`: `StringIO#gets("")`（段落モード）が `"p1\n\n\n"` で、CRuby は `"p1\n\n"`（garuby と saruby の誤り）。試験から外し、再現は rubyharness の `garuby_stringio_paragraph_1224`。
 - **make test は rubyharness の作業の木を直接読む。** 別の session が足している途中のファイルも流れ、1 回の途中でも中身が変わる（2026-12-22〜24 に、古い版と新しい版の比較が 3 回これで狂った）。関門の script は、最初に clone して固定する。
+- **`cargo test` は `saruby-heavy` に包まない。** 中で `"$@" &` と起動するので、子の SIGINT・SIGQUIT が「無視」になり（`/proc/self/status` の SigIgn が 6）、INT を送る `signals_at_the_start`・`uncaught_exceptions`（`int_kill.rb`）が落ちる。同じ条件なら変更前の garuby と CRuby でも `int_kill.rb` は終わらない（2026-12-25）。関門の `cargo` の段は包んでいない。
 - `t/hand/cov_fn88_1129.rb` は JIT 1 で 12.4〜12.7 秒かかり、make test の 15 秒の上限に近い（2026-12-25、c682bec と fc96774 で同じ）。負荷が高いと時間切れになり、588 行が PASS から FAIL に見える。`cstack_overflow_1206.rb` も同じ。
 - 照合先は毎朝変わる。日をまたいだ PASS の数は比べられない。変更の前後は、同じ日に 2 つの binary を並べて流す。
 

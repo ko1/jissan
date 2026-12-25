@@ -221,3 +221,90 @@ i = {z: 1}.compare_by_identity
 p look(**i, &nil), look(**i, &(1; nil)), look(*[], **i, &(i[:y] = 2; nil)), i
 v = [1]
 p all(*v, *v, **i), look(*[], *[], **i), pos(*v, *v, **{}), all(*v, 2, **i, k: 3)
+
+# `...` keeps the names of the keywords, through layers, blocks, eval and `super`
+def d0(*a, k: 0, **o, &b) = [a, k, o, b&.call]
+def d1(...) = d0(...)
+def d2(x, ...) = d1(...)
+def d3(x, y = 2, ...) = d1(x, y, ...)
+def d4(...) = [1].map { d2(...) }
+def d5(...) = eval("d1(...)")
+def d6(...) = binding.eval("[d1(...), d1(7, ...)]")
+def d7(...) = [d1(...), d1(0, ...), one(...)]
+def d8(...) = d0(*[8], ...)
+def d9(...) = method(:d1).call(...)
+def d10(...) = send(:d1, ...)
+def d11(...) = [->(*a, k: 9) { [a, k] }.call(...), proc { |a, k: 9| [a, k] }.call(...)]
+%i[d1 d2 d3 d4 d5 d6 d7 d8 d9 d10 d11].each do |m|
+  try("#{m} k") { send(m, k: 1) }
+  try("#{m} 1 k") { __send__(m, 1, k: 1) }
+end
+try("d1") { d1(1, 2, z: 3, k: 4) { 5 } }
+try("d2") { d2(1, 2, z: 3, k: 4) { 5 } }
+try("d2 missing") { d2(k: 1) }
+try("d3") { d3(1, k: 2) }
+try("d3") { d3(1, 5, 6, k: 2) }
+try("d3 missing") { d3(k: 2) }
+try("d4") { d4(1, 2, k: 3) }
+try("d5") { d5(1, k: 3) { 4 } }
+try("d6") { d6(1, k: 3, q: 1) }
+try("d7") { d7(k: 3) }
+try("d7") { d7(z: 3) }
+try("d8") { d8(1, k: 3) }
+try("d9") { d9(1, k: 3) { 4 } }
+try("d10") { d10(1, k: 3) }
+try("d11") { d11(1, k: 3) }
+try("same") { d1(k: 1, z: 2, k: 3) }
+def dp(...) = $stdout.print(...)
+def dn(...) = Struct.new(:a, :b, keyword_init: true).new(...)
+def df(...) = format(...)
+p dn(a: 1, b: 2), df("%<x>d", x: 3)
+class DA; def initialize(*a, k: 0) = @v = [a, k]; def m(*a, k: 0, **o) = [a, k, o]; attr_reader :v; attr_accessor :w; end
+class DB < DA
+  def initialize(...) = super
+  def self.make(...) = new(...)
+  def m(...) = [super, super(...), super(1, ...)]
+  def w2(...) = (self.w = 1; w(...))
+end
+p DB.make(1, k: 2).v, DB.new(k: 3).v, DB.new.m(5, k: 6, z: 7), DB.new.m(z: 1)
+try("w2") { DB.new.w2(k: 1) }
+def evs(...) = [(eval("g(*)") rescue 0)]
+%w[p(*) p(**) p(&)].each { |c| self.class.class_eval("def evs(...) = eval(#{c.inspect})"); begin; evs(1, k: 2); rescue SyntaxError; p :syntax; end }
+def dv(...) = [binding.local_variables, method(:dv).parameters, method(:dv).arity]
+p dv(1, k: 2)
+def same(...) = [d1(...), d1(...)].then { |a, b| b[2][:n] = 1; a }
+p same(z: 1)
+300.times { |i| raise unless d2(0, i, k: i, z: 1) == [[i], i, {z: 1}, nil] && d7(k: i)[2] == i }
+
+# `super` without arguments beside named keywords: a new Hash, without the default of `**o`
+class DC < DA
+  def m(*a, k: 1, **o) = super
+end
+class DD
+  def m(**o) = [o, o.default, o.class]
+end
+class DE < DD
+  def m(k: 1, **o) = super
+end
+class DF < DD
+  def m(k: 1, **o) = (o = nil; super)
+end
+p DC.new.m(1, **d), DE.new.m(**d), DE.new.m(**Hash.new(8)), DE.new.m(z: 1, k: 2), DF.new.m(z: 1)
+class ZA
+  def m(**o) = [o, o.default, o.default_proc.nil?, o.class, o.compare_by_identity?]
+  def n(k: 0, **o) = [k, o, o.default, o.default_proc.nil?, o.class, o.compare_by_identity?]
+  def p1(o = nil) = [o, o.default, o.default_proc.nil?, o.class, o.compare_by_identity?]
+end
+class ZB < ZA
+  def m(k: 1, **o) = super
+  def n(k: 1, **o) = super
+  def p1(k: 1, **o) = super
+end
+i = {z: 1}.compare_by_identity
+s = Sub.new(4); s[:z] = 1
+d = Hash.new { 3 }; d[:z] = 1
+[i, s, d, Hash.new(7), {}.compare_by_identity].each { |h| b = ZB.new; p b.m(**h), b.n(**h), b.p1(**h) }
+def ko2(k: 0, **o) = [o, o.default, o.class, o.compare_by_identity?]
+def kk(h) = ko2(**h, k: 1)
+def k1(h) = ko2(k: 1, **h)
+[i, s].each { |h| p kk(h), k1(h) }

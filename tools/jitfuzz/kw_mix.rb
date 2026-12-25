@@ -99,10 +99,18 @@ module JitFuzz
       ['*r, **o', 'eval("%s(*r, **o)")'], ['h = {}, *r', '%s(*r, **h)'], ['*r, **o', '%s(*r, **o, &(r << 9; o[:n] = 1; nil))']
     ].freeze
 
+    # `...` alone: every place that can read it (docs/keywords.md 6).  Not twice in one method: CRuby loses arguments of
+    # the second call when the caller made the Array for the call (`f(*v, k: (1; 2))`); tests/rb has it.
+    DOTS = [
+      ['...', '%s(...)'], ['...', '%s(...)'], ['...', '%s(...)'], ['x, ...', '%s(x, ...)'], ['x = 6, ...', '%s(x, ...)'], ['x, y = 2, ...', '%s(y, ...)'], ['...', '%s(1, ...)'], ['...', '%s(*[4, 5], ...)'],
+      ['...', 'eval("%s(...)")'], ['...', 'binding.eval("%s(...)")'], ['...', '[1].map { %s(...) }'], ['...', '-> { %s(...) }.call'], ['...', 'send(:%s, ...)'], ['...', 'method(:%s).call(...)'],
+      ['...', '($i %% 7 == 3 ? GC.start : 0; %s(...))'], ['...', '(%s(...) rescue [0, m0(...)])']
+    ].freeze
+
     # The methods f0 .. f3 of a module: each hands its arguments to m0 .. m3, some through another.
     def layers
       ms = Array.new(4) do |j|
-        ps, body = pk(*LAYERS)
+        ps, body = pk(*(pct(40) ? DOTS : LAYERS))
         "#{pct(15) && ps.start_with?('*r') && !ps.include?('**') ? 'ruby2_keywords ' : ''}def f#{j}(#{ps}) = #{format(body, pct(20) && j > 0 ? "f#{@r.rand(j)}" : "m#{@r.rand(4)}")}"
       end
       "module Fw; #{ms.join('; ')}; end"
@@ -205,7 +213,7 @@ module JitFuzz
     # `hand`: what a call hands on, through layers and `super`, to methods that take almost anything; the Array and the
     # Hash are the caller's variables, shown after each call: a layer or a method that changes its own must not change them.
     TAKES = ['*a, k: 0, **kr', '*a, **kr', '*a, **kr', 'a = 0, *r, k: 1, l: 2, **kr', '*a, **', '*a', 'a = 1, b = 2, *', '*a, k: 1, l: 2, m: 3, n: 4, z: 5, zz: 6', '**kr', 'a = nil, **kr', '*a, **nil', '*a, z, **kr'].freeze
-    PASSED = ['*v', 'i, *v', '*v, i', '**h', 'i, **h', '*v, **h', '*v, **h', '*v, k: i', '*v, **h, z: i', 'k: i, **h', 'i, k: i, z: 2', 'i', '', 'h', '*v, **nil', '*v, **e', '**e', '*v, &bl', '*v, **h, &bl', '*v, **h, &(v << 8; nil)', '*v, **h, &(h[:late] = i; nil)',
+    PASSED = ['k: i', 'i, k: i', 'i, z: i, k: 3', '*v', 'i, *v', '*v, i', '**h', 'i, **h', '*v, **h', '*v, **h', '*v, k: i', '*v, **h, z: i', 'k: i, **h', 'i, k: i, z: 2', 'i', '', 'h', '*v, **nil', '*v, **e', '**e', '*v, &bl', '*v, **h, &bl', '*v, **h, &(v << 8; nil)', '*v, **h, &(h[:late] = i; nil)',
               '*v, k: (v << 7; i)', '*v, **(v.pop; h)', '*v, *v, **h', 'i, *nil, **h', '*c, **c, &c'].freeze
 
     def hand

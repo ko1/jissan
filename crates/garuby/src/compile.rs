@@ -13,7 +13,7 @@
 
 use crate::enc::{Enc, Tag};
 use crate::code::{SendSite, SiteBlock, SiteForm, Tables, UnitCode, lower, unit_code};
-use crate::insn::{ASET, BLOCK_GIVEN, BinaryOp, BlockArg, CheckMatchType, DefinedType, FuncId, Insn, Keywords, Splat, LENGTH, NOT, SIZE, Sym, intern};
+use crate::insn::{ASET, BLOCK_GIVEN, BinaryOp, BlockArg, CheckMatchType, DefinedType, FuncId, HashCopy, Insn, Keywords, Splat, LENGTH, NOT, SIZE, Sym, intern};
 use crate::prism::{Cst, ParseResult};
 use crate::prism_ast::{self as pa, Kind, Node};
 use crate::value::{ClassId, Value as V};
@@ -45,6 +45,8 @@ pub struct FuncInfo {
     pub kwrest: bool,
     /// It is an anonymous one: nil if nothing comes to it.
     pub kwanon: bool,
+    /// It is that of `...`.
+    pub dots: bool,
     /// `**nil`.
     pub nokey: bool,
     /// A block's `&b`: the last parameter, the Proc of the block given to the block (or nil).
@@ -227,10 +229,13 @@ pub struct CompileError {
 
 type Result<T> = std::result::Result<T, CompileError>;
 
-/// The hidden locals of the anonymous `*` and `**` parameters (and of `...`): names that are
-/// no constant of the parse.
+/// The hidden locals of the anonymous `*` and `**` parameters, and the two of `...`: names that are no constant of the
+/// parse.  Only `g(...)` and `super` read those of `...` (what they hold: `Vm::enter_dots`).
 const ANON_REST: Cst = u32::MAX - 1;
 const ANON_KWREST: Cst = u32::MAX - 2;
+const DOTS_REST: Cst = u32::MAX - 11;
+const DOTS_KWREST: Cst = u32::MAX - 12;
+const HIDDEN: [Cst; 4] = [ANON_REST, ANON_KWREST, DOTS_REST, DOTS_KWREST];
 
 /// The hidden local of the state of the flip-flop node `id` (`flip_flop_name`): names that are no
 /// constant of the parse.
@@ -450,6 +455,8 @@ fn eval_cst(csts: &HashMap<&[u8], Cst>, n: Sym) -> Option<Cst> {
     match &*n.name() {
         "*" => Some(ANON_REST),
         "**" => Some(ANON_KWREST),
+        "..." => Some(DOTS_REST),
+        "...**" => Some(DOTS_KWREST),
         "&" => None,
         name => csts.get(name.as_bytes()).copied(),
     }
@@ -460,6 +467,8 @@ fn hidden_name(c: Cst) -> Option<&'static str> {
     match c {
         ANON_REST => Some("*"),
         ANON_KWREST => Some("**"),
+        DOTS_REST => Some("..."),
+        DOTS_KWREST => Some("...**"),
         _ => None,
     }
 }
@@ -892,7 +901,7 @@ impl<'a> Compiler<'a> {
             || self.proc_binding && !for_body && body.is_some_and(has_block);
         if binds {
             // (The anonymous `*` / `**` too: an eval's code may forward them.)
-            for &c in locals.iter().chain([ANON_REST, ANON_KWREST].iter().filter(|&&c| declares(c))) {
+            for &c in locals.iter().chain(HIDDEN.iter().filter(|&&c| declares(c))) {
                 if !env.contains_key(&c) {
                     env.insert(c, env.len() as u32);
                 }
@@ -900,7 +909,7 @@ impl<'a> Compiler<'a> {
         }
         for c in if for_body { Vec::new() } else { captured(params, body, &zsuper) } {
             // (Only after `binds` can it be there already; a lookup costs every function of the prelude.)
-            if (c == ANON_REST || c == ANON_KWREST) && !declares(c) || binds && env.contains_key(&c) {
+            if HIDDEN.contains(&c) && !declares(c) || binds && env.contains_key(&c) {
                 continue;
             }
             env.insert(c, env.len() as u32);
@@ -956,7 +965,8 @@ impl<'a> Compiler<'a> {
         let kws = params.iter().find(|p| p.kind == ParamKind::Keywords);
         let (nkw, nkwreq) = kws.map_or((0, 0), |p| (p.width() as u32, p.keywords.iter().filter(|k| k.1.is_none()).count() as u32));
         let (nokey, kwrest) = kws.map_or((false, false), |p| (p.keyword_rest == Some(None), matches!(p.keyword_rest, Some(Some(_)))));
-        let kwanon = kws.is_some_and(|p| p.keyword_rest == Some(Some(ANON_KWREST)));
+        let kwanon = kws.is_some_and(|p| matches!(p.keyword_rest, Some(Some(ANON_KWREST | DOTS_KWREST))));
+        let dots = kws.is_some_and(|p| p.keyword_rest == Some(Some(DOTS_KWREST)));
         let kw_names = match kws {
             Some(p) => {
                 let names = p.keyword_order().map(|k| intern(self.name(k.0))).collect();
@@ -972,7 +982,7 @@ impl<'a> Compiler<'a> {
         let (pack, values) = (matches!(pack, Some("__pv" | "__mv")), pack == Some("__mv"));
         // A block in it would take `VALUES_BLOCK` as its outer block (`Vm::real_blk` reads only one level).
         assert!(!values || !body.is_some_and(has_block), "a block in a |__mv| block");
-        Ok((f, FuncInfo { nenv, block: scope == Scope::Block, nrequired, npost, block_level, rest, kw: kws.is_some(), nokey, nkw, nkwreq, kwrest, kwanon, kw_names, block_param, pack, values, class_body: definee == Definee::SelfClass && scope == Scope::Method, file: self.file }))
+        Ok((f, FuncInfo { nenv, block: scope == Scope::Block, nrequired, npost, block_level, rest, kw: kws.is_some(), nokey, nkw, nkwreq, kwrest, kwanon, dots, kw_names, block_param, pack, values, class_body: definee == Definee::SelfClass && scope == Scope::Method, file: self.file }))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1018,8 +1028,8 @@ impl<'a> Compiler<'a> {
         }
         // The hidden locals of the anonymous `*` and `**`.
         let hidden = params.iter().filter_map(|p| match p.kind {
-            ParamKind::Rest if p.name == Some(ANON_REST) => Some(ANON_REST),
-            ParamKind::Keywords if p.keyword_rest == Some(Some(ANON_KWREST)) => Some(ANON_KWREST),
+            ParamKind::Rest => p.name.filter(|c| HIDDEN.contains(c)),
+            ParamKind::Keywords => p.keyword_rest.flatten().filter(|c| HIDDEN.contains(c)),
             _ => None,
         });
         let locals: Vec<Cst> = locals.iter().copied().chain(hidden).collect();
@@ -1212,7 +1222,7 @@ impl<'a> Compiler<'a> {
         // `...` is `*, **, &`.
         let forwarding = matches!(keyword_rest.as_deref(), Some(Node { kind: Kind::ForwardingParameterNode, .. }));
         match rest.as_deref() {
-            None if forwarding => out.push(Param::rest(Some(ANON_REST))),
+            None if forwarding => out.push(Param::rest(Some(DOTS_REST))),
             None => {}
             Some(Node { kind: Kind::RestParameterNode { name }, .. }) => out.push(Param::rest(Some(name.unwrap_or(ANON_REST)))),
             // `|a, |`: the block takes the elements of one Array argument, as with `|a, *|`.
@@ -1236,7 +1246,7 @@ impl<'a> Compiler<'a> {
                 // `**nil`: no keywords at all (`keywords`).
                 Some(Node { kind: Kind::NoKeywordsParameterNode, .. }) => Some(None),
                 Some(Node { kind: Kind::KeywordRestParameterNode { name }, .. }) => Some(Some(name.unwrap_or(ANON_KWREST))),
-                Some(Node { kind: Kind::ForwardingParameterNode, .. }) => Some(Some(ANON_KWREST)),
+                Some(Node { kind: Kind::ForwardingParameterNode, .. }) => Some(Some(DOTS_KWREST)),
                 Some(r) => return self.unsupported(r, pa::kind_name(&r.kind)),
             };
             out.push(Param { name: None, default: None, kind: ParamKind::Keywords, keywords: kws, keyword_rest, pattern: None });
@@ -1255,7 +1265,7 @@ impl<'a> Compiler<'a> {
     /// (`*, **, &` without names is `...`).
     fn signature(&self, params: &[Param]) -> String {
         let name = |c: Option<Cst>| match c {
-            Some(c) if c != ANON_REST && c != ANON_KWREST => self.name(c).to_string(),
+            Some(c) if !HIDDEN.contains(&c) => self.name(c).to_string(),
             _ => String::new(),
         };
         let mut out: Vec<String> = Vec::new();
@@ -1315,9 +1325,10 @@ impl<'a> Compiler<'a> {
         let slot = |c: &Cst| env.get(c).map_or(Slot::Reg, |&i| Slot::Env(i));
         let named = locals.iter().filter(|&&c| (c as usize) < self.pr.constants.len()).map(|c| (intern(self.name(*c)), slot(c)));
         let hidden = params.iter().flat_map(|p| match p.kind {
-            ParamKind::Rest if p.name == Some(ANON_REST) => Some((intern("*"), slot(&ANON_REST))),
-            ParamKind::Keywords if p.keyword_rest == Some(Some(ANON_KWREST)) => Some((intern("**"), slot(&ANON_KWREST))),
-            ParamKind::Block if p.name.is_none() => Some((intern("&"), Slot::Reg)),
+            ParamKind::Rest => p.name.and_then(|c| Some((intern(hidden_name(c)?), slot(&c)))),
+            ParamKind::Keywords => p.keyword_rest.flatten().and_then(|c| Some((intern(hidden_name(c)?), slot(&c)))),
+            // (`g(&)` is an error in a method of `...`)
+            ParamKind::Block if p.name.is_none() && !params.iter().any(|q| q.name == Some(DOTS_REST)) => Some((intern("&"), Slot::Reg)),
             _ => None,
         });
         named.chain(hidden).collect()
@@ -1633,7 +1644,7 @@ impl<'a> Compiler<'a> {
             // (a Hash or nil, and nothing the program can reach)
             None => return Ok((self.anonymous(cx, &elements[0], ANON_KWREST)?, Splat::Tail)),
         };
-        Ok((cx.ins(|d| Insn::SplatHash(d, v, !quiet)), if quiet { Splat::Tail } else { Splat::TailOwn }))
+        Ok((cx.ins(|d| Insn::SplatHash(d, v, if quiet { HashCopy::No } else { HashCopy::Pairs })), if quiet { Splat::Tail } else { Splat::TailOwn }))
     }
 
     /// The arguments of a call: the values, or some of them in an Array (`Splat`), if one is `*x`; and the keywords among
@@ -1649,9 +1660,9 @@ impl<'a> Compiler<'a> {
                 for x in lead {
                     args.push(self.expr(cx, x)?);
                 }
-                let rest = self.anonymous(cx, n, ANON_REST)?;
+                let rest = self.anonymous(cx, n, DOTS_REST)?;
                 args.push(cx.ins(|d| Insn::SplatArray(d, rest, true)));
-                args.push(self.anonymous(cx, n, ANON_KWREST)?);
+                args.push(self.anonymous(cx, n, DOTS_KWREST)?);
                 return Ok((args, Splat::Tail, Keywords::Hash));
             }
             if named
@@ -1691,10 +1702,10 @@ impl<'a> Compiler<'a> {
             // `g(*a, ...)`
             if let Some((Node { kind: Kind::ForwardingArgumentsNode, .. }, lead)) = arguments.split_last() {
                 let arr = self.array_of(cx, lead)?;
-                let rest = self.anonymous(cx, n, ANON_REST)?;
+                let rest = self.anonymous(cx, n, DOTS_REST)?;
                 let rest = cx.ins(|d| Insn::SplatArray(d, rest, true));
                 let arr = cx.ins(|d| Insn::ConcatArray(d, arr, rest));
-                let kwrest = self.anonymous(cx, n, ANON_KWREST)?;
+                let kwrest = self.anonymous(cx, n, DOTS_KWREST)?;
                 return Ok((vec![arr, kwrest], Splat::Tail, Keywords::Hash));
             }
             let kw = arguments.last().is_some_and(|x| matches!(x.kind, Kind::KeywordHashNode { .. }));
@@ -2739,8 +2750,8 @@ impl<'a> Compiler<'a> {
                             if p.keywords.is_empty() && let Some(Some(rest)) = p.keyword_rest && !params.iter().any(|q| q.kind == ParamKind::Post) {
                                 let loc = self.zsuper_loc(cx, rest)?;
                                 let r = self.read(cx, loc);
-                                args.push(if rest == ANON_KWREST { r } else { cx.ins(|d| Insn::SplatHash(d, r, !quiet)) });
-                                own = rest != ANON_KWREST && !quiet;
+                                args.push(if HIDDEN.contains(&rest) { r } else { cx.ins(|d| Insn::SplatHash(d, r, if quiet { HashCopy::No } else { HashCopy::Pairs })) });
+                                own = !HIDDEN.contains(&rest) && !quiet;
                                 continue;
                             }
                             own = true;
@@ -2756,15 +2767,8 @@ impl<'a> Compiler<'a> {
                                 // CRuby's order: the `**rest` ones first.
                                 let loc = self.zsuper_loc(cx, rest)?;
                                 let r = self.read(cx, loc);
-                                h = if rest == ANON_KWREST {
-                                    // (nil if nothing came to it)
-                                    let none = cx.b.list(&[]);
-                                    let all = cx.ins(|d| Insn::NewHash(d, none));
-                                    self.update_unless_nil(cx, all, r);
-                                    self.send(cx, all, intern("update"), &[h], false, false, BlockArg::None)
-                                } else {
-                                    self.send(cx, r, intern("merge"), &[h], false, false, BlockArg::None)
-                                };
+                                let all = cx.ins(|d| Insn::SplatHash(d, r, HashCopy::Super));
+                                h = self.send(cx, all, intern("update"), &[h], false, false, BlockArg::None);
                             }
                             h
                         }
@@ -4437,7 +4441,7 @@ fn captured(params: &[Param], body: Option<&Node>, zsuper: &[Cst]) -> Vec<Cst> {
             // `g(...)`, `g(*)`, `g(**)` in a block: the hidden locals of the method.
             Kind::ForwardingArgumentsNode | Kind::SplatNode { expression: None } | Kind::AssocSplatNode { value: None } if level > 0 => {
                 let names: &[Cst] = match n.kind {
-                    Kind::ForwardingArgumentsNode => &[ANON_REST, ANON_KWREST],
+                    Kind::ForwardingArgumentsNode => &[DOTS_REST, DOTS_KWREST],
                     Kind::SplatNode { .. } => &[ANON_REST],
                     _ => &[ANON_KWREST],
                 };

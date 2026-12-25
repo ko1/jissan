@@ -95,6 +95,23 @@ pub fn intern(name: &str) -> Sym {
 /// The Symbol of that name, if there is one.
 pub fn find_sym(name: &str) -> Option<Sym> { SYMS.lock().unwrap().ids.get(name).map(|&i| Sym(i)) }
 
+/// What `Insn::SplatHash` gives of a Hash.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum HashCopy {
+    /// It.
+    No,
+    /// A new Hash of its pairs (`{**v}`): what is evaluated after it may change `v`.
+    Pairs,
+    /// As `Pairs`, but `compare_by_identity` stays, and nil is an empty one: `super` without arguments adds the named
+    /// keywords to it.
+    Super,
+}
+
+impl HashCopy {
+    pub fn mark(self) -> &'static str { match self { HashCopy::No => "", HashCopy::Pairs => " (copied)", HashCopy::Super => " (for super)" } }
+}
+
 /// Which of the arguments of a send is an Array of arguments.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Splat {
@@ -438,8 +455,7 @@ pub enum Insn {
     /// `true`: only the send of it reads it, and nothing between them can change `v`: an Array itself, not copied.
     SplatArray(Value, Value, bool),
     /// `**v` alone, handed on as the keywords of a send (`Splat::Tail`): a Hash or nil itself, else its `to_hash`.
-    /// `true`: what is evaluated after it may change `v`, a new Hash of its pairs.
-    SplatHash(Value, Value, bool),
+    SplatHash(Value, Value, HashCopy),
     /// A new Array of the elements of two Arrays.
     ConcatArray(Value, Value, Value),
     /// The right side of a multiple assignment: `v` if it is an Array, else its `to_ary` (an Array),
@@ -685,7 +701,7 @@ impl Inst for Insn {
             NewArray(d, args) => write!(f, "{d} = new_array {:?}", args.get(pool)),
             NewHash(d, args) => write!(f, "{d} = new_hash {:?}", args.get(pool)),
             SplatArray(d, v, shared) => write!(f, "{d} = splat_array {v}{}", if shared { " (not copied)" } else { "" }),
-            SplatHash(d, v, copy) => write!(f, "{d} = splat_hash {v}{}", if copy { " (copied)" } else { "" }),
+            SplatHash(d, v, copy) => write!(f, "{d} = splat_hash {v}{}", copy.mark()),
             ConcatArray(d, a, b) => write!(f, "{d} = concat_array {a}, {b}"),
             ToArray(d, v) => write!(f, "{d} = to_array {v}"),
             ArrayElement(d, v, i) => write!(f, "{d} = array_element {v}, {i}"),

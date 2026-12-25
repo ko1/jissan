@@ -306,3 +306,85 @@ true
 [{z: 1, y: 2}, Hash, true, true, nil]
 [1, 1]
 :again
+d1 k: [[], 1, {}, nil]
+d1 1 k: [[1], 1, {}, nil]
+d2 k: ArgumentError: wrong number of arguments (given 0, expected 1+)
+  :228:in 'Object#d2' :239:in 'block (2 levels) in <main>' :24:in 'Object#try'
+d2 1 k: [[], 1, {}, nil]
+d3 k: ArgumentError: wrong number of arguments (given 0, expected 1+)
+  :229:in 'Object#d3' :239:in 'block (2 levels) in <main>' :24:in 'Object#try'
+d3 1 k: [[1, 2], 1, {}, nil]
+d4 k: ArgumentError: wrong number of arguments (given 0, expected 1+)
+  :228:in 'Object#d2' :230:in 'block in Object#d4' :230:in 'Array#map'
+d4 1 k: [[[], 1, {}, nil]]
+d5 k: [[], 1, {}, nil]
+d5 1 k: [[1], 1, {}, nil]
+d6 k: [[[], 1, {}, nil], [[7], 1, {}, nil]]
+d6 1 k: [[[1], 1, {}, nil], [[7, 1], 1, {}, nil]]
+d7 k: [[[], 1, {}, nil], [[0], 1, {}, nil], 1]
+d7 1 k: ArgumentError: wrong number of arguments (given 1, expected 0)
+  :6:in 'Object#one' :233:in 'Object#d7' :240:in 'block (2 levels) in <main>'
+d8 k: [[8], 1, {}, nil]
+d8 1 k: [[8, 1], 1, {}, nil]
+d9 k: [[], 1, {}, nil]
+d9 1 k: [[1], 1, {}, nil]
+d10 k: [[], 1, {}, nil]
+d10 1 k: [[1], 1, {}, nil]
+d11 k: [[[], 1], [nil, 1]]
+d11 1 k: [[[1], 1], [1, 1]]
+d1: [[1, 2], 4, {z: 3}, 5]
+d2: [[2], 4, {z: 3}, 5]
+d2 missing: ArgumentError: wrong number of arguments (given 0, expected 1+)
+  :228:in 'Object#d2' :244:in 'block in <main>' :24:in 'Object#try'
+d3: [[1, 2], 2, {}, nil]
+d3: [[1, 5, 6], 2, {}, nil]
+d3 missing: ArgumentError: wrong number of arguments (given 0, expected 1+)
+  :229:in 'Object#d3' :247:in 'block in <main>' :24:in 'Object#try'
+d4: [[[2], 3, {}, nil]]
+d5: [[1], 3, {}, 4]
+d6: [[[1], 3, {q: 1}, nil], [[7, 1], 3, {q: 1}, nil]]
+d7: [[[], 3, {}, nil], [[0], 3, {}, nil], 3]
+d7: ArgumentError: unknown keyword: :z
+  :6:in 'Object#one' :233:in 'Object#d7' :252:in 'block in <main>'
+d8: [[8, 1], 3, {}, nil]
+d9: [[1], 3, {}, 4]
+d10: [[1], 3, {}, nil]
+d11: [[[1], 3], [1, 3]]
+same: [[], 3, {z: 2}, nil]
+#<struct a=1, b=2>
+"3"
+[[1], 2]
+[[], 3]
+[[[5], 6, {z: 7}], [[5], 6, {z: 7}], [[1, 5], 6, {z: 7}]]
+[[[], 0, {z: 1}], [[], 0, {z: 1}], [[1], 0, {z: 1}]]
+w2: ArgumentError: wrong number of arguments (given 1, expected 0)
+  :267:in 'DB#w2' :270:in 'block in <main>' :24:in 'Object#try'
+:syntax
+:syntax
+:syntax
+[[], [[:rest, :*], [:keyrest, :**], [:block, :&]], -1]
+[[], 0, {z: 1}, nil]
+[[1], 1, {z: 2}]
+[{z: 2, k: 1}, nil, Hash]
+[{k: 1}, nil, Hash]
+[{z: 1, k: 2}, nil, Hash]
+[{k: 1}, nil, Hash]
+[{z: 1, k: 1}, nil, true, Hash, true]
+[1, {z: 1}, nil, true, Hash, true]
+[{z: 1, k: 1}, nil, true, Hash, true]
+[{z: 1, k: 1}, nil, true, Hash, false]
+[1, {z: 1}, nil, true, Hash, false]
+[{z: 1, k: 1}, nil, true, Hash, false]
+[{z: 1, k: 1}, nil, true, Hash, false]
+[1, {z: 1}, nil, true, Hash, false]
+[{z: 1, k: 1}, nil, true, Hash, false]
+[{k: 1}, nil, true, Hash, false]
+[1, {}, nil, true, Hash, false]
+[{k: 1}, nil, true, Hash, false]
+[{k: 1}, nil, true, Hash, true]
+[1, {}, nil, true, Hash, true]
+[{k: 1}, nil, true, Hash, true]
+[{z: 1}, nil, Hash, false]
+[{z: 1}, nil, Hash, false]
+[{z: 1}, nil, Hash, false]
+[{z: 1}, nil, Hash, false]

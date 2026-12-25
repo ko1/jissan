@@ -4530,11 +4530,33 @@ impl<'p> Vm<'p> {
         Ok(true)
     }
 
+    /// `enter_names` of a method of `...`: the values of the keywords stay the last ones of its hidden Array, and its
+    /// hidden `**` is the number of their names, for `tail_args`.  False, nothing done: fewer arguments than its others.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn enter_dots(&mut self, id: FuncId, owner: ClassId, mid: Sym, cref: Cref, a: Args, names: u32, dst: u32, flags: u32) -> Result<bool> {
+        let code = self.code(id);
+        let nfix = (code.nparams - code.nkw as u32) as usize - 1;
+        if a.argc - self.kw_lists[names as usize].len() < nfix {
+            return Ok(false);
+        }
+        let r = self.enter_func(id, owner, mid, cref, a, dst, flags);
+        if r.is_err() && flags & PUSHED != 0 {
+            self.ec.blocks.truncate(a.blk as usize);
+        }
+        r?;
+        self.ec.regs[a.at + code.nparams as usize] = Value::fixnum(names as i64).expect("a small number");
+        Ok(true)
+    }
+
     /// `call_site_flags` of a call with the keywords `names`, its arguments laid out: done (as that
     /// says), or (Err) the arguments with a Hash of them.
     #[inline(never)]
     fn call_names(&mut self, m: Method, a: Args, names: u32, dst: usize, flags: u32) -> Result<std::result::Result<bool, Args>> {
         match m {
+            Method::Func(id, owner, mid, cref) if self.infos[id.0 as usize].dots && self.enter_dots(id, owner, mid, cref, a, names, dst as u32, flags)? => {
+                return if crate::interrupt::pending() { self.run_pushed(dst) } else { Ok(true) }.map(Ok);
+            }
             Method::Func(id, owner, mid, cref) if self.codes[id.0 as usize].nkw != 0 => match self.enter_names(id, owner, mid, cref, a, names, dst as u32, flags) {
                 Ok(true) => return if crate::interrupt::pending() { self.run_pushed(dst) } else { Ok(true) }.map(Ok),
                 Ok(false) => {}
@@ -5377,8 +5399,12 @@ impl<'p> Vm<'p> {
             SiteBlock::None => (pass, false),
         };
         // The receiver and the arguments go to the callee's frame (a builtin's `Args`).
+        let mut names = kw.names();
         let a = if splat.tail() {
-            self.tail_args(m, recv, args, base, blk, kw.any(), splat == Splat::TailOwn, top)
+            self.tail_args(m, recv, args, base, blk, kw.any(), splat == Splat::TailOwn, top).map(|(a, n)| {
+                names = n;
+                a
+            })
         } else if splat.any() && self.marked_hashes && !kw.any() && self.marked_splat(args, base) {
             self.splat_marked(m, recv, self.ec.regs[base + args[0].index()], blk, top)
         } else if splat.any() {
@@ -5397,7 +5423,7 @@ impl<'p> Vm<'p> {
             self.ec.blocks.truncate(blk as usize);
         }
         let mut a = a?;
-        if let Some(names) = kw.names() {
+        if let Some(names) = names {
             match self.call_names(m, a, names, dst, if pushed { PUSHED } else { 0 } | flags)? {
                 Ok(entered) => return Ok(entered),
                 Err(hash) => a = hash,
@@ -5646,7 +5672,7 @@ impl<'p> Vm<'p> {
     /// it only reads them (docs/keywords.md 6).
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
-    fn tail_args(&mut self, m: Method, recv: Value, args: &[bassan::Value], base: usize, blk: Blk, kw: bool, own: bool, top: usize) -> Result<Args> {
+    fn tail_args(&mut self, m: Method, recv: Value, args: &[bassan::Value], base: usize, blk: Blk, kw: bool, own: bool, top: usize) -> Result<(Args, Option<u32>)> {
         let (args, h) = match args {
             [args @ .., h] if kw => (args, self.ec.regs[base + h.index()]),
             _ => (args, Value::NIL),
@@ -5655,7 +5681,9 @@ impl<'p> Vm<'p> {
         let rest = self.ec.regs[base + rest.index()];
         let takes = matches!(m, Method::Func(id, ..) if self.codes[id.0 as usize].kw);
         // (an empty one with a default, too: `**opts` is a copy of it)
-        let given = h != Value::NIL && { let h = self.hash(h).expect("the keywords are a Hash"); !h.is_empty() || takes && h.special() };
+        // (a number, only from `...`: that of the names of the last values)
+        let names = h.is_fixnum().then(|| h.as_fixnum() as u32);
+        let given = h != Value::NIL && names.is_none() && { let h = self.hash(h).expect("the keywords are a Hash"); !h.is_empty() || takes && h.special() };
         let n = lead.len() + self.array(rest).map_or(0, |a| a.len());
         self.reserve(top + 2 + n)?;
         for (i, a) in lead.iter().enumerate() {
@@ -5669,7 +5697,7 @@ impl<'p> Vm<'p> {
         let a = Args { at: top, argc: n, blk, kw: false, own: false };
         if !given {
             let marked = !kw && self.marked_hashes && n > lead.len() && self.is_marked(self.ec.regs[top + n]);
-            return Ok(if marked { self.marked_args(m, a) } else { a });
+            return Ok((if marked { self.marked_args(m, a) } else { a }, names));
         }
         self.ec.regs[top + 1 + n] = h;
         let a = Args { argc: n + 1, kw: true, own, ..a };
@@ -5678,7 +5706,7 @@ impl<'p> Vm<'p> {
             self.ec.regs[top + 1 + n] = self.keyword_hash(h, false);
             self.ec.sp = outer;
         }
-        Ok(a)
+        Ok((a, None))
     }
 
     /// `splat_args` of an Array whose last element is a marked Hash: a copy of it is the keywords
@@ -7140,7 +7168,11 @@ impl<'p> Vm<'p> {
             Op::SplatArray(d, v, mode @ 2..) => {
                 let x = reg!(v);
                 let h = if x == Value::NIL || self.hash(x).is_some() { x } else { self.splat_to_hash(base + v as usize, top)? };
-                (d, if mode == 3 && h != Value::NIL { self.plain_hash(h, top)? } else { h })
+                (d, match mode {
+                    3 if h != Value::NIL => self.plain_hash(h, top)?,
+                    4 => self.super_hash(h),
+                    _ => h,
+                })
             }
             // The lone `*x` argument of a send: an Array is only read (CRuby's `splatarray false`).
             Op::SplatArray(d, v, 1) if self.array(reg!(v)).is_some() => (d, reg!(v)),
@@ -7278,6 +7310,16 @@ impl<'p> Vm<'p> {
         let to = self.pop_root();
         self.pop_root();
         done.map(|()| to)
+    }
+
+    /// `HashCopy::Super` of a Hash or nil.
+    #[cold]
+    #[inline(never)]
+    fn super_hash(&mut self, h: Value) -> Value {
+        let Some(old) = self.hash(h) else { return self.new_hash() };
+        let mut copy = old.clone();
+        (copy.default, copy.default_proc) = (Value::NIL, Value::NIL);
+        self.new_external(ClassId::HASH, copy)
     }
 
     /// `**x` of the value in register `r`, neither a Hash nor nil: its `to_hash`.

@@ -10,7 +10,7 @@
 //!   the instruction raises.
 
 use crate::compile::FuncInfo;
-use crate::insn::{ASET, BLOCK_GIVEN, BinaryOp, BlockArg, CheckMatchType, DefinedType, FuncId, Insn, Keywords, LENGTH, NOT, SIZE, Splat, Sym};
+use crate::insn::{ASET, BLOCK_GIVEN, BinaryOp, BlockArg, CheckMatchType, DefinedType, FuncId, HashCopy, Insn, Keywords, LENGTH, NOT, SIZE, Splat, Sym};
 use crate::value::Value as V;
 use bassan::{ArgList, Edge, Func, Inst, Term};
 use std::fmt;
@@ -123,7 +123,7 @@ pub enum Op {
     NewArray(u32, u32, u32),
     /// (destination, value, 1 if its only use is the lone `*x` argument of a send: an Array is
     /// then passed as it is, not copied, as CRuby's `splatarray false`)
-    /// 2, 3: `Insn::SplatHash`, 3 the copied one (not a variant of its own: gcd +0.6 %, `run`'s code).
+    /// 2 and more: `Insn::SplatHash`, 2 + its `HashCopy` (not a variant of its own: gcd +0.6 %, `run`'s code).
     SplatArray(u32, u32, u32),
     /// (destination, start and length of the keys and values in the pool)
     NewHash(u32, u32, u32),
@@ -1768,7 +1768,7 @@ impl fmt::Display for Code {
                 Op::ArgumentMissing(d, v) => write!(f, "v{d} = argument_missing v{v}")?,
                 Op::NewString(d, i) => write!(f, "v{d} = new_string string{}{}", i & !crate::insn::FROZEN_STRING, if i & crate::insn::FROZEN_STRING != 0 { " frozen" } else { "" })?,
                 Op::NewArray(d, start, len) => write!(f, "v{d} = new_array pool[{start}..{}]", start + len)?,
-                Op::SplatArray(d, v, m @ 2..) => write!(f, "v{d} = splat_hash v{v}{}", if m == 3 { " (copied)" } else { "" })?,
+                Op::SplatArray(d, v, m @ 2..) => write!(f, "v{d} = splat_hash v{v}{}", [HashCopy::No, HashCopy::Pairs, HashCopy::Super][m as usize - 2].mark())?,
                 Op::SplatArray(d, v, 0) => write!(f, "v{d} = splat_array v{v}")?,
                 Op::SplatArray(d, v, _) => write!(f, "v{d} = splat_array v{v} (not copied)")?,
                 Op::NewHash(d, start, len) => write!(f, "v{d} = new_hash pool[{start}..{}]", start + len)?,

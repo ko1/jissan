@@ -742,10 +742,12 @@
 1 vm.rs block_args: `r` lay_out_params
 1 vm.rs block_args: `rest` block_arg0
 1 vm.rs call_proc_with: `h` invoke_block
+1 vm.rs call_site_flags: `a` tail_args
 2 vm.rs call_site_flags: `a` through_missing
 1 vm.rs call_site_flags: `args` push_to_proc
 1 vm.rs call_site_flags: `h` push_to_proc
 1 vm.rs call_site_flags: `m` through_missing
+1 vm.rs call_site_flags: `names` splat_marked
 1 vm.rs call_site_flags: `recv` tail_args
 1 vm.rs catch_tag: `r` taken
 1 vm.rs check_match: `e` call
@@ -769,6 +771,7 @@
 1 vm.rs enter_block: `name` call_refined_sym
 1 vm.rs enter_block: `outer` new_array
 1 vm.rs enter_block: `rest` call_refined_sym
+1 vm.rs enter_dots: `code` enter_func
 1 vm.rs enter_func: `argc` enter_rest
 1 vm.rs enter_func: `code` enter_rest
 1 vm.rs enter_func: `end` enter_rest

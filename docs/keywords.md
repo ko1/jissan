@@ -55,13 +55,29 @@
 - nil と空は何も渡さない。Hash でなければ `splat_hash` が `to_hash` を呼ぶ（`&b` の `to_proc` より前。CRuby の `splatkw`）
 - 受け手がキーワードを取れば、読むだけなので写さない。取らなければ写しが最後の位置引数になる
 - `**rest` が受けるのは、渡された Hash の写しから名前のあるものを除いたもの。class・default・`compare_by_identity` も写る（CRuby と同じ）。呼び出しのために作った Hash（`k: 1`、`Splat::TailOwn`）なら写さずに `**rest` にする（`Args::own`）
-- 無名の `**`（`...` も）に何も来なければ nil（`FuncInfo::kwanon`）。読むのは呼び出し・`super`・eval だけで、プログラムからは見えない。空でも default などを持つ Hash は残す
+- 無名の `**`（`...` のものも）に何も来なければ nil（`FuncInfo::kwanon`）。読むのは呼び出し・`super`・eval だけで、プログラムからは見えない。空でも default などを持つ Hash は残す
 - `ruby2_keywords` の印は、キーワードを書いていない呼び出しで、広げた Array の最後の要素だけを見る（前と同じ。`marked_args`）
 
-命令数は trials/2026-12-25-garuby-callkinds の `call2-forward.tsv`。
+### `...` はキーワードを名前のまま持つ
+
+`def f(...) = g(...)` を `f(1, k: 2)` と呼ぶと、キーワードを Hash にせず、値と名前の番号のまま `g` へ渡す（`Vm::enter_dots`）。
+
+| | 隠れた `...`（Array） | 隠れた `...**` |
+|---|---|---|
+| キーワードなし | 位置引数 | nil |
+| 名前で渡された（`k: 2`） | 位置引数の後ろに、キーワードの値 | 名前の列の番号（Fixnum、`Vm::kw_lists`） |
+| Hash で渡された（`**h`・native・`send` から） | 位置引数 | その Hash |
+
+- `g(...)` では `tail_args` が Array の要素をそのまま並べ、番号があれば `call_names` へ進む。`g` が名前で受ければ Hash は 1 つも作らない。native・`Class#new`・`send`・Proc なら、そこで初めて Hash にする（`collect_keywords`）
+- **落ちる形は無い。** この 2 つを読めるのは構文上 `g(...)` と引数なしの `super` だけで（method の中、その中の block・lambda・`define_method`、eval と `Binding#eval`）、どれも `tail_args` を通る。`g(*)`・`g(**)`・`g(&)` は、eval の中でも SyntaxError（CRuby と同じ）。そのために `*`・`**` とは別の隠れた名前にした。書き換える構文も無い。`binding.local_variables` には出ない
+- `def f(x, y = 2, ...)` で、位置引数が `x, y` より少ない呼び出しは Hash の道（キーワードの値が `y` に入らないように）
+- `*, **` や `*r, **o` は対象にしない。片方だけを読む・Hash を書き換えることができる
+
+命令数は trials/2026-12-25-garuby-callkinds の `call2-forward.tsv`（段 3）と `call2-dots.tsv`（`...`）。
 
 ## 7. 残っている違い
 
+- `f(**1)` の TypeError は、`f` が `def f(...)` のとき、CRuby の backtrace には `f` の行がある（garuby は呼んだ行から）
 - 空の Hash の default と `compare_by_identity` は、`send(:m, **h)` を通すと `**opts` に写らない（`f(**h)` では写る）
 - 印つきの空の Hash を `def m(a = 0, **nil)` に `m(*[h])` で渡すと、actual 0、expected `{}`
 - lambda への `L.call(*[1], k: 1)` で引数の数が合わないとき、CRuby の message の「given」は Hash を数えない（`L.call(1, k: 1)` では数える）。garuby はどちらも数える
