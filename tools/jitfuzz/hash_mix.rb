@@ -19,7 +19,7 @@ module JitFuzz
 
     # What a key does to the Hash when it is asked.
     ACTS = ['h.delete(:"s1")', '20.times { |j| h.delete(j) }', '40.times { |j| h[:"n#{j}"] = j }', '20.times { |j| h.delete(j); h.delete(:"s#{j}") }; 60.times { |j| h[:"n#{j}"] = j }', '30.times { |j| h[:t] = j; h.delete(:t) }',
-            'h.clear', 'raise "ask"', 'throw :out, :thrown', 'GC.start', 'h.rehash', 'h[:new] = 1', 'h.shift', 'h.compact!', 'h.replace({a: 1})', '$n += 1'].freeze
+            'h.clear', 'h.freeze', 'raise "ask"', 'throw :out, :thrown', 'GC.start', 'h.rehash', 'h[:new] = 1', 'h.shift', 'h.compact!', 'h.replace({a: 1})', '$n += 1'].freeze
 
     # Steps that ask a key as often as CRuby does (which asks `eql?` when it copies, too): in these it may act.
     ONCE = /\Ah\[(?!:)[^=]*\]( = i)?\z|\Ah\.(delete|key\?|fetch)\(|\Ah\.(inspect|shift|first)|\Ah\.each|\Ah\.keep_if|\Ah\.transform_values!|\Ah\.rehash/

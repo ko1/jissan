@@ -49,11 +49,12 @@ String の鍵は凍結した写しにする。凍結済みのものと、String 
 鍵の `hash`・`eql?`、値の `==`、`inspect`、block は利用者のコードで、その Hash を変えうる。戻った後に前の位置・索引・番地を使い続けないように、守り方を 2 つに決めている。
 
 - **`walking`（位置で進むもの）**: `iter_lev` を上げて進み、例外・`break`・`throw` で抜けるときも下げる。その間、新しい鍵は RuntimeError（CRuby と同じ）、詰め直しは起きない。消すのはよい（位置は変わらない）
-- **`RHash::moves`（1 つを探すもの）**: 詰め直し・`clear`・中身の入れ替えのたびに進む番号。`eql?` から戻ったら見て、変わっていれば候補を取り直す
+- **`RHash::moves`（1 つを探すもの）**: 入れる・消す・詰め直し・`clear`・中身の入れ替えのたびに進む番号。`eql?` から戻ったら見て、変わっていれば候補を取り直す（`hash_ask`）。一度尋ねた鍵には 2 度尋ねないので、`eql?` が毎回 Hash を変えても終わる
+- **凍結**: 変える直前に見る（`hash_set_as` は探し終えた後、`__sweep` は block から戻って 1 つ変えるごと）。それまでに変えた分は残る（CRuby と同じ）。`delete` と Set は始めだけ見る（これも CRuby と同じ）
 
 | 所 | 走るもの | 守り方 |
 |---|---|---|
-| `hash_find_rooted`（`[]`・`key?`・`fetch`・`delete`・`[]=` の探索） | `hash`・`eql?` | `hash` は候補を取る前に 1 度。`eql?` の後に `moves` と、その entry の鍵を見る |
+| `hash_find_rooted`（`[]`・`key?`・`fetch`・`delete`・`[]=` の探索） | `hash`・`eql?` | `hash` は候補を取る前に 1 度。`eql?` の後に `moves` を見る。`compare_by_identity` に変わっていれば、その見方で探し直す |
 | `hash_set_as` で入れるとき | なし（String の写しは割り当てだけ） | 探した直後に入れる |
 | `each`・`each_key`・`each_value`・`to_h { }`・`__iter` | block | `iter_lev` |
 | `__sweep`（`select`・`reject`・`transform_values` と `!`、`delete_if`・`keep_if`・`compact`・`value?`・block つきの `merge`） | block | `walking`。写しか自分を位置で進み、位置で消す。鍵の `hash` は呼ばない |
@@ -62,7 +63,11 @@ String の鍵は凍結した写しにする。凍結済みのものと、String 
 | `Hash#hash`・`eql?`・`==`・`inspect` | 鍵と値の `hash`・`eql?`・`==`・`inspect` | 自分が `walking`。相手（`==` の右）は 1 つずつ探すだけ |
 | `**opts` から名前のある鍵を除く（`bind_keyword_hash`） | `eql?`（同じ hash の object があるとき） | 呼び出しのための Hash で、ほかから見えない。register から毎回読む |
 | C 拡張の `rb_hash_foreach` | C の関数 | `iter_lev`（gcext.c） |
-| Array の `uniq`・`\|`・`&`・`-`、`group_by`・`tally` | 要素の `hash`・`eql?` | 途中の Hash はほかから見えない |
+| `transform_keys!` | block、渡した Hash と自分での `hash`・`eql?` | 組の写しを回り、1 組ごとに `delete` と `[]=` の探索（CRuby と同じ手順。途中の Hash は block から見える） |
+| `slice`（`__pick`） | 引数の鍵の `hash`・`eql?`（自分と、作っている Hash で） | 鍵 1 つごとに探す。値は探した直後に読み、register の鍵と一緒に入れる |
+| `format` の `%{x}`・`%<x>d` | default proc | 鍵は Symbol で、短い道。見つからなければ `default` を呼び、位置は残さない |
+| Array の `uniq`・`\|`・`&`・`-`、`group_by`・`tally` | 要素の `hash`・`eql?` | 途中の Hash はほかから見えない。1 つごとに探す |
+| `tally(h)` | 要素の `hash`・`eql?` | 渡した Hash はほかから見える。1 つごとに `h` を探して入れ、位置は残さない |
 
 ## 短い道（`RHash::quick`）
 
@@ -80,4 +85,14 @@ trials/2026-12-25-garuby-callkinds の `call4-hash.tsv`（前 → 後、CRuby。
 
 tests/rb `hash_rev_*_1225`（review の再現 10 本: 上の表の所で Hash を変える）、tests/once `hash_churn_1225`（消した跡が溜まる形 15 通りを 4 万個・12 万回。時間内に終わることを見るので、GC stress では流さない）、fuzzer の `hash_mix`（鍵の `hash`・`eql?`・`==`・`inspect` が、その Hash を消す・詰め直させる・空にする・例外や throw で抜ける）。
 
+tests/rb `hash_frozen_midway_1225`（block・`hash`・`eql?` の中での凍結、`transform_keys!` の途中）、`hash_rev_dup_1225`、`hash_eql_always_1225`（`eql?` が毎回 Hash を変えても終わる。CRuby は終わらないので期待値は手で書いた）。
+
 tests/rb `hash_index_1225`: 鍵の種類 7 × 大きさ 7（8 と 9 の間を含む）で、同じことをする組の列と、入れる・消す・引く・`shift`・`dup`・`rehash`・`update` を 160 手ずつ比べる。`hash_edges_1225`: 8 個の前後での消去、Float・Bignum・String の鍵、回っている途中の変更、Hash を変える・例外を投げる・GC を起こす `hash` と `eql?`、default proc、GC が動かす object。
+
+### CRuby と違うまま残す所
+
+鍵の `hash` が、その鍵を入れている途中の Hash を変える形（`h[k] = v` の `hash` の中で `h.clear` や `h[k2] = ..`。`hash_mix` の 9423・10873・16523）。CRuby は小さい Hash で、`hash` を呼ぶ前に決めた表の形で続け、同じ鍵が 2 つ並ぶか、途中の変更が失われる。garuby は `hash` が戻った後の Hash に入れる（どの鍵も 1 つで、引ける）。`eql?` の中で `compare_by_identity` にする形も、CRuby では引けない鍵が残り、garuby では残らない。
+
+反復の中で、`delete` の鍵の `hash` が `shift` などでその鍵を先に消す形: CRuby では消えた鍵が戻って残り、garuby では残らない。また CRuby は Hash の鍵の String を 1 つの object にまとめるので、`compare_by_identity` にした Hash を同じ中身の literal で引ける。garuby は写しで、引けない。
+
+空の Hash を引くとき、鍵の `hash` は呼ばない（CRuby も同じ。ただし CRuby は、9 個以上入れたことのある Hash では空でも呼ぶ）。

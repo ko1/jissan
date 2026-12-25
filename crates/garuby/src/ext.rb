@@ -1341,13 +1341,25 @@ class Hash
     self
   end
 
-  def transform_keys!(map = nil, &b)
-    return __enum(:transform_keys!, :size) unless map || b
+  # One pair after the other, as CRuby: the block sees the Hash half done.
+  def transform_keys!(map = (none = true), &b)
+    return __enum(:transform_keys!, :size) if none && !b
+    map = none ? nil : __conv(map, 4)
     __check_frozen
-    pairs = to_a
-    clear
-    pairs.each { |k, v| self[map&.key?(k) ? map[k] : (b ? b.call(k) : k)] = v }
+    put = {}
+    __sweep_pairs.each do |k, v|
+      n = if map && map.__has(k) then map.__get(k) elsif b then b.call(k) else k end
+      put.__has(k) || __del(k)
+      __put(n, v)
+      put.__put(n, nil)
+    end
     self
+  end
+
+  private def __sweep_pairs
+    a = []
+    __sweep(3) { |k, v| a << [k, v] }
+    a
   end
 
   def slice(*ks)
