@@ -42,6 +42,13 @@ t(:select_signal) { pair { |c, a| hit = 0; trap(:USR1) { hit += 1 }; r = later {
 t(:connect_signal) { s = Socket.new(:INET, :STREAM); s.bind(Addrinfo.tcp(L, 0)); s.listen(0); n = port(s.local_address.ip_port); l = []; r = raising { later(0.5) { ex { 5.times { l << TCPSocket.new(L, n) } } } }; l.each(&:close); s.close; r }
 t(:timeout_long) { pair { |c, a| hit = 0; trap(:USR1) { hit += 1 }; a.timeout = 0.4; t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC); r = later(0.1) { ex { a.gets } }; d = Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0; trap(:USR1, "DEFAULT"); [r, hit, d > 0.35] } }
 
+# one Thread in a call on a descriptor that blocks does not stop the others
+t(:thread_recv) { pair { |c, a| blocking(a); th = Thread.new { a.recv(9) }; sleep 0.1; c.write("later"); [th.value, blocks?(a)] } }
+t(:thread_recvmsg) { pair { |c, a| blocking(a); th = Thread.new { a.recvmsg[0] }; sleep 0.1; c.write("later"); [th.value, blocks?(a)] } }
+t(:thread_accept) { server { |s, n| blocking(s); th = Thread.new { s.accept }; sleep 0.1; c = TCPSocket.new(L, n); c.close; [th.value.read, blocks?(s)] } }
+t(:thread_send) { pair { |c, a| blocking(c); x = "s" * 5_000_000; th = Thread.new { c.send(x, 0) }; sleep 0.1; k = 0; k += a.readpartial(1 << 20).bytesize while k < x.bytesize; [th.value, blocks?(c)] } }
+t(:thread_close) { pair { |c, a| th = Thread.new { ex { a.recv(9) } }; sleep 0.1; a.close; [th.value, a.closed?] } }
+
 # a child gets no descriptor that is not given to it, and none of its own is O_NONBLOCK by accident
 t(:cloexec) { pair { |c, a| `ls /proc/self/fd`.split.map(&:to_i).select { |x| [c.fileno, a.fileno].include?(x) } } }
 t(:echo) { UNIXSocket.pair { |a, b| kid = spawn("while read l; do echo \"<$l>\"; done", in: b, out: b); b.close; r = 3.times.map { |i| a.puts(i); a.gets }; a.close_write; r << a.read; Process.wait(kid); r } }

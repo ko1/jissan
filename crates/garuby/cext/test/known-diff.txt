@@ -119,3 +119,8 @@ zlib again_16_replace: UTF-16 without a mark raises, also with invalid: :replace
 addr ai_marshal: no Marshal
 conn sock_tcp_opts: Socket.tcp to a name makes a Thread for each address family (docs/todo.md)
 conn sock_tcp_refused: as above
+block thread_recv: no Thread yet (docs/todo.md)
+block thread_recvmsg: no Thread yet (docs/todo.md)
+block thread_accept: no Thread yet (docs/todo.md)
+block thread_send: no Thread yet (docs/todo.md)
+block thread_close: no Thread yet (docs/todo.md)
