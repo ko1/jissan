@@ -156,7 +156,7 @@ Mutex・ConditionVariable・Queue・SizedQueue・Monitor は Rust で書く: 途
 
 - **誰も印を見ない**: 走れる Thread がほかに居るか、timer の予定が過ぎているのに、`came` が下りていて、interpreter の thread が自分の CPU 時間で 300 ms 使っても、検査も切り替えも起きない。検査が来ないのだから、VM の中からは見えない。timer の native thread が 50 ms ごとに外から見て、signal で検査を起こして聞く。CPU 時間で測るので、機械が混んでいても誤らない。
 - **済んだのに眠る**: 待っている Thread のいちばん内側の blop が完了している（pump で眠る前と、tick の検査で見る）。
-- **fd を見ない**: tick が続けて 200 回、`Blop::look` を通らない。
+- **fd を見ない**: `Blop::look` を通らない tick が 200 回を超え、最後に見てから 1 秒たった。
 - **切り替わらない**: ほかに走れる Thread が居るまま tick が 60,000 回（鳴らし直しは 50 μs ごとなので、約 3 秒）。
 - timer を作る前（待つ Thread だけで、誰も計算していないとき）は、外からの見張りが無い。
 - 効くことは、印を 1 つずつ壊した build で確かめた（`show_tick` を抜く、`tick_at` を残す、`look` を飛ばす、起こすのを落とす、時間切れを見ない。5 つとも見つかり、壊さなければ何も言わない）。

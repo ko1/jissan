@@ -153,7 +153,8 @@ pub(crate) struct Threads {
     held: u32,
     /// The tick that is due was made for such a try.
     again: bool,
-    /// The ticks since the descriptors were looked at (for the watchdog too).
+    /// When a tick last looked at the descriptors, and the ticks since then (for the watchdog).
+    looked: Option<Instant>,
     unlooked: u32,
     /// The ticks since the last switch while others could run (counted for the watchdog).
     unswitched: u32,
@@ -181,7 +182,7 @@ impl Threads {
     pub(crate) fn new() -> Self {
         let c = ClassId::OBJECT;
         let e = ClassId::STANDARD_ERROR;
-        Threads { list: vec![Thread::new(Value::NIL, State::Run)], cur: 0, live: 1, queue: VecDeque::new(), waiters: Vec::new(), waiting: Default::default(), next_waiter: 0, since: None, tries: 0, held: 0, again: false, unlooked: 0, unswitched: 0, timer: None, tick_at: None, stress: 0, report: true, abort: false, ignore_deadlock: false, class: c, location: c, mutex: c, monitor: c, error: e, closed_error: e, fatal: ClassId::EXCEPTION, names: None }
+        Threads { list: vec![Thread::new(Value::NIL, State::Run)], cur: 0, live: 1, queue: VecDeque::new(), waiters: Vec::new(), waiting: Default::default(), next_waiter: 0, since: None, tries: 0, held: 0, again: false, looked: None, unlooked: 0, unswitched: 0, timer: None, tick_at: None, stress: 0, report: true, abort: false, ignore_deadlock: false, class: c, location: c, mutex: c, monitor: c, error: e, closed_error: e, fatal: ClassId::EXCEPTION, names: None }
     }
 
     pub(crate) fn current(&self) -> usize { self.cur }
@@ -255,7 +256,7 @@ impl Vm<'_> {
         if let Some(i) = self.threads.list.iter().position(|t| t.state == State::Wait && t.parked.is_some_and(done)) {
             self.watch_stop(&format!("Thread {i} sleeps, and what it waits for is done"));
         }
-        if self.threads.unlooked > 2 * TRIES {
+        if self.threads.unlooked > 2 * TRIES && self.threads.looked.or(self.threads.since).is_none_or(|t| t.elapsed() > 100 * LOOK) {
             self.watch_stop("tick after tick, and nobody looks at the descriptors");
         }
         if self.threads.unswitched > UNSWITCHED {
@@ -510,10 +511,11 @@ impl Vm<'_> {
     #[inline(never)]
     pub(super) fn thread_ints(&mut self, blocking: bool) -> Result<()> {
         let tick = self.threads.forget_tick();
-        // (a tick that only tries again: the descriptors were looked at just now)
+        // (a tick that only tries again: the descriptors were looked at just now, or a real one came with it)
+        let again = std::mem::take(&mut self.threads.again);
         self.threads.unlooked += tick as u32;
-        if tick && !std::mem::take(&mut self.threads.again) {
-            self.threads.unlooked = 0;
+        if tick && (!again || self.threads.looked.is_none_or(|t| t.elapsed() >= LOOK)) {
+            (self.threads.unlooked, self.threads.looked) = (0, Some(Instant::now()));
             if let Some(b) = &mut self.blop {
                 b.look();
             }

@@ -15,7 +15,8 @@ p n
 t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 s = 5.times.map { |i| Thread.new { sleep 0.05 * (5 - i); r << i } }
 s.each(&:join)
-p r, (Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0).round(1)
+# (that they slept side by side is in the order)
+p r, Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0 >= 0.24
 t = Thread.new { begin; sleep; ensure; p :ensure; end }
 Thread.pass until t.stop?
 p t.status

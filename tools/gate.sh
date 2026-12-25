@@ -290,18 +290,19 @@ st_refuzz() {
   [ $r = 0 ]
 }
 # random programs of Threads (tools/threadfuzz) against CRuby.  Time matters in them: few at once.
-# tfuzz NAME BIN LIMIT ARGS..
+# tfuzz NAME BIN LIMIT FIRST COUNT ARGS..   TFUZZ=N: N programs at most in each stage (to try the stages)
 tfuzz() {
-  local n=$1 b=$2 l=$3 rc x; shift 3
-  LIMIT=$l cap 8G 10800 "$RUBY" "$T/tools/threadfuzz/run.rb" --garuby "$b" --out "$D/out/$n" --jobs $((JOBS < 6 ? JOBS : 6)) "$@" > "$D/out/$n.txt" 2>&1; rc=$?
+  local n=$1 b=$2 l=$3 from=$4 count=$5 rc x; shift 5
+  [ -n "${TFUZZ:-}" ] && [ "$TFUZZ" -lt "$count" ] && count=$TFUZZ
+  LIMIT=$l cap 8G 10800 "$RUBY" "$T/tools/threadfuzz/run.rb" --garuby "$b" --out "$D/out/$n" --jobs $((JOBS < 6 ? JOBS : 6)) "$@" "$from" $((from + count - 1)) > "$D/out/$n.txt" 2>&1; rc=$?
   x=$(grep '^threadfuzz: ' "$D/out/$n.txt") || { echo "no summary (exit $rc): out/$n.txt"; return 1; }
   echo "${x#threadfuzz: }; CRuby itself failed: $(grep -c 'CRuby itself failed' "$D/out/$n.txt")"
   [ $rc = 0 ]
 }
-st_tfuzz-spin()  { tfuzz tfuzz-spin "$G" 100 --modes plain --spin 10000 11049; }
-st_tfuzz()       { tfuzz tfuzz "$G" 100 --modes plain 12000 13049; }
-st_tfuzz-modes() { tfuzz tfuzz-modes "$G" 150 --spin 15000 15059; }
-st_tfuzz-chk()   { [ -x "$D/garuby-chk" ] || { echo "no garuby-chk (stage gcbuild)"; return 1; }; tfuzz tfuzz-chk "$D/garuby-chk" 150 --modes calls,jit-calls,gc,jit30 14000 14039; }
+st_tfuzz-spin()  { tfuzz tfuzz-spin "$G" 100 10000 1050 --modes plain --spin; }
+st_tfuzz()       { tfuzz tfuzz "$G" 100 12000 1050 --modes plain; }
+st_tfuzz-modes() { tfuzz tfuzz-modes "$G" 150 15000 60 --spin; }
+st_tfuzz-chk()   { [ -x "$D/garuby-chk" ] || { echo "no garuby-chk (stage gcbuild)"; return 1; }; tfuzz tfuzz-chk "$D/garuby-chk" 150 14000 40 --modes calls,jit-calls,gc,jit30; }
 st_fuzz() {
   local a b o=$D/out/fuzz rc x
   a=${SEEDS%-*} b=${SEEDS#*-}
