@@ -210,3 +210,23 @@ end
 d = Deep.new
 report("deep") { [rescue_of.call { d.down(0) }[0], d.unseen(4), (d.bottom(0) rescue :again), d.late(1)] }
 report("fiber") { [Fiber.new { Deep.new.bottom(0) rescue :again }.resume.class, Fiber.new { |x| def in_fiber(y) = Fiber.yield(y); in_fiber(x) }.resume(8)] }
+
+# First called with keywords, by name, through send, a Method, a block, super; and where nothing is remembered.
+class Named
+  def k1(a, k: a, l: 2) = [a, k, l]
+  def k2(a, b = 1, *r, k:, **o) = [a, b, r, k, o]
+  def k3(...) = k1(...)
+  def k4(k:) = k
+  def initialize(x: 1, y: x) = @xy = [x, y]
+  attr_reader :xy
+  def respond_to_missing?(n, p) = false
+  def method_missing(n, *a, k: 0, **o) = [n, a, k, o]
+end
+class NamedSub < Named
+  def k1(a, k: 9, l: 8) = super
+  def initialize(y: 5) = super
+end
+n = Named.new(y: 3)
+h = { k: 7 }
+report("keywords") { [n.k1(1, l: 3), n.k2(1, k: 2, z: 3), n.k3(1, k: 5), n.k4(k: 6), n.xy, NamedSub.new.xy, NamedSub.new.k1(1, l: 0), n.nothing(1, k: 2, j: 3)] }
+report("keywords by send") { m = Class.new(Named) { def k5(a, k: a, l: 2) = [a, k, l]; def k6(k:) = k; def k7(a = 1, k: 2) = [a, k]; def k8(k:, **) = k }.new; [m.send(:k5, 1, l: 3), m.method(:k6).call(k: 1), [4].map { |x| m.k7(x, **h) }, m.public_send(:k8, **h), rescue_of.call { m.send(:k6, k: 1, zz: 2) }] }
