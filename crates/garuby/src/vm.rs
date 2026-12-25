@@ -469,6 +469,19 @@ const NOT_GIVEN: u32 = u32::MAX;
 /// The entries of `Vm::send_cache` (a power of two).
 const SEND_CACHE: usize = 256;
 
+/// An entry of `Vm::super_cache`: what `super` in the method `method` (its owner and name) finds for a self of `class`.
+#[derive(Clone, Copy)]
+struct SuperCache {
+    serial: u64,
+    class: ClassId,
+    method: (ClassId, Sym),
+    found: Method,
+    holder: Holder,
+}
+
+/// The entries of `Vm::super_cache` (a power of two).
+const SUPER_CACHE: usize = 256;
+
 /// The inline cache of a `get_constant`: its value in `cref` while `CONST_SERIAL` is `serial`.
 #[derive(Clone, Copy)]
 struct ConstCache {
@@ -921,6 +934,7 @@ pub struct Vm<'p> {
     /// `lookup` for `send(:name)` (`through_send_slow`), direct-mapped by (class, name), valid
     /// while `serial` is the entry's.
     send_cache: Vec<SendCache>,
+    super_cache: Vec<SuperCache>,
     /// Which of `insn::HOOKS` a program has defined a method of, by bit: until then a definition, an
     /// `include`, a constant calls no hook.
     hooks: u32,
@@ -1044,6 +1058,7 @@ impl<'p> Vm<'p> {
             eql_sym: intern("eql?"),
             send_syms: [intern("send"), intern("__send__")],
             send_cache: vec![SendCache { serial: 0, class: NO_CLASS, name: Sym(0), method: None, vis: Visibility::Public }; SEND_CACHE],
+            super_cache: vec![SuperCache { serial: 0, class: NO_CLASS, method: (NO_CLASS, Sym(0)), found: Method::Undef, holder: Holder::NONE }; SUPER_CACHE],
             hooks: 0,
             autoloads: Default::default(),
             to_ary_defined: false,
@@ -3490,12 +3505,39 @@ impl<'p> Vm<'p> {
         }
     }
 
-    /// `super`: the call, and the occurrence of the method found on its frame (`super_skip`).
+    /// `find_super` for the frame running, through `super_cache` (docs/super.md).  Not cached: what depends on more than
+    /// the class of self and the method (refinements, a block with another self, an owner that is in the ancestors twice).
+    fn super_target(&mut self, recv: Value) -> Result<(Method, Holder)> {
+        let method = self.cur().method();
+        let (Some(method), None) = (method, &self.refine) else { return self.find_super(recv, method, self.super_place()) };
+        if self.any_rebound && self.rebound_class().is_some() {
+            return self.find_super(recv, Some(method), self.super_place());
+        }
+        let class = self.class_of(recv);
+        let i = (class.0.wrapping_mul(0x9e37_79b9) ^ method.0.0.wrapping_mul(31) ^ method.1.0) as usize & (SUPER_CACHE - 1);
+        let e = &self.super_cache[i];
+        if e.serial == self.serial && e.class == class && e.method == method {
+            return Ok((e.found, e.holder));
+        }
+        self.super_cache_miss(i, recv, class, method)
+    }
+
     #[cold]
+    #[inline(never)]
+    fn super_cache_miss(&mut self, i: usize, recv: Value, class: ClassId, method: (ClassId, Sym)) -> Result<(Method, Holder)> {
+        let (found, holder) = self.find_super(recv, Some(method), self.super_place())?;
+        // (the first call of a `Method::Lazy` loads its file)
+        if !matches!(found, Method::Missing(..) | Method::Lazy(_)) && self.mro(class).iter().filter(|e| e.0 == method.0).count() <= 1 {
+            self.super_cache[i] = SuperCache { serial: self.serial, class, method, found, holder };
+        }
+        Ok((found, holder))
+    }
+
+    /// `super`: the call, and the occurrence of the method found on its frame (`super_skip`).    #[cold]
     #[inline(never)]
     fn op_super(&mut self, s: SendSite, args: &[bassan::Value], base: usize, top: usize, dst: usize) -> Result<bool> {
         let r = self.ec.regs[base];
-        let (m, holder) = self.find_super(r, self.cur().method(), self.super_place())?;
+        let (m, holder) = self.super_target(r)?;
         self.call_site_flags(m, r, args, s.block, self.real_blk(self.cur()), base, top, dst, s.splat, s.kw, holder.flags())
     }
 
@@ -3572,7 +3614,7 @@ impl<'p> Vm<'p> {
                 Some(_) => false,
                 None => self.responds_missing(recv, name, false),
             },
-            DefinedType::Super => self.find_super(recv, fr.method(), self.super_place()).is_ok_and(|m| !matches!(m.0, Method::Missing(..))),
+            DefinedType::Super => self.super_target(recv).is_ok_and(|m| !matches!(m.0, Method::Missing(..))),
             DefinedType::Yield => fr.blk != NO_BLOCK,
             DefinedType::Cvar => self.cvar_base(fr.cref).is_ok_and(|c| self.cvar_owner(c, name).is_some()),
         }
