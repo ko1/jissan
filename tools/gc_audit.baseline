@@ -182,7 +182,9 @@
 1 binding.rs string_eval_under: `cref` eval
 1 builtins.rs attr: `at` name_arg
 1 builtins.rs backtrace_location: `class` new_string
+1 builtins.rs backtrace_location: `cur` new_object
 1 builtins.rs backtrace_location: `loc` caller
+1 builtins.rs backtrace_location: `locals` new_object
 1 builtins.rs backtrace_location: `t` new_object
 1 builtins.rs backtrace_location: `thread` new_string
 1 builtins.rs backtrace_location: `tsc` new_string
@@ -418,10 +420,12 @@
 1 hash.rs array_hash: `r` key_hash
 1 hash.rs define: `class` keyword_hash
 1 hash.rs define: `copy` new_external
+2 hash.rs define: `i` new_array
 1 hash.rs define: `k` new_array
 1 hash.rs define: `r` new_array
 1 hash.rs define: `rh` to_h_block
 1 hash.rs define: `v` new_array
+1 hash.rs each_entries: `i` new_array
 1 hash.rs each_entries: `k` new_array
 1 hash.rs each_entries: `v` new_array
 1 hash.rs equal_entries: `r` hash_get
@@ -435,12 +439,13 @@
 1 hash.rs hash_eql_entries: `rb` hash_get
 1 hash.rs hash_eql_entries: `rv` hash_get
 1 hash.rs hash_find_rooted: `i` key_eql
+1 hash.rs hash_find_rooted: `kh` key_eql
 1 hash.rs hash_find_rooted: `rkey` key_eql
 1 hash.rs hash_get: `r` hash_find
 1 hash.rs hash_s_create: `ra` new_external
 1 hash.rs hash_s_create: `rh` check_array_type
-1 hash.rs hash_set_as: `identity` key_hash
 2 hash.rs hash_set_as: `k` new_string_part
+1 hash.rs hash_set_as: `kh` new_string_part
 1 hash.rs hash_set_as: `rh` hash_find_rooted
 1 hash.rs hash_set_as: `rk` hash_find_rooted
 1 hash.rs hash_set_as: `rv` hash_find_rooted
@@ -756,7 +761,7 @@
 1 vm.rs check_special_global: `v` call
 1 vm.rs check_special_global: `what` call
 1 vm.rs class_text: `s` new_formatted
-1 vm.rs collect_keywords: `names` new_hash
+1 vm.rs collect_keywords: `names` new_hash_for
 1 vm.rs concat_strings_mixed: `bad` add
 1 vm.rs concat_strings_mixed: `o` add
 1 vm.rs concat_strings_mixed: `parts` add

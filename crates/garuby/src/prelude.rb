@@ -333,13 +333,11 @@ class Hash
 
   def update(*others)
     __check_frozen
+    return others.each { |other| __put_all(__conv(other, 4)) } && self unless block_given?
     others.each do |other|
       __conv(other, 4).each do |k, v|
-        if block_given? && key?(k)
-          self[k] = yield(k, self[k], v)
-        else
-          self[k] = v
-        end
+        # (not `self[k] = `: CRuby does not call one of a subclass)
+        __put(k, __has(k) ? yield(k, __get(k), v) : v)
       end
     end
     self

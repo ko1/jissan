@@ -72,7 +72,7 @@
 
 - [ ] **呼び出しの重い形を軽くする（束 call-1 の残り、opus 1 本）**: 53 種の操作の命令数を CRuby・YJIT と並べた表（trials/2026-12-25-garuby-callkinds、826f879 と、その下の `after-call1.tsv`。loop の分を含む、garuby / `--jit` / CRuby / YJIT）。負けの大きいもの:
   - `super`（docs/super.md の表の後、引数 1 つで 941 / 668 / 798 / 377）: 機械語から直接は呼ばない。`Callee` に「self の class」の guard と `Holder` の印の付いた frame が要る。refinement が 1 つでもあると表を使わない（要る例は見つかっていない）
-  - Hash literal 2,915 / 2,823 / 167 / 45（YJIT では値を使わないので消えている可能性がある）、`h[:sym]` 1,226 / 1,140 / 378 / 156、`Thread.current[:x]` 1,876 / 1,566 / 667 / 162: 割り当てと探索のどこが重いかを perf で
+  - Hash の残り（docs/hash.md。`h.merge(j)` 6,016 命令、CRuby 1,844。`Thread.current[:x]` 1,257、CRuby 686）: `merge` を Rust に、`Thread#[]` は `Thread.current` と 2 回の send
   - block literal を渡す、省略できる引数やキーワードのある method は、機械語から native に呼ばない（`bind_site` は block の無い呼び出しだけ）。`**rest` のある method も
   - 引き渡しの残り（docs/keywords.md 6。`f(...)` に位置引数 1 つで約 2,160 命令、CRuby 約 1,000。キーワード 1 つも渡すと 2,641 と 1,249）: `*rest` の Array。`*r, **o, &b` にキーワードを渡す形（約 8,480 と 3,330）は Hash の写し
   - 条件は docs/current_goals.md「特定のベンチマークだけに合わせた調整はしない」。前後の表と、別に書かれたプログラムでの効きを出す

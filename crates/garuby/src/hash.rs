@@ -1,4 +1,5 @@
-//! Hash: entries in insertion order, and an index from the hash of a key to its entries.
+//! Hash: entries in insertion order; more than `SMALL` of them have an index, a table of their positions by the hash of
+//! the key (docs/hash.md).
 //!
 //! The hash of a key is computed in Rust for Integers, Symbols, Strings and Arrays of them, and
 //! from the object id for an object (ids do not change when objects move, heap/).  An object
@@ -12,14 +13,20 @@ use crate::regexp::RegexpData;
 use crate::insn::intern;
 use crate::value::{ClassId, Kind, Value, symbol_inspect};
 use crate::vm::{Args, Builtin, Method, NO_BLOCK, Result, Vm, err};
-use std::collections::HashMap;
+
+/// As many entries are looked through one after the other.
+const SMALL: usize = 8;
 
 #[derive(Debug, Clone)]
 pub struct RHash {
     /// (key, value, hash of the key); a deleted entry has the key `Value::UNDEF`.
     entries: Vec<(Value, Value, u64)>,
-    index: HashMap<u64, Vec<u32>>,
+    /// Empty, or (a power of two) by open addressing the positions + 1 of the entries, 0: free.  A deleted entry stays in
+    /// it.  Those of one hash are met in their order.
+    index: Vec<u32>,
     live: usize,
+    /// No entry before this one is live.
+    head: usize,
     pub default: Value,
     /// `Hash.new { |h, k| }`: a Proc called for a missing key (nil if none).
     pub default_proc: Value,
@@ -48,12 +55,12 @@ impl Clone for IterLev {
 }
 
 impl Default for RHash {
-    fn default() -> Self { RHash { entries: Vec::new(), index: HashMap::new(), live: 0, default: Value::NIL, default_proc: Value::NIL, identity: false, iter_lev: IterLev(0), keywords: Keywords(false) } }
+    fn default() -> Self { RHash { entries: Vec::new(), index: Vec::new(), live: 0, head: 0, default: Value::NIL, default_proc: Value::NIL, identity: false, iter_lev: IterLev(0), keywords: Keywords(false) } }
 }
 
 impl RHash {
     /// The bytes it counts for in the GC's accounting (heap/).
-    pub fn bytes(&self) -> usize { self.entries.capacity() * size_of::<(Value, Value, u64)>() + self.index.capacity() * (size_of::<(u64, Vec<u32>)>() + size_of::<u32>()) }
+    pub fn bytes(&self) -> usize { self.entries.capacity() * size_of::<(Value, Value, u64)>() + self.index.capacity() * size_of::<u32>() }
 
     pub fn len(&self) -> usize { self.live }
     pub fn is_empty(&self) -> bool { self.live == 0 }
@@ -67,11 +74,14 @@ impl RHash {
     /// The value of the key `name`.
     pub(crate) fn symbol_value(&self, name: crate::insn::Sym) -> Option<Value> {
         let k = Value::symbol(name);
-        self.entries.iter().find(|e| e.0 == k).map(|e| e.1)
+        if self.index.is_empty() || self.identity {
+            return self.entries.iter().find(|e| e.0 == k).map(|e| e.1);
+        }
+        self.candidates(mix(k.raw())).find(|&i| self.entries[i].0 == k).map(|i| self.entries[i].1)
     }
 
     /// The live entries, in order.
-    pub fn pairs(&self) -> impl Iterator<Item = (Value, Value)> + '_ { self.entries.iter().filter(|e| e.0 != Value::UNDEF).map(|e| (e.0, e.1)) }
+    pub fn pairs(&self) -> impl Iterator<Item = (Value, Value)> + '_ { self.entries[self.head..].iter().filter(|e| e.0 != Value::UNDEF).map(|e| (e.0, e.1)) }
 
     /// Entry `i` (a position in `entries`, deleted ones included) if it is live.
     fn entry(&self, i: usize) -> Option<(Value, Value)> { self.entries.get(i).filter(|e| e.0 != Value::UNDEF).map(|e| (e.0, e.1)) }
@@ -88,22 +98,107 @@ impl RHash {
     }
 
     fn insert(&mut self, key: Value, value: Value, hash: u64) {
+        if self.entries.len() == self.entries.capacity() && self.entries.len() > SMALL && 2 * self.live <= self.entries.len() && !self.iterating() {
+            self.close_up();
+        }
         self.entries.push((key, value, hash));
-        self.index.entry(hash).or_default().push(self.entries.len() as u32 - 1);
         self.live += 1;
+        let n = self.entries.len();
+        if n > SMALL {
+            if self.index.len() < 2 * n { self.make_index() } else { Self::put(&mut self.index, hash, n - 1) }
+        }
+    }
+
+    /// Drops the deleted entries: only while nothing iterates by position.
+    #[cold]
+    #[inline(never)]
+    fn close_up(&mut self) {
+        self.entries.retain(|e| e.0 != Value::UNDEF);
+        self.head = 0;
+        self.make_index();
+    }
+
+    /// The table of all live entries, at most half full until there are twice as many.
+    #[cold]
+    #[inline(never)]
+    fn make_index(&mut self) {
+        self.index.clear();
+        if self.entries.len() <= SMALL {
+            return;
+        }
+        self.index.resize((4 * self.entries.len()).next_power_of_two(), 0);
+        for (i, e) in self.entries.iter().enumerate().filter(|(_, e)| e.0 != Value::UNDEF) {
+            Self::put(&mut self.index, e.2, i);
+        }
+    }
+
+    fn put(index: &mut [u32], hash: u64, i: usize) {
+        let mask = index.len() - 1;
+        let mut at = hash as usize & mask;
+        while index[at] != 0 {
+            at = (at + 1) & mask;
+        }
+        index[at] = u32::try_from(i + 1).expect("a Hash of 2^32 entries");
+    }
+
+    /// The place of the key `k`, if that takes no Ruby code: `k` is a Symbol or another immediate but a Float.  Err: it may.
+    #[inline]
+    fn quick(&self, k: Value) -> std::result::Result<Option<usize>, ()> {
+        // (a Symbol and nil have a class whose `hash` a Hash does not ask, as CRuby)
+        if k.is_object() || !(k.is_fixnum() || matches!(k.kind(), Kind::Symbol(_))) {
+            return Err(());
+        }
+        for i in self.candidates(mix(k.raw())) {
+            if self.entries[i].0 == k {
+                return Ok(Some(i));
+            }
+            // (an object of the same hash is asked)
+            if self.entries[i].0.is_object() {
+                return Err(());
+            }
+        }
+        Ok(None)
+    }
+
+    /// The live entries whose key has the hash `hash`, in order.
+    #[inline]
+    fn candidates(&self, hash: u64) -> impl Iterator<Item = usize> + '_ {
+        let mask = self.index.len().wrapping_sub(1);
+        let mut at = if self.index.is_empty() { 0 } else { hash as usize & mask };
+        std::iter::from_fn(move || {
+            if self.index.is_empty() {
+                while let Some(e) = self.entries.get(at) {
+                    at += 1;
+                    if e.2 == hash && e.0 != Value::UNDEF {
+                        return Some(at - 1);
+                    }
+                }
+                return None;
+            }
+            loop {
+                // (at most half full: there is a free one)
+                let i = self.index[at].checked_sub(1)? as usize;
+                at = (at + 1) & mask;
+                let e = &self.entries[i];
+                if e.2 == hash && e.0 != Value::UNDEF {
+                    return Some(i);
+                }
+            }
+        })
     }
 
     fn remove(&mut self, i: usize) -> Value {
-        let (_, v, h) = self.entries[i];
+        let v = self.entries[i].1;
         self.entries[i].0 = Value::UNDEF;
         self.entries[i].1 = Value::NIL;
-        if let Some(list) = self.index.get_mut(&h) {
-            list.retain(|&j| j as usize != i);
-        }
         self.live -= 1;
         if self.live == 0 {
-            self.entries.clear();
-            self.index.clear();
+            self.clear();
+        } else if i == self.head {
+            // (there is a live one)
+            while self.entries[self.head].0 == Value::UNDEF {
+                self.head += 1;
+            }
         }
         v
     }
@@ -111,7 +206,7 @@ impl RHash {
     pub fn clear(&mut self) {
         self.entries.clear();
         self.index.clear();
-        self.live = 0;
+        (self.live, self.head) = (0, 0);
     }
 }
 
@@ -145,6 +240,9 @@ fn str_hash(s: Str) -> u64 {
 
 impl Vm<'_> {
     pub(crate) fn new_hash(&mut self) -> Value { self.new_external(ClassId::HASH, RHash::default()) }
+
+    /// An empty one with room for `n` entries.
+    pub(crate) fn new_hash_for(&mut self, n: usize) -> Value { self.new_external(ClassId::HASH, RHash { entries: Vec::with_capacity(n), ..RHash::default() }) }
 
     pub(crate) fn hash(&self, v: Value) -> Option<&RHash> {
         self.heap.external::<RHash>(v)
@@ -386,7 +484,7 @@ impl Vm<'_> {
     /// The position of the entry of `k` in Hash `h`.
     fn hash_find(&mut self, h: Value, k: Value, top: usize) -> Result<Option<usize>> {
         let (rh, rk) = (self.push_root(h), self.push_root(k));
-        let result = self.hash_find_rooted(rh, rk, top);
+        let result = self.hash_find_rooted(rh, rk, top).map(|r| r.0);
         self.pop_root();
         self.pop_root();
         result
@@ -395,36 +493,54 @@ impl Vm<'_> {
     /// The hash of a key in a `compare_by_identity` Hash (no Ruby code runs).
     fn identity_hash(&self, k: Value) -> u64 { if k.is_object() { mix(self.heap.identity(k) as u64) } else { mix(k.raw()) } }
 
-    fn hash_find_rooted(&mut self, rh: usize, rk: usize, top: usize) -> Result<Option<usize>> {
+    /// `hash_find` of the roots `rh` and `rk`, and the hash of the key.
+    fn hash_find_rooted(&mut self, rh: usize, rk: usize, top: usize) -> Result<(Option<usize>, u64)> {
         gc_point!(self);
         if self.hash(self.root(rh)).unwrap().identity {
             let k = self.root(rk);
             let kh = self.identity_hash(k);
             let h = self.hash(self.root(rh)).unwrap();
-            return Ok(h.index.get(&kh).and_then(|l| l.iter().map(|&i| i as usize).find(|&i| h.entry(i).is_some_and(|e| e.0 == k))));
+            return Ok((h.candidates(kh).find(|&i| h.entries[i].0 == k), kh));
         }
         'again: loop {
             let kh = self.key_hash(self.root(rk), top)?;
-            let candidates = self.hash(self.root(rh)).unwrap().index.get(&kh).cloned().unwrap_or_default();
-            for i in candidates {
-                let Some((key, _)) = self.hash(self.root(rh)).unwrap().entry(i as usize) else { continue };
+            let h = self.hash(self.root(rh)).unwrap();
+            let mut found = h.candidates(kh);
+            let Some(first) = found.next() else { return Ok((None, kh)) };
+            if h.entries[first].0 == self.root(rk) {
+                return Ok((Some(first), kh));
+            }
+            // (`eql?` may change the Hash; most often there is no other one, and no allocation)
+            let others: Vec<usize> = found.collect();
+            for i in std::iter::once(first).chain(others) {
+                let Some((key, _)) = self.hash(self.root(rh)).unwrap().entry(i) else { continue };
                 let rkey = self.push_root(key);
                 let same = self.key_eql(key, self.root(rk), top);
                 let key = self.root(rkey);
                 self.pop_root();
                 if same? {
                     // `eql?` may have changed the Hash: search again unless the entry is still there.
-                    if self.hash(self.root(rh)).unwrap().entry(i as usize).is_none_or(|e| e.0 != key) {
+                    if self.hash(self.root(rh)).unwrap().entry(i).is_none_or(|e| e.0 != key) {
                         continue 'again;
                     }
-                    return Ok(Some(i as usize));
+                    return Ok((Some(i), kh));
                 }
             }
-            return Ok(None);
+            return Ok((None, kh));
         }
     }
 
+    /// `h[k]` of a builtin `Hash#[]` that finds the key and runs no Ruby code.
+    #[inline]
+    pub(crate) fn hash_quick(&self, h: Value, k: Value) -> Option<Value> {
+        let h = if k.is_object() { return None } else { self.hash(h)? };
+        h.quick(k).ok()?.map(|i| h.entries[i].1)
+    }
+
     pub(crate) fn hash_get(&mut self, h: Value, k: Value, top: usize) -> Result<Option<Value>> {
+        if !k.is_object() && let Ok(found) = self.hash(h).unwrap().quick(k) {
+            return Ok(found.map(|i| self.hash(h).unwrap().entries[i].1));
+        }
         let r = self.push_root(h);
         let found = self.hash_find(h, k, top);
         let h = self.root(r);
@@ -438,15 +554,32 @@ impl Vm<'_> {
     /// `COPY`: a String key is copied; `SET`: Set's message for a new key during iteration.
     /// Const parameters: plain arguments cost `Hash#[]=` about 10 instructions (not inlined).
     pub(crate) fn hash_set_as<const COPY: bool, const SET: bool>(&mut self, h: Value, k: Value, v: Value, top: usize) -> Result<()> {
+        if !k.is_object() && let Ok(found) = self.hash(h).unwrap().quick(k) {
+            let h = self.hash_mut(h);
+            if let Some(i) = found {
+                h.entries[i].1 = v;
+                return Ok(());
+            }
+            if h.iterating() {
+                return adding_while_iterating(SET);
+            }
+            let before = h.bytes();
+            h.insert(k, v, mix(k.raw()));
+            let grown = h.bytes() - before.min(h.bytes());
+            if grown > 0 {
+                self.heap.charge(grown);
+            }
+            return Ok(());
+        }
         let (rh, rk, rv) = (self.push_root(h), self.push_root(k), self.push_root(v));
         let result = (|| {
-            if let Some(i) = self.hash_find_rooted(rh, rk, top)? {
+            let (found, kh) = self.hash_find_rooted(rh, rk, top)?;
+            if let Some(i) = found {
                 let v = self.root(rv);
                 self.hash_mut(self.root(rh)).entries[i].1 = v;
                 return Ok(());
             }
             let identity = self.hash(self.root(rh)).unwrap().identity;
-            let kh = if identity { self.identity_hash(self.root(rk)) } else { self.key_hash(self.root(rk), top)? };
             // A String key is a frozen copy unless it is frozen already (CRuby's rb_hash_key_str).
             let k = self.root(rk);
             let key = match self.string_bytes(k) {
@@ -526,7 +659,7 @@ pub(crate) fn dig(vm: &mut Vm, a: &Args, getter: fn(&mut Vm, Args) -> Result) ->
     vm.send(v, dig, &rest, a.top())
 }
 
-fn hash_aref(vm: &mut Vm, a: Args) -> Result {
+pub(crate) fn hash_aref(vm: &mut Vm, a: Args) -> Result {
     let (h, k) = (vm.recv(&a), vm.arg(&a, 0));
     if let Some(v) = vm.hash_get(h, k, a.top())? {
         return Ok(v);
@@ -675,6 +808,17 @@ pub fn define(vm: &mut Vm) {
         Ok(Value::NIL)
     });
     vm.def(class, "[]", 1, hash_aref);
+    // The entries of a Hash put into this one (`update` without a block).
+    vm.def_private(class, "__put_all", 1, |vm, a| {
+        let mut i = 0;
+        while let Some(e) = vm.hash(vm.arg(&a, 0)).unwrap().entry_at(i) {
+            if let Some((k, v)) = e {
+                vm.hash_set(vm.recv(&a), k, v, a.top())?;
+            }
+            i += 1;
+        }
+        Ok(Value::NIL)
+    });
     let store: Builtin = |vm, a| {
         vm.recv_mut(&a)?;
         let (h, k, v) = (vm.recv(&a), vm.arg(&a, 0), vm.arg(&a, 1));
@@ -683,6 +827,9 @@ pub fn define(vm: &mut Vm) {
     };
     vm.def(class, "[]=", 2, store);
     vm.def(class, "store", 2, store);
+    vm.def_private(class, "__put", 2, store);
+    vm.def_private(class, "__get", 1, |vm, a| Ok(vm.hash_get(vm.recv(&a), vm.arg(&a, 0), a.top())?.unwrap_or(Value::NIL)));
+    vm.def_private(class, "__has", 1, |vm, a| Ok(Value::bool(vm.hash_get(vm.recv(&a), vm.arg(&a, 0), a.top())?.is_some())));
     vm.def(class, "fetch", -1, |vm, a| {
         if !(1..=2).contains(&a.argc) {
             return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 1..2)", a.argc));
@@ -723,7 +870,10 @@ pub fn define(vm: &mut Vm) {
         vm.recv_mut(&a)?;
         // By the entry's position: no #hash / #eql? call, so no Ruby runs between the read and the remove.
         let h = vm.hash(vm.recv(&a)).unwrap();
-        let Some(i) = h.entries.iter().position(|e| e.0 != Value::UNDEF) else { return Ok(Value::NIL) };
+        let i = h.head;
+        if h.is_empty() {
+            return Ok(Value::NIL);
+        }
         let (k, v) = (h.entries[i].0, h.entries[i].1);
         let pair = vm.new_array(vec![k, v]);
         vm.hash_mut(vm.recv(&a)).remove(i);
@@ -824,7 +974,7 @@ pub fn define(vm: &mut Vm) {
     }
     #[inline(always)]
     fn each_entries(vm: &mut Vm, a: &Args, what: u8) -> Result {
-        let mut i = 0;
+        let mut i = vm.hash(vm.recv(a)).unwrap().head;
         loop {
             let h = vm.hash(vm.recv(a)).unwrap();
             if i >= h.entries.len() {
@@ -946,13 +1096,10 @@ pub fn define(vm: &mut Vm) {
         let hashes: Vec<u64> = vm.hash(h).unwrap().entries.iter().map(|e| if e.0 == Value::UNDEF { 0 } else { vm.identity_hash(e.0) }).collect();
         let rh = vm.hash_mut(h);
         rh.identity = true;
-        rh.index.clear();
-        for (i, (e, kh)) in rh.entries.iter_mut().zip(hashes).enumerate() {
-            if e.0 != Value::UNDEF {
-                e.2 = kh;
-                rh.index.entry(kh).or_default().push(i as u32);
-            }
+        for (e, kh) in rh.entries.iter_mut().zip(hashes) {
+            e.2 = kh;
         }
+        rh.make_index();
         Ok(h)
     });
     vm.def(class, "compare_by_identity?", 0, |vm, a| Ok(Value::bool(vm.hash(vm.recv(&a)).unwrap().identity)));
