@@ -1,0 +1,16 @@
+Binding
+"Broken pipe"
+"Broken pipe @ f - m"
+"Broken pipe"
+"Unknown error 99999 @ f - m"
+"Unknown error 99999"
+[IOError, "not opened for reading"]
+[IOError, "closed stream"]
+[false, "\x00"]
+[IOError, "closed stream"]
+false
+1
+true
+5
+true
+29000

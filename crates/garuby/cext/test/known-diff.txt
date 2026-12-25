@@ -115,3 +115,33 @@ zlib again_16_half_read: the words name UTF-16BE, not UTF-16 (docs/cext.md 7)
 zlib again_16_lone_low: the words name UTF-16LE (docs/cext.md 7)
 zlib again_32_big: the words name UTF-32BE (docs/cext.md 7)
 zlib again_16_replace: UTF-16 without a mark raises, also with invalid: :replace (docs/cext.md 7)
+# stage 3b (socket)
+addr ai_marshal: no Marshal
+conn sock_tcp_opts: Socket.tcp to a name makes a Thread for each address family (docs/todo.md)
+conn sock_tcp_refused: as above
+block thread_recv: no Thread yet (docs/todo.md)
+block thread_recvmsg: no Thread yet (docs/todo.md)
+block thread_accept: no Thread yet (docs/todo.md)
+block thread_send: no Thread yet (docs/todo.md)
+block thread_close: no Thread yet (docs/todo.md)
+# own: a method of garuby's core that is written in Ruby calls another by its name, which the program may have replaced
+own time_new: Rational
+own time_nano: Rational
+own time_num: Time#localtime
+own time_utc: Rational
+own time_9: Rational, Time#localtime
+own enc_chr: Encoding.find
+own enc_obj_file: what IO#external_encoding asks
+own str_enc: Encoding.find, Encoding#name
+own str_conv: Encoding.find, Encoding#name
+own st_new: Struct.members
+own st_mem: Struct.members
+own io_open: Encoding.default_internal, String#encoding
+own io_desc_class: CRuby makes a T_FILE whose class is String
+own fds after no object was made: as above
+# rv2: the review of socket (rb_io_t, rb_io_*, rb_wait_for_single_fd; 2026-12-25)
+rv2 sel closed: a descriptor that is not open is EBADF at once (CRuby waits, and says it is ready)
+rv2 big fd: no Process.setrlimit (docs/todo.md)
+rv2 opend class bad: CRuby makes a T_FILE whose class is Integer
+rv2 opend class bad e: as above
+rv2 setpath: IO#path is a String of its own each time

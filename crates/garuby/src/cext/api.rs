@@ -132,10 +132,17 @@ api! {
         })
     }
     // The method `id` that the core's class `c` has in garuby, whatever `recv`'s class or the
-    // program put in its place: what `rb_str_append` and the like are.
-    fn core(c: Word, recv: Word, id: Word, argc: i64, argv: Words) -> Word {
+    // program put in its place: what `rb_str_append` and the like are.  `blk`: 0 none, else a Proc.
+    fn core(c: Word, recv: Word, id: Word, argc: i64, argv: Words, blk: Word, kw: i32) -> Word {
         may_raise(|vm, a| {
             let c = class_arg(vm, c)?;
+            // (a file of the core that is read at its first use: first)
+            vm.settle_own(c, sym(id), a.top())?;
+            if core_method(vm, c, sym(id)).is_none() {
+                for k in vm.ancestors(c) {
+                    vm.settle_own(k, sym(id), a.top())?;
+                }
+            }
             let kind = match c {
                 ClassId::STRING => Some(HeapKind::String),
                 ClassId::ARRAY => Some(HeapKind::Array),
@@ -148,8 +155,10 @@ api! {
             }
             let args = call_values(vm, argv, argc);
             match core_method(vm, c, sym(id)) {
-                Some(m) => vm.call(m, v, &args, NO_BLOCK, a.top()),
-                None => vm.send(v, sym(id), &args, a.top()),
+                Some(m) if blk == 0 => vm.call_kw(m, v, &args, NO_BLOCK, kw != 0, a.top()),
+                Some(m) => vm.call_with_proc(m, v, &args, value(vm, blk), kw != 0, a.top()),
+                None if blk == 0 => vm.send_as(v, sym(id), &args, NO_BLOCK, kw != 0, false, a.top()),
+                None => vm.send_with_proc(v, sym(id), &args, value(vm, blk), kw != 0, false, a.top()),
             }
         })
     }
@@ -789,6 +798,30 @@ api! {
     fn io(w: Word, what: i32) -> i64 {
         let vm = ffi::vm();
         crate::io::for_c(vm, value(vm, w), what).unwrap_or(-2)
+    }
+    // What C wrote in its copy of an IO: `io::from_c`.
+    fn io_set(w: Word, what: i32, n: i64) {
+        let vm = ffi::vm();
+        let v = value(vm, w);
+        crate::io::from_c(vm, v, what, n);
+    }
+    fn io_set_path(w: Word, path: Word) {
+        let vm = ffi::vm();
+        let p = vm.string_bytes(value(vm, path)).map(<[u8]>::to_vec);
+        let v = value(vm, w);
+        crate::io::set_path_from_c(vm, v, p);
+    }
+    // 0: the path (or nil), 1: what is read ahead.
+    fn io_string(w: Word, what: i32) -> Word {
+        let vm = ffi::vm();
+        let v = value(vm, w);
+        let s = crate::io::string_for_c(vm, v, what);
+        word(vm, s)
+    }
+    // Waits for `n` pairs (descriptor, events), for at most `usec` (-1: for ever): an Array of what is there, or nil.
+    fn poll(p: Words, n: i64, usec: i64) -> Word {
+        let fds = ffi::words(p, 2 * n).chunks(2).map(|p| crate::signal_os::PollFd::new(Value::from_raw(p[0]).as_fixnum() as i32, Value::from_raw(p[1]).as_fixnum() as i16)).collect();
+        may_raise(|vm, a| crate::io::poll_for_c(vm, fds, usec, a.top()))
     }
 
     // `n` bytes more from malloc for extensions.  Not a GC point.
