@@ -1558,9 +1558,11 @@ require_relative 'refine_mix'
 require_relative 'args_mix'
 require_relative 'kw_mix'
 require_relative 'imm_mix'
+require_relative 'hash_mix'
 require_relative 'super_mix'
 require_relative 'strings_mix'
 require_relative 'regexp_mix'
+require_relative 'def_mix'
 require_relative 'focus'
 
 if $PROGRAM_NAME == __FILE__

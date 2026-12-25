@@ -1,0 +1,114 @@
+nil replace: "TypeError: can't convert C into Hash (C#to_hash gives nil)"
+nil merge: "TypeError: can't convert C into Hash (C#to_hash gives nil)"
+nil update: "TypeError: can't convert C into Hash (C#to_hash gives nil)"
+nil merge!: "TypeError: can't convert C into Hash (C#to_hash gives nil)"
+nil ==: [false, {a: 1}, nil]
+nil <=: "TypeError: can't convert C into Hash (C#to_hash gives nil)"
+nil <: "TypeError: can't convert C into Hash (C#to_hash gives nil)"
+nil >=: "TypeError: can't convert C into Hash (C#to_hash gives nil)"
+nil >: "TypeError: can't convert C into Hash (C#to_hash gives nil)"
+nil eql?: [false, {a: 1}, nil]
+nil Hash[]: "ArgumentError: odd number of arguments for Hash"
+nil tally: "TypeError: can't convert C into Hash (C#to_hash gives nil)"
+nil transform_keys!: "TypeError: can't convert C into Hash (C#to_hash gives nil)"
+1 replace: "TypeError: can't convert C into Hash (C#to_hash gives Integer)"
+1 merge: "TypeError: can't convert C into Hash (C#to_hash gives Integer)"
+1 update: "TypeError: can't convert C into Hash (C#to_hash gives Integer)"
+1 merge!: "TypeError: can't convert C into Hash (C#to_hash gives Integer)"
+1 ==: [false, {a: 1}, nil]
+1 <=: "TypeError: can't convert C into Hash (C#to_hash gives Integer)"
+1 <: "TypeError: can't convert C into Hash (C#to_hash gives Integer)"
+1 >=: "TypeError: can't convert C into Hash (C#to_hash gives Integer)"
+1 >: "TypeError: can't convert C into Hash (C#to_hash gives Integer)"
+1 eql?: [false, {a: 1}, nil]
+1 Hash[]: "TypeError: can't convert C into Hash (C#to_hash gives Integer)"
+1 tally: "TypeError: can't convert C into Hash (C#to_hash gives Integer)"
+1 transform_keys!: "TypeError: can't convert C into Hash (C#to_hash gives Integer)"
+"x" replace: "TypeError: can't convert C into Hash (C#to_hash gives String)"
+"x" merge: "TypeError: can't convert C into Hash (C#to_hash gives String)"
+"x" update: "TypeError: can't convert C into Hash (C#to_hash gives String)"
+"x" merge!: "TypeError: can't convert C into Hash (C#to_hash gives String)"
+"x" ==: [false, {a: 1}, nil]
+"x" <=: "TypeError: can't convert C into Hash (C#to_hash gives String)"
+"x" <: "TypeError: can't convert C into Hash (C#to_hash gives String)"
+"x" >=: "TypeError: can't convert C into Hash (C#to_hash gives String)"
+"x" >: "TypeError: can't convert C into Hash (C#to_hash gives String)"
+"x" eql?: [false, {a: 1}, nil]
+"x" Hash[]: "TypeError: can't convert C into Hash (C#to_hash gives String)"
+"x" tally: "TypeError: can't convert C into Hash (C#to_hash gives String)"
+"x" transform_keys!: "TypeError: can't convert C into Hash (C#to_hash gives String)"
+[1] replace: "TypeError: can't convert C into Hash (C#to_hash gives Array)"
+[1] merge: "TypeError: can't convert C into Hash (C#to_hash gives Array)"
+[1] update: "TypeError: can't convert C into Hash (C#to_hash gives Array)"
+[1] merge!: "TypeError: can't convert C into Hash (C#to_hash gives Array)"
+[1] ==: [false, {a: 1}, nil]
+[1] <=: "TypeError: can't convert C into Hash (C#to_hash gives Array)"
+[1] <: "TypeError: can't convert C into Hash (C#to_hash gives Array)"
+[1] >=: "TypeError: can't convert C into Hash (C#to_hash gives Array)"
+[1] >: "TypeError: can't convert C into Hash (C#to_hash gives Array)"
+[1] eql?: [false, {a: 1}, nil]
+[1] Hash[]: "TypeError: can't convert C into Hash (C#to_hash gives Array)"
+[1] tally: "TypeError: can't convert C into Hash (C#to_hash gives Array)"
+[1] transform_keys!: "TypeError: can't convert C into Hash (C#to_hash gives Array)"
+{b: 2} replace: [{b: 2}, {b: 2}, nil]
+{b: 2} merge: [{a: 1, b: 2}, {a: 1}, nil]
+{b: 2} update: [{a: 1, b: 2}, {a: 1, b: 2}, nil]
+{b: 2} merge!: [{a: 1, b: 2}, {a: 1, b: 2}, nil]
+{b: 2} ==: [false, {a: 1}, nil]
+{b: 2} <=: [false, {a: 1}, nil]
+{b: 2} <: [false, {a: 1}, nil]
+{b: 2} >=: [false, {a: 1}, nil]
+{b: 2} >: [false, {a: 1}, nil]
+{b: 2} eql?: [false, {a: 1}, nil]
+{b: 2} Hash[]: {b: 2}
+{b: 2} tally: {b: 2, 1 => 1}
+{b: 2, 1 => 1} transform_keys!: {a: 1}
+{c: 3} replace: [{c: 3}, {c: 3}, 5]
+{c: 3} merge: [{a: 1, c: 3}, {a: 1}, nil]
+{c: 3} update: [{a: 1, c: 3}, {a: 1, c: 3}, nil]
+{c: 3} merge!: [{a: 1, c: 3}, {a: 1, c: 3}, nil]
+{c: 3} ==: [false, {a: 1}, nil]
+{c: 3} <=: [false, {a: 1}, nil]
+{c: 3} <: [false, {a: 1}, nil]
+{c: 3} >=: [false, {a: 1}, nil]
+{c: 3} >: [false, {a: 1}, nil]
+{c: 3} eql?: [false, {a: 1}, nil]
+{c: 3} Hash[]: {c: 3}
+{c: 3} tally: {c: 3, 1 => 1}
+{c: 3, 1 => 1} transform_keys!: {a: 1}
+{} replace: [{}, {}, 6]
+{} merge: [{a: 1}, {a: 1}, nil]
+{} update: [{a: 1}, {a: 1}, nil]
+{} merge!: [{a: 1}, {a: 1}, nil]
+{} ==: [false, {a: 1}, nil]
+{} <=: [false, {a: 1}, nil]
+{} <: [false, {a: 1}, nil]
+{} >=: [true, {a: 1}, nil]
+{} >: [true, {a: 1}, nil]
+{} eql?: [false, {a: 1}, nil]
+{} Hash[]: {}
+{} tally: {1 => 1}
+{1 => 1} transform_keys!: {a: 1}
+replace freezes: [FrozenError, {a: 1}]
+replace raises: ["no", {a: 1}]
+replace clears: {b: 1}
+replace self: {a: 1}
+replace in each: "RuntimeError: can't replace hash during iteration"
+update freezes: [FrozenError, {a: 1}]
+update raises: ["no", {a: 1}]
+update clears: {b: 1}
+update self: {a: 1}
+update in each: "RuntimeError: can't add a new key into hash during iteration"
+replace, own default: [{a: 1}, nil]
+Array eql? clear 0: [false, 0, 3]
+Array eql? clear 1: [false, 3, 0]
+Array eql? pop 0: [false, 2, 3]
+Array eql? pop 1: [false, 3, 2]
+Array eql? push 0: [false, 4, 3]
+Array eql? push 1: [false, 3, 4]
+Array == clear 0: [false, 0, 3]
+Array == clear 1: [false, 3, 0]
+Array == pop 0: [false, 2, 3]
+Array == pop 1: [false, 3, 2]
+Array == push 0: [false, 4, 3]
+Array == push 1: [false, 3, 4]

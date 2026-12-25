@@ -11,6 +11,8 @@ impl BitSet {
     pub fn insert(&mut self, i: usize) { self.words[i / 64] |= 1 << (i % 64); }
     pub fn remove(&mut self, i: usize) { self.words[i / 64] &= !(1 << (i % 64)); }
     pub fn contains(&self, i: usize) -> bool { self.words[i / 64] & (1 << (i % 64)) != 0 }
+    pub fn clear(&mut self) { self.words.fill(0); }
+    pub fn copy_from(&mut self, o: &BitSet) { self.words.copy_from_slice(&o.words); }
     /// Returns whether `self` changed.
     pub fn union_with(&mut self, o: &BitSet) -> bool {
         let mut changed = false;

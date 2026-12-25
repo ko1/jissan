@@ -52,7 +52,7 @@ pub type FxMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<FxHasher>>;
 /// `FxHasher` for the names: its low bits, which choose the bucket, know only the first bytes of
 /// each word, and names often differ in the others (`a1b`, `a2b`, ..).
 #[derive(Default, Clone, Copy)]
-struct NameHasher(FxHasher);
+pub struct NameHasher(FxHasher);
 
 impl std::hash::Hasher for NameHasher {
     #[inline]
@@ -561,6 +561,8 @@ pub enum Insn {
     GetGlobal(Value, Sym),
     /// The Regexp literal of that number: the same object each time (made at the first).
     GetRegexp(Value, u32),
+    /// A new Array of the immediates of that long literal (`compile::immediate`).
+    DupArray(Value, u32),
     /// `$1` and on: that group of the last match (YARV's `getspecial`).
     GetSpecial(Value, u32),
     SetGlobal(Sym, Value),
@@ -586,7 +588,7 @@ impl Insn {
 impl Inst for Insn {
     fn def(&self) -> Option<Value> {
         match *self {
-            Lit(d, _) | Binary { dst: d, .. } | Not { dst: d, .. } | Send { dst: d, .. } | DefineClass { dst: d, .. } | GetConstant(d, _) | GetGlobal(d, _) | GetRegexp(d, _) | GetSpecial(d, _) => Some(d),
+            Lit(d, _) | Binary { dst: d, .. } | Not { dst: d, .. } | Send { dst: d, .. } | DefineClass { dst: d, .. } | GetConstant(d, _) | GetGlobal(d, _) | GetRegexp(d, _) | DupArray(d, _) | GetSpecial(d, _) => Some(d),
             GetConstantFrom(d, ..) | SingletonClass { dst: d, .. } => Some(d),
             InvokeBlock(d, ..) | BlockGiven { dst: d, .. } | Size { dst: d, .. } | Defined { dst: d, .. } | GetLocal(d, ..) | ArgumentMissing(d, _) | Super { dst: d, .. } | CheckMatch { dst: d, .. } => Some(d),
             NewEnv(d, ..) | OuterEnv(d) | BlockProc(d) | NewLambda(d, ..) => Some(d),
@@ -597,7 +599,7 @@ impl Inst for Insn {
     }
     fn def_mut(&mut self) -> Option<&mut Value> {
         match self {
-            Lit(d, _) | Binary { dst: d, .. } | Not { dst: d, .. } | Send { dst: d, .. } | DefineClass { dst: d, .. } | GetConstant(d, _) | GetGlobal(d, _) | GetRegexp(d, _) | GetSpecial(d, _) => Some(d),
+            Lit(d, _) | Binary { dst: d, .. } | Not { dst: d, .. } | Send { dst: d, .. } | DefineClass { dst: d, .. } | GetConstant(d, _) | GetGlobal(d, _) | GetRegexp(d, _) | DupArray(d, _) | GetSpecial(d, _) => Some(d),
             GetConstantFrom(d, ..) | SingletonClass { dst: d, .. } => Some(d),
             InvokeBlock(d, ..) | BlockGiven { dst: d, .. } | Size { dst: d, .. } | Defined { dst: d, .. } | GetLocal(d, ..) | ArgumentMissing(d, _) | Super { dst: d, .. } | CheckMatch { dst: d, .. } => Some(d),
             NewEnv(d, ..) | OuterEnv(d) | BlockProc(d) | NewLambda(d, ..) => Some(d),
@@ -647,7 +649,7 @@ impl Inst for Insn {
             Not { recv: v, .. } | BlockGiven { recv: v, .. } | Size { recv: v, .. } | Defined { recv: v, .. } | DefineSingletonMethod { obj: v, .. } | SetConstant(_, v) | SetGlobal(_, v) | Raise(v) | UndefMethod(v) => f(v),
             Break(v) | NonlocalReturn(v) | ArgumentMissing(_, v) | ToS(_, v) | ToSRefined(_, v) | Intern(_, v) | SetInstanceVariable(_, v) | SetClassVariable(_, v) => f(v),
             SplatArray(_, v, _) | SplatHash(_, v, _) | ToArray(_, v) | ArrayElement(_, v, _) | ArrayRest(_, v, ..) | ArrayPost(_, v, ..) => f(v),
-            Lit(..) | DefineMethod { .. } | SetMethodAlias(..) | GetConstant(..) | GetGlobal(..) | GetRegexp(..) | GetSpecial(..) | InvokeBlock(..) | Super { .. } | OuterEnv(_) | BlockProc(_) | CheckInts(_) => {}
+            Lit(..) | DefineMethod { .. } | SetMethodAlias(..) | GetConstant(..) | GetGlobal(..) | GetRegexp(..) | DupArray(..) | GetSpecial(..) | InvokeBlock(..) | Super { .. } | OuterEnv(_) | BlockProc(_) | CheckInts(_) => {}
             NewString(..) | ConcatStrings(..) | GetInstanceVariable(..) | GetClassVariable(..) | NewArray(..) | NewHash(..) => {}
         }
     }
@@ -663,7 +665,7 @@ impl Inst for Insn {
             _ => None,
         }
     }
-    fn can_raise(&self) -> bool { !matches!(self, Lit(..) | Defined { .. } | GetLocal(..) | SetLocal(..) | OuterEnv(_) | BlockProc(_) | ArgumentMissing(..) | NewString(..) | GetInstanceVariable(..) | NewArray(..) | ConcatArray(..) | ArrayElement(..) | ArrayRest(..) | ArrayPost(..)) }
+    fn can_raise(&self) -> bool { !matches!(self, Lit(..) | Defined { .. } | GetLocal(..) | SetLocal(..) | OuterEnv(_) | BlockProc(_) | ArgumentMissing(..) | NewString(..) | GetInstanceVariable(..) | NewArray(..) | DupArray(..) | ConcatArray(..) | ArrayElement(..) | ArrayRest(..) | ArrayPost(..)) }
     fn print(&self, pool: &[Value], f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
             Lit(d, v) => write!(f, "{d} = lit {}", v.literal_inspect()),
@@ -736,6 +738,7 @@ impl Inst for Insn {
             SetConstantIn(scope, name, v) => write!(f, "set_constant_in {scope}, :{}, {v}", name.name()),
             GetGlobal(d, name) => write!(f, "{d} = get_global :{}", name.name()),
             GetRegexp(d, i) => write!(f, "{d} = get_regexp regexp{i}"),
+            DupArray(d, i) => write!(f, "{d} = dup_array array{i}"),
             GetSpecial(d, k) => write!(f, "{d} = get_special {k}"),
             SetGlobal(name, v) => write!(f, "set_global :{}, {v}", name.name()),
             Raise(v) => write!(f, "raise {v}"),

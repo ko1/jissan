@@ -193,8 +193,8 @@ fn takes(inst: &Kassan, uses: &[Value], bits: &dyn Fn(Value) -> Option<u64>) -> 
 /// Splices the clone `ck` of the callee `c` for the `Call` at instruction `at` of block `bi`.
 /// `root`: `k` is the function compiled, not a clone itself; its `Bail`s become `Finish`es,
 /// and an entry of a clone with one is counted by this counter.  Err: why it cannot be; `k` is
-/// as it was.
-pub fn splice(k: &mut Kfunc, bi: usize, at: usize, c: &Callee, ck: &Kfunc, root: Option<u32>) -> Result<(), &'static str> {
+/// as it was.  `held`: a variable of the program has the call's value: it is made though nothing reads it.
+pub fn splice(k: &mut Kfunc, bi: usize, at: usize, c: &Callee, ck: &Kfunc, root: Option<u32>, held: bool) -> Result<(), &'static str> {
     let Kassan::Call { dst, call, uses, state, .. } = k.f.blocks[bi].insts[at] else { unreachable!("not a call") };
     let mut args: Vec<Value> = uses.get(&k.f.pool).to_vec();
     // `self` of the frame that calls, whose blocks see it.
@@ -316,7 +316,7 @@ pub fn splice(k: &mut Kfunc, bi: usize, at: usize, c: &Callee, ck: &Kfunc, root:
         (Snap { pc: s.pc, frames, entries }, out)
     };
 
-    let read = {
+    let read = held && k.reg[dst.index()] != NO_REG || {
         let mut n = 0;
         for b in &k.f.blocks {
             b.insts.iter().for_each(|i| k.f.inst_uses(i, &mut |v| n += (v == dst) as u32));

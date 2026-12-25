@@ -686,9 +686,26 @@ impl<'p> Vm<'p> {
         if let Some(&c) = t.func_copies.get(&f.0) {
             return c;
         }
-        let Some(u) = self.unit_of(f) else { return f };
+        if self.unit_of(f).is_none() {
+            return f;
+        }
+        // The copy shares the Regexp literals, the `/#{x}/o` and the `END`s of the original: all of it is compiled first.
+        let mut todo = vec![f];
+        while let Some(f) = todo.pop() {
+            if self.codes[f.0 as usize].is_deferred() {
+                let _ = self.compile_deferred(f);
+            }
+            let home = self.home(f);
+            let u = self.unit_of(home).expect("a function has its unit");
+            todo.extend(crate::compile::functions_in(&u.funcs[(home.0 - u.first_func) as usize]));
+        }
         let file = self.files.len() as u32;
-        let unit: &'static _ = Box::leak(Box::new(crate::compile::refined_copy(&mut self.compile, u, f, file)));
+        let (compile, units, homes) = (&mut self.compile, &self.units, &self.homes);
+        let of = |f: FuncId| {
+            let home = homes.get(&f.0).copied().unwrap_or(f);
+            (units[units.partition_point(|u| u.first_func <= home.0) - 1], home)
+        };
+        let unit: &'static _ = Box::leak(Box::new(crate::compile::refined_copy(compile, &of, f, file)));
         self.add_unit(unit);
         self.refine_mut().func_copies.insert(f.0, unit.main);
         if self.r2k_funcs.contains(&f.0) {

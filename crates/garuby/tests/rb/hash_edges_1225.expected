@@ -1,0 +1,381 @@
+[7, 4, 4, 4, 6, 4, 7, 8, 1, 5]
+[0, :again]
+true
+:y
+[0, :s1, 4]
+6
+true
+true
+[8, 5, 5, 5, 7, 4, 8, 9, 1, 6]
+[0, :again]
+true
+:y
+[0, :s1, 4]
+7
+true
+true
+[9, 6, 6, 6, 8, 5, 9, 10, 1, 7]
+[0, :again]
+true
+:y
+[0, :s1, 4]
+8
+true
+true
+[10, 6, 6, 6, 9, 5, 10, 11, 1, 8]
+[0, :again]
+true
+:y
+[0, :s1, 4]
+8
+true
+true
+[16, 10, 10, 10, 15, 8, 16, 17, 1, 14]
+[0, :again]
+true
+:y
+[0, :s1, 4]
+12
+true
+true
+[17, 11, 11, 11, 16, 9, 17, 18, 1, 15]
+[0, :again]
+true
+:y
+[0, :s1, 4]
+13
+true
+true
+11
+1
+1
+nil
+2
+3
+4
+5
+6
+7
+nil
+8
+false
+9
+10
+11
+10
+11
+1
+false
+false
+11
+1
+1
+nil
+2
+3
+4
+5
+6
+7
+nil
+8
+false
+9
+10
+11
+10
+11
+1
+false
+false
+1
+nil
+"key"
+true
+false
+true
+"key!"
+3
+4
+5
+6
+nil
+6
+7
+true
+false
+true
+1
+nil
+"key"
+true
+false
+true
+"key!"
+3
+4
+5
+6
+nil
+6
+7
+true
+false
+true
+[RuntimeError, "can't add a new key into hash during iteration"]
+3
+1
+nil
+nil
+:new
+2
+[RuntimeError, "rehash during iteration"]
+[RuntimeError, "compare_by_identity during iteration"]
+{}
+{}
+3
+1
+[RuntimeError, "x"]
+1
+2
+5
+1
+3
+[RuntimeError, "y"]
+1
+3
+[RuntimeError, "can't add a new key into hash during iteration"]
+false
+[RuntimeError, "can't add a new key into hash during iteration"]
+7
+1
+nil
+nil
+:new
+2
+[RuntimeError, "rehash during iteration"]
+[RuntimeError, "compare_by_identity during iteration"]
+{}
+{}
+3
+1
+[RuntimeError, "x"]
+1
+2
+5
+1
+3
+[RuntimeError, "y"]
+1
+3
+[RuntimeError, "can't add a new key into hash during iteration"]
+false
+[RuntimeError, "can't add a new key into hash during iteration"]
+8
+1
+nil
+nil
+:new
+2
+[RuntimeError, "rehash during iteration"]
+[RuntimeError, "compare_by_identity during iteration"]
+{}
+{}
+3
+1
+[RuntimeError, "x"]
+1
+2
+5
+1
+3
+[RuntimeError, "y"]
+1
+3
+[RuntimeError, "can't add a new key into hash during iteration"]
+false
+[RuntimeError, "can't add a new key into hash during iteration"]
+19
+1
+nil
+nil
+:new
+2
+[RuntimeError, "rehash during iteration"]
+[RuntimeError, "compare_by_identity during iteration"]
+{}
+{}
+3
+1
+[RuntimeError, "x"]
+1
+2
+5
+1
+3
+[RuntimeError, "y"]
+1
+3
+[RuntimeError, "can't add a new key into hash during iteration"]
+false
+2
+nil
+1
+2
+21
+[RuntimeError, "hash"]
+[RuntimeError, "set"]
+21
+2
+5
+5
+1
+1
+true
+20
+1
+20
+:set
+:set
+O1
+1
+2
+nil
+1
+2
+21
+[RuntimeError, "hash"]
+[RuntimeError, "set"]
+21
+2
+5
+5
+1
+1
+true
+20
+1
+20
+:set
+:set
+O1
+1
+2
+nil
+1
+2
+21
+[RuntimeError, "hash"]
+[RuntimeError, "set"]
+21
+2
+5
+5
+1
+1
+true
+20
+1
+20
+:set
+:set
+O1
+1
+2
+nil
+1
+2
+21
+[RuntimeError, "hash"]
+[RuntimeError, "set"]
+21
+2
+5
+5
+1
+1
+true
+20
+1
+20
+:set
+:set
+O1
+1
+102334155
+39
+[2, 3, 4]
+13
+{}
+{a: 12}
+[RuntimeError, "can't add a new key into hash during iteration"]
+true
+nil
+2000
+12
+true
+nil
+3
+11
+4
+11
+11
+14
+nil
+1
+8
+true
+true
+true
+1
+{a: 1, c: 1.0}
+nil
+{a: 1, c: 1.0}
+true
+false
+true
+true
+true
+{a: 1}
+nil
+Enumerator
+1
+"#<Enumerator: {a: 1}:filter!>"
+"wrong number of arguments (given 0, expected 1)"
+[[Hash, 0, []], [Hash, 0, []], [Hash, 0, []], [Hash, 1, [[:req]]], [Hash, 1, [[:req]]]]
+[:select, true, nil, 5]
+[:filter, true, nil, 5]
+[:reject, true, nil, 0]
+[:to_h, true, 3, 5]
+[:merge, true, 3, 5]
+[:except, true, nil, 5]
+[:slice, true, nil, 1]
+[:compact, true, 3, 5]
+[:transform_values, true, nil, 5]
+[:transform_keys, false, nil, 5]
+[:invert, false, nil, 5]
+[:dup, true, 3, 5]
+[:clone, true, 3, 5]
+[:group_by, false, nil, 5]
+[:rehash, true, 3, 5]
+[:each_with_object, false, nil, 0]
+["a1", false, true, String, [], 0]
+["b1", false, true, String, [], 0]
+["c1", true, false, Su, [], 0]
+["d1", true, true, Su, [], 0]
+true
+false
+nil
+true
+true
+5
+true
+true
+["k1", 1]
+true
+true
+true
+true
+2
+false
+5

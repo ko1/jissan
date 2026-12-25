@@ -27,6 +27,7 @@ resident per run (no address-space limit: each fiber of garuby reserves 32 MiB);
 |---|---|---|
 | `interp` | none | CRuby |
 | `noopt` | `GARUBY_NO_OPT=1` | `interp` |
+| `eager`, `jit1-eager` | `GARUBY_EAGER_COMPILE=1`: each method compiled when it is read (docs/lazy-compile.md) | `interp` |
 | `jit` | `--jit` (threshold 30) | `interp` |
 | `jit3` | `--jit`, `GARUBY_JIT_THRESHOLD=3` (a profile of 2 calls) | `interp` |
 | `jit1` | `--jit`, `GARUBY_JIT_THRESHOLD=1` (no profile) | `interp` |
@@ -140,6 +141,11 @@ about in a `begin` whose `rescue` / `else` / `ensure` / `retry` reads locals tha
   caller handed on without a copy, passed 160 programs.  The `hand` form (`seed / 25 % 4 == 0`) hands on variables that
   the callee, the block argument or a later argument changes, and shows them after each call: it finds both, and found
   the marked Hash to `*rest, **nil`.  Known differences it still shows: docs/keywords.md 7 (`send` and an empty Hash).
+* `hash_mix` (alone, `seed % 25 == 23`, hash_mix.rb), 2026-12-25: Hashes under random operations with keys of many kinds;
+  some keys delete from the Hash, add so many that it is laid out anew, clear it, raise or throw when they are asked for
+  `hash`, `eql?`, `==` or `inspect` (only in steps that ask as often as CRuby does).  After each turn every key that is
+  there is looked for: without that it missed a key that was not in the index.  Left: when `hash` changes the Hash in
+  the middle of `h[k] = v` or `each`, CRuby may put a key in twice or not see the change.
 * `imm_mix` (alone, `seed % 25 == 5`, imm_mix.rb), 2026-12-25: small methods that call builtins of Integers, Floats,
   Symbols, nil and true, always or on a branch, in line in hot callers; the builtins are redefined, prepended,
   private or undefined at a turn.
@@ -147,6 +153,10 @@ about in a `begin` whose `rescue` / `else` / `ensure` / `retry` reads locals tha
   `size`, Hash keys, `sub`, `setbyte`, `force_encoding` ... on Strings of three encodings, ASCII, of
   several bytes a character, broken, empty: what a header says of a String goes from one
   operation to the next (docs/encoding.md).  `--step 25` from 16 runs this family only.
+* `def_mix` (alone, `seed % 25 == 1`, def_mix.rb), 2026-12-25: methods compiled at their first call (docs/lazy-compile.md):
+  `def` in `def`, blocks, evals and class bodies, the order of the first calls, redefinition, kept Method objects,
+  refinements and `import_methods`; the modes `eager` and `jit1-eager` are what they are compared with.  Some differ
+  from CRuby in `interp` (old differences: docs/todo.md)
 * `regexp_mix` (alone, `seed % 25 == 10`, regexp_mix.rb), 2026-12-24: hot loops of matches: literals, `/o`, `$~` and `$1`
   across calls, blocks and iterations, `case`, `gsub` and `scan` with blocks that match too, and handlers.  What a
   pattern matches is for tools/refuzz.

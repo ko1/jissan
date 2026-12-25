@@ -280,7 +280,7 @@ mod tests {
     fn the_table_is_what_the_files_define() {
         let unit = |st: &mut compile::CompileState, src: &[u8], file, path: &str| -> &'static compile::Unit {
             let pr = prism::parse(src, &prism::ParseOpts { filepath: path.as_bytes(), line: 1, scopes: vec![], main_script: false, frozen_string_literal: 0, encoding: b"" });
-            let u = compile::compile_unit(st, &pr, file, path, "<main>").unwrap_or_else(|e| panic!("{path}:{}: {}", e.line, e.msg));
+            let u = compile::compile_unit(st, pr, file, path, "<main>").unwrap_or_else(|e| panic!("{path}:{}: {}", e.line, e.msg));
             Box::leak(Box::new(u))
         };
         let run = move || {

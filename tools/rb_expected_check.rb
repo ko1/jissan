@@ -4,6 +4,7 @@
 # day each test was added; nothing else notices when CRuby changes.)  Runs every tests/rb/*.rb on the oracle,
 # the way the cargo tests run garuby (cwd = tests/rb, stdout only), and lists the files whose stdout differs.
 #   ruby tools/rb_expected_check.rb [--dir SCRATCH] [--jobs 2] [NAME..]
+# A program with the line `# (expected: not from CRuby)` is left out (CRuby does not end, or is wrong, there).
 # Writes nothing in the tree.  Exit status 1 if a file differs (or CRuby did not finish: 60 s a file).
 require 'optparse'
 require 'fileutils'
@@ -17,6 +18,7 @@ OptionParser.new do |o|
 end.parse!
 FileUtils.mkdir_p(opt[:dir])
 names = (ARGV.empty? ? Dir["#{RB}/*.rb"].map { File.basename(_1, '.rb') } : ARGV).sort
+names.reject! { File.read("#{RB}/#{_1}.rb").include?("# (expected: not from CRuby)\n") }
 q = Queue.new
 names.each { q << _1 }
 bad = {}

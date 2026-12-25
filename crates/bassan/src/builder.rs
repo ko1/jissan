@@ -12,11 +12,21 @@
 //! instruction that raised.
 
 use crate::{ArgList, Assign, Block, BlockData, Edge, Func, Inst, Term, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 /// A mutable variable of the source program (or a compiler temporary that crosses blocks).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Var(pub u32);
+
+/// For `Var`s, which are small numbers in order.
+#[derive(Default)]
+struct VarHasher(u64);
+
+impl std::hash::Hasher for VarHasher {
+    fn write(&mut self, _: &[u8]) { unreachable!("only for a Var") }
+    fn write_u32(&mut self, i: u32) { self.0 = (i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15); }
+    fn finish(&self) -> u64 { self.0 }
+}
 
 const PENDING: Value = Value(u32::MAX);
 
@@ -63,14 +73,14 @@ struct BBlock<I> {
     /// (predecessor, index of the edge in its terminator)
     preds: Vec<(Block, usize)>,
     sealed: bool,
-    defs: HashMap<Var, Value>,
+    defs: HashMap<Var, Value, std::hash::BuildHasherDefault<VarHasher>>,
     /// Parameters created while unsealed: (variable, parameter index).
     incomplete: Vec<(Var, usize)>,
 }
 
 impl<I> BBlock<I> {
     fn new() -> Self {
-        BBlock { params: Vec::new(), fixed: 0, lines: Vec::new(), insts: Vec::new(), term: None, preds: Vec::new(), sealed: false, defs: HashMap::new(), incomplete: Vec::new() }
+        BBlock { params: Vec::new(), fixed: 0, lines: Vec::new(), insts: Vec::new(), term: None, preds: Vec::new(), sealed: false, defs: HashMap::default(), incomplete: Vec::new() }
     }
 }
 
@@ -81,14 +91,15 @@ pub struct Builder<I: Inst> {
     next_value: u32,
     cur: Block,
     line: u32,
-    named_vars: HashSet<Var>,
+    /// By variable: `name_var`.
+    named_vars: Vec<bool>,
     assigns: Vec<(Block, usize, Var, Value)>,
 }
 
 impl<I: Inst> Builder<I> {
     /// Starts a function with `nparams` arguments, positioned in its (sealed) entry block.
     pub fn new(name: &str, nparams: usize) -> Self {
-        let mut b = Builder { name: name.to_string(), blocks: vec![BBlock::new()], pool: Vec::new(), next_value: 0, cur: Block(0), line: 0, named_vars: HashSet::new(), assigns: Vec::new() };
+        let mut b = Builder { name: name.to_string(), blocks: vec![BBlock::new()], pool: Vec::new(), next_value: 0, cur: Block(0), line: 0, named_vars: Vec::new(), assigns: Vec::new() };
         for _ in 0..nparams {
             let v = b.new_value();
             b.blocks[0].params.push(v);
@@ -174,10 +185,18 @@ impl<I: Inst> Builder<I> {
     }
 
     /// `var` is one of the program's: `Func::assigns` tells its values.
-    pub fn name_var(&mut self, var: Var) { self.named_vars.insert(var); }
+    pub fn name_var(&mut self, var: Var) {
+        let i = var.0 as usize;
+        if self.named_vars.len() <= i {
+            self.named_vars.resize(i + 1, false);
+        }
+        self.named_vars[i] = true;
+    }
+
+    fn is_named(&self, var: Var) -> bool { self.named_vars.get(var.0 as usize).is_some_and(|&n| n) }
 
     fn assign(&mut self, var: Var, v: Value) {
-        if !self.named_vars.contains(&var) {
+        if !self.is_named(var) {
             return;
         }
         // As early as nothing can tell: `a, b = nil, nil` writes `a` before it makes the second nil.
@@ -197,7 +216,7 @@ impl<I: Inst> Builder<I> {
 
     /// `var` is the parameter `v` where `b` is entered.
     fn enter(&mut self, b: Block, var: Var, v: Value) {
-        if self.named_vars.contains(&var) {
+        if self.is_named(var) {
             self.assigns.push((b, 0, var, v));
         }
     }

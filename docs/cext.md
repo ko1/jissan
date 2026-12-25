@@ -280,6 +280,7 @@ railsbench の `shimgate` は、骨組み 5 つ（etc・zlib・io/console・io/n
 | `apps.rb`（35 行） | net/http（keep-alive・chunked・gzip・timeout）・open-uri・`IO.select` の server・Fiber の server・TLS（自己署名、両方の側）・https・子 process と共有する socket・signal |
 | `fuzz.rb`（45 seed、手で多く） | 乱数で選んだ操作の列（review の生成器から）。半分は読み書きを 1〜4 byte に偏らせ、拡張の写しが長く生きる形にする: 先読みの長さが同じで中身が違う列は、そうしないとほとんど出ない |
 | `block.rb`（31 行） | blocking の fd・待つ間の signal・fd と memory が残らないこと |
+| `review/first.c`（41 件） | C から初めて呼ばれる Ruby の method（本体はそのとき作られる。docs/lazy-compile.md） |
 | `review/iofptr.c`（53 件）・`rv2.c`（65 件、review のもの） | `rb_io_t` の写し（10.1）: 書いた後の例外・`throw`・`break`、Ruby の側の close / reopen、2 つの Fiber、`rb_wait_for_single_fd`・`rb_thread_fd_select` ほか |
 
 違いは 2 種類だけ（`known-diff.txt`）: `Marshal` が無い、Thread が無い（名前を渡した `Socket.tcp` は address の種類ごとに Thread を作る）。

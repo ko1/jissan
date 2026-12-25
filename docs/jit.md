@@ -607,12 +607,20 @@ Things that follow:
 * a side exit that must box (stage 5) stores the heap values first, then allocates
   (`Vm::jit_exit_box`: after all the words are in the frame, and each Float is in its
   register before the next is made; docs/jit-opt.md 8);
-* **a variable of the program keeps its object** until it is assigned again (io-2; design.md 6.6, 6), also when
-  nothing reads it any more.  Its register is lent to no other value; what is left for machine code is a value that never
-  got there (a native call's): each such value is stored once, where it is made (`stays`, lower.rs), unless it is no
-    reference for sure or nothing in the body collects.  An inlined callee has no frame until an exit or a `Finish` makes
-  it: its snapshots, and `After` for the frames under it, name what its variables have there too (`held::at_points`),
-  with a parameter where two ways bring different values (`held::joined`, for clones only);
+* **a variable of the program keeps its object** until it is assigned again or its frame ends, as in CRuby (io-2;
+  design.md 6.6, 6), also when nothing reads it any more.  Who sees to it in machine code, by where the variable is:
+  1. *of the function compiled* (and of a loop's own body): its register, which is lent to no other value.  What is left for
+     machine code is a value that never got there (a native call's, a callee's in line): it is stored once, where it is
+     made (`stays`, lower.rs), unless it is no reference for sure or nothing in the body collects;
+  2. *of a callee in line, at any depth*: it has no frame while the clone runs, and nothing collects then.  A collection
+     comes only once its frame is made, by an exit or a `Finish`, from a snapshot; and each snapshot of a clone (and
+     `After`, for the frames under it) names what its variables have there, read or not (`held::at_points`), with a
+     parameter where two ways bring different values (`held::joined`).  So the roots and what the interpreter goes on with
+     are one list;
+  3. *where the two meet*, a call that `splice` replaces by its callee: the value goes on to the rest of the caller if
+     something reads it, which in a clone a snapshot of 2 does, or if a variable of the function compiled has it (`held`
+     of `splice`), which nothing in the KASSAN says.  Until 2026-12-25 only the first: 1 had no value to store.
+  Arguments and block parameters are variables of the callee; a value that waits for the operands after it is live.
 * **liveness-based root maps** (design.md 7.3, docs/gc.md "Not yet") are an optimization on
   top, for the interpreter as much as for the JIT: with a map (pc -> live registers) per call
   site, frames need no nil-fill (6 of 52.5 instructions in the model; 8 fixed stores in

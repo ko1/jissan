@@ -550,7 +550,7 @@ fn kernel(vm: &mut Vm) {
     });
     vm.def(kernel, "hash", 0, |vm, a| {
         // Array#hash itself is not the recursion-checked walk: its elements are (CRuby's rb_ary_hash).
-        let h = if vm.array(vm.recv(&a)).is_some() { vm.array_hash(vm.recv(&a), a.top())? } else { vm.key_hash(vm.recv(&a), a.top())? };
+        let h = if vm.array(vm.recv(&a)).is_some() { vm.array_hash(vm.recv(&a), a.top())? } else { vm.key_hash_as::<true>(vm.recv(&a), a.top())? };
         Ok(Value::fixnum((h >> 2) as i64).unwrap())
     });
     let object_id: Builtin = |vm, a| {
@@ -2462,7 +2462,7 @@ fn backtrace_location(vm: &mut Vm) {
     // `Thread.current[:k]`: fiber-local storage of the one (main) thread, in a Hash kept in a global.
     vm.def(tsc, "current", 0, |vm, a| {
         let Kind::Class(thread) = vm.recv(&a).kind() else { unreachable!() };
-        let cur = intern("$__thread_current");
+        let [cur, locals] = vm.thread_syms;
         let t = vm.global(cur);
         if t != Value::NIL {
             return Ok(t);
@@ -2473,17 +2473,17 @@ fn backtrace_location(vm: &mut Vm) {
         // The collector moves objects: `t` is read again from the global after the allocation.
         let h = vm.new_hash();
         let t = vm.global(cur);
-        vm.set_ivar(t, intern("@__locals"), h)?;
+        vm.set_ivar(t, locals, h)?;
         Ok(t)
     });
     vm.def(thread, "[]", 1, |vm, a| {
         let k = Value::symbol(vm.name_arg(&a, 0)?);
-        let h = vm.get_ivar(vm.recv(&a), intern("@__locals"));
+        let h = vm.get_ivar(vm.recv(&a), vm.thread_syms[1]);
         Ok(vm.hash_get(h, k, a.top())?.unwrap_or(Value::NIL))
     });
     vm.def(thread, "[]=", 2, |vm, a| {
         let k = Value::symbol(vm.name_arg(&a, 0)?);
-        let (v, h) = (vm.arg(&a, 1), vm.get_ivar(vm.recv(&a), intern("@__locals")));
+        let (v, h) = (vm.arg(&a, 1), vm.get_ivar(vm.recv(&a), vm.thread_syms[1]));
         vm.hash_set(h, k, v, a.top())?;
         Ok(vm.arg(&a, 1))
     });
