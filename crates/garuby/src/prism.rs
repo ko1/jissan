@@ -33,11 +33,15 @@ pub struct Deferred { pub at: u32, pub regexps: bool }
 #[derive(Clone, Copy)]
 pub enum Defer<'a> {
     None,
-    /// In the source (it tells what a body may have); it has a `retry`, a `%r`.
-    Of(&'a [u8], bool, bool),
+    /// In the source (it tells what a body may have), and what it has.
+    Of(&'a [u8], Words),
     /// In the body of the one at `.0`, which was itself passed over and is read now: what a body has was looked for then.
     Inner(usize),
 }
+
+/// The words of a source that are looked for again in each body.
+#[derive(Clone, Copy)]
+pub struct Words { retry: bool, yields: bool, percent: bool }
 
 pub struct Reader<'a> { pub buf: &'a [u8], pub pos: usize, defer: Defer<'a>, any: bool }
 
@@ -51,13 +55,13 @@ impl<'a> Reader<'a> {
             Defer::None => return None,
             Defer::Inner(at) if at == start => return None,
             Defer::Inner(_) => false,
-            Defer::Of(src, retry, percent) => {
+            Defer::Of(src, words) => {
                 let text = src.get(loc.start as usize..)?.get(..loc.len as usize)?;
-                // (a SyntaxError of ours, not prism's)
-                if retry && has(text, "retry") {
+                // (a SyntaxError of the compiler's, not prism's: `retry` in a block, `class << x; yield; end` in an eval)
+                if words.retry && has(text, "retry") || words.yields && has(text, "yield") && has(text, "<<") && has(text, "class") {
                     return None;
                 }
-                text.contains(&b'/') || percent && has(text, "%r")
+                text.contains(&b'/') || words.percent && has(text, "%r")
             }
         };
         let end = self.pos + self.u32le() as usize;
@@ -317,7 +321,7 @@ pub fn read_serialized(bytes: Vec<u8>, defer: Option<&[u8]>) -> ParseResult {
     if let Some(src) = defer
         && !(has(src, "using") && names_using(&bytes, &p, r.pos))
     {
-        r.defer = Defer::Of(src, has(src, "retry"), has(src, "%r"));
+        r.defer = Defer::Of(src, Words { retry: has(src, "retry"), yields: has(src, "yield"), percent: has(src, "%r") });
     }
     let root = r.node();
     let deferred = r.any;

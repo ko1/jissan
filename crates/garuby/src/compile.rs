@@ -270,7 +270,8 @@ pub fn compile_unit(st: &mut CompileState, pr: ParseResult, file: u32, path: &st
     let main = c.new_func();
     let r = c.function(main, label, Scope::Method, 0, Definee::Object, &[], locals, Some(statements), false);
     st.strings = std::mem::take(&mut c.strings);
-    let f = r?;
+    // (as `compile_eval`)
+    let f = r.inspect_err(|_| st.strings.retain(|_, i| *i < first_string))?;
     c.put_func(main, f);
     assert!(c.envs.is_empty() && c.method_params.is_empty(), "compiler state left after a top level");
     let unit = c.finish(st, path, main, first_string);
@@ -472,7 +473,7 @@ pub fn refined_copy<'u>(st: &mut CompileState, of: &dyn Fn(FuncId) -> (&'u Unit,
         };
         if let Some(s) = u.scopes.get(&old.0) {
             let mut s = s.clone();
-            s.parent = s.parent.map(|p| new_id(p).unwrap_or(p));
+            s.parent = s.parent.map(|p| olds.iter().position(|&o| of(o).1 == p).map_or(p, |i| FuncId(first_func + i as u32)));
             // (the value of the `new_env`, as `finish`)
             s.env_reg = s.env_reg.and_then(|_| f.blocks[0].insts.iter().find_map(|i| if let Insn::NewEnv(d, ..) = i { Some(reg[d.index()]) } else { None }));
             scopes.insert(new, s);

@@ -1,0 +1,37 @@
+SyntaxError
+"empty range in char class: /[z-a]/"
+nil
+"first of good"
+"second of good"
+"third of good"
+["of an eval", "two of bad"]
+[":1: warning: dup: /[aa]/", ":2: warning: dup: /[bb]/", ":3: warning: dup: /[cc]/", ":4: warning: dup: /[dd]/", ":5: warning: dup: /[ee]/", ":5: warning: dup: /[ff]/", ":9: warning: dup: /[hh]/"]
+[":9: warning: dup: /[gg]1/"]
+[":2: warning: already initialized constant WX", ":9: warning: already initialized constant WK::R"]
+3
+["places.rb", 2, true, true, false]
+false
+#<Encoding:BINARY (ASCII-8BIT)>
+[255, 195, 169]
+#<Encoding:EUC-JP>
+[164, 162]
+refused: def z; begin; 1; rescue; [1].each { retry }; end; end
+refused: def z = (begin; 1; rescue; class << self; retry; end; end)
+refused: def y = (class << self; yield; end)
+read: def y; Class.new { yield }; end
+refused: def x = (while true; class << self; break; end; end)
+read: def x = proc { redo }
+refused: def x; redo; end
+refused: def x = [1].each { |a| def w = retry }
+:no
+[2, "plus 1"]
+[6]
+16
+:in_unused
+10
+"pre!prepre"
+"a!aa"
+["a", "1"]
+["b", "1"]
+:deep_in_tools
+["pre", "1"]

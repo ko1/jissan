@@ -791,7 +791,7 @@ impl Ctx {
 
 pub struct Vm<'p> {
     /// Of each function compiled at its first call: the function of a later unit that has its body.
-    homes: crate::insn::FxMap<u32, FuncId>,
+    pub(crate) homes: crate::insn::FxMap<u32, FuncId>,
     /// The units added (`add_unit`): the prelude, the script, the files `require` read, and what was deferred of them.
     units: Vec<&'p Unit>,
     /// The tables of all units, which the ops index (docs/require.md 1.3).
@@ -1196,8 +1196,7 @@ impl<'p> Vm<'p> {
         let unit: &'static _ = Box::leak(Box::new(unit));
         self.add_unit(unit);
         self.homes.insert(id.0, unit.main);
-        // (the other way round what counts in the code would be there twice)
-        self.codes.swap(id.0 as usize, unit.main.0 as usize);
+        self.codes[id.0 as usize] = code_ref(&unit.codes[0]);
         Ok(())
     }
 
