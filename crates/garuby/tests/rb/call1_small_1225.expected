@@ -1,0 +1,43 @@
+[NoMethodError, "undefined method '=~' for an instance of Integer"]
+nil
+[TypeError, "type mismatch: String given"]
+[NoMethodError, "undefined method '=~' for an instance of Integer"]
+1
+[:mine, "a"]
+false
+true
+"a"
+true
+true
+true
+false
+true
+false
+true
+false
+true
+false
+true
+[TypeError, "no implicit conversion of Integer into Hash"]
+[TypeError, "no implicit conversion of String into Hash"]
+true
+false
+[ArgumentError, "wrong number of arguments (given 3, expected 1..2)"]
+[1, {zz: 1}]
+[ArgumentError, "no keywords accepted"]
+3
+3
+:abd
+:ABC
+"a"
+true
+false
+"mine"
+true
+2
+1
+true
+1
+1
+nil
+2

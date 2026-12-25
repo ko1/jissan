@@ -79,6 +79,15 @@
   - 条件は docs/current_goals.md「特定のベンチマークだけに合わせた調整はしない」。前後の表と、別に書かれたプログラムでの効きを出す
 - [ ] `[P3][S]` 要旨: 初めて使うときに読む組み込みの表（docs/lazy-core.md）に、Rational・Complex・encoding の stub と File・Dir・Time・IO・Encoding・ENV の `method_missing` を移す。stub は alias すると stub の写しになり、`respond_to?` は file を読む。
 - [ ] `[P3][S]` 要旨: Ruby で書いた組み込みの中で上がる変換の TypeError が `<internal:…>` の行と補助の method を指す（call-1 の review 12-25、c682bec から）。`[1].each_slice("a") { }` の backtrace の先頭が actual `<internal:prelude>:299:in 'Kernel#__conv'`、expected `x.rb:1:in 'Enumerable#each_slice'`。引数の数の誤りは `Vm::leave_unentered` が呼ぶ側の行に直している。同じことを `fill_backtrace`（先頭から続く内部の frame を 1 つにまとめる）でできるか見る。
+- [ ] `[P2][M]` 要旨: call-1 の review（12-25）で見つかった前からの違い。再現は trials `2026-12-22-garuby-jit-teams/handoff/rev-call/break/repro/`（CRuby と並べて流す）。
+  - `N.prepend(M)` を、N が include された後でする（r7）: 後から足した module が 2 か所目に入らない
+  - `prepend` した class の `remove_method` / `undef_method` の後の message と NameError（r10）
+  - `compare_by_identity` の Hash を `f(**h)` で渡すと、`**o` の Hash に印が無い（r5。actual false / expected true。`f(**h, a: 1)` は CRuby でも false）
+  - 組み込みの literal の比較（`[q].include?(3)`）の backtrace に `Array#include?` の行が余分に出る（r11。CRuby は `opt_newarray_send`）
+  - 無名 module の method の backtrace の label（r12。actual `#m`）、文字列でない `inspect` の `p`（r12）、`Integer#eql?` の持ち主
+  - refinement を後から足した class の `instance_variables` など、`define` と `prepend` の順（r9）
+  - block の既定値の中の外側の変数（`l = :outer; proc { |n: [l], l:| }` の n。r2。actual [:outer] 系 / expected 渡された l）
+  - `def m(a, )`（master の新しい文法。r4。同梱の prism が古い）
 - [ ] **ソースの読み込みを軽くする**: 呼ばない 1,400 method（9,800 行）を読むのに garuby 288 M 命令・CRuby 98 M（trials/2026-12-25-garuby-callkinds）。Rails は 1,804 file・34.9 万行を読む。案: method と block の本体の compile（AST → BASSAN → lower → allocate）を、初めて呼ばれるときまで延ばす。構文の誤りは prism が先に出すので変わらない。確かめること: AST を持ち続けるメモリ（または source から読み直す）、compile の時に出す警告の順番、`--dump`、GC の root、機械語の compile との関係
 
 - [ ] `[P2][L]` 要旨: binary_trees と alloc_small が CRuby のインタプリタより遅い（sp4: 0.377 対 0.262 秒、0.554 対 0.502）。`Class#new` が主で、`N.new(1, 2)` 1 回が約 1,170 命令（確認 12-24、開発機、1 回。2026-12-22 は 2,167、CRuby は当時 806）。builtin の `new` から `initialize` を `send_kw` で呼び直している。案: `initialize` の inline cache を site に持つ（旧 L196・L411）。

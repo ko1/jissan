@@ -3380,6 +3380,10 @@ pub(crate) fn ext_natives(vm: &mut Vm) {
     });
     let e = const_class(vm, ClassId::OBJECT, "Enumerable").unwrap();
     vm.def_private(e, "__tally_up", 2, tally_up);
+    vm.def_private(ClassId::SYMBOL, "__s", 0, |vm, a| {
+        let Kind::Symbol(s) = vm.recv(&a).kind() else { unreachable!() };
+        Ok(vm.symbol_string(s))
+    });
     // Integer#pow(e, m) (not by the operators: the program may redefine them).
     vm.def_private(ClassId::INTEGER, "__powmod", 2, |vm, a| {
         let (Some(b), Some(e), Some(m)) = (vm.big_of(vm.recv(&a)), vm.big_of(vm.arg(&a, 0)), vm.big_of(vm.arg(&a, 1))) else {

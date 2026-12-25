@@ -25,6 +25,7 @@ module JitFuzz
       return ArgsMix.generate(seed) if seed % 25 == 9
       return StringsMix.generate(seed) if seed % 25 == 16
       return KwMix.generate(seed) if seed % 25 == 14
+      return ImmMix.generate(seed) if seed % 25 == 5
       r.pct(PCT) ? new(seed, r).generate : nil
     end
 

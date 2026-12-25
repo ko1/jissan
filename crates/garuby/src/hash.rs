@@ -258,12 +258,12 @@ impl Vm<'_> {
     }
 
     fn key_hash_other(&mut self, k: Value, top: usize) -> Result<u64> {
-        let hash = intern("hash");
-        match self.lookup(self.class_of(k), hash) {
+        let hash = self.hash_sym;
+        match self.send_lookup(self.class_of(k), hash) {
             None => Ok(mix(self.heap.identity(k) as u64)),
             Some(Method::Builtin(_, _, _, m)) if m == hash && self.heap.method(k).is_none() => Ok(mix(self.heap.identity(k) as u64)),
             Some(_) => {
-                let h = self.send(k, intern("hash"), &[], top)?;
+                let h = self.send(k, hash, &[], top)?;
                 if let Some(b) = self.bignum_of(h) {
                     return Ok(mix(b.hash64()));
                 }
@@ -337,11 +337,11 @@ impl Vm<'_> {
         if self.heap.range(a).is_some() && self.heap.range(b).is_some() && self.class_of(a) == ClassId::RANGE {
             return Ok(crate::array::range_same(self, a, b, top, true)?.truthy());
         }
-        let eql = intern("eql?");
-        match self.lookup(self.class_of(a), eql) {
+        let eql = self.eql_sym;
+        match self.send_lookup(self.class_of(a), eql) {
             None => Ok(false),
             Some(Method::Builtin(_, _, _, m)) if m == eql && self.heap.method(a).is_none() => Ok(false),
-            Some(_) => Ok(self.send(a, intern("eql?"), &[b], top)?.truthy()),
+            Some(_) => Ok(self.send(a, eql, &[b], top)?.truthy()),
         }
     }
 

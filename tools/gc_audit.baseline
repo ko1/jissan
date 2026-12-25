@@ -190,7 +190,7 @@
 1 builtins.rs caller: `r` new_string
 1 builtins.rs case_bang: `s` set
 1 builtins.rs check_funcall_id: `call` call
-1 builtins.rs check_funcall_id: `recv` (param impl Fn(&Vm) -> Value) -> 3768 send -> use 3769
+1 builtins.rs check_funcall_id: `recv` (param impl Fn(&Vm) -> Value) -> 3772 send -> use 3773
 1 builtins.rs class_method_visibility: `meta` visibility_names
 1 builtins.rs classes: `class` new_array
 1 builtins.rs classes: `module` include_modules
@@ -243,7 +243,7 @@
 1 builtins.rs exception: `ro` send
 1 builtins.rs exception: `rs` send
 1 builtins.rs exception: `x` send
-1 builtins.rs ext_natives: `e` send
+1 builtins.rs ext_natives: `e` symbol_string
 1 builtins.rs ext_natives: `msg` new_string
 1 builtins.rs file_helpers: `errno` new_string
 1 builtins.rs file_helpers: `msg` new_string
@@ -777,6 +777,8 @@
 1 vm.rs open_class: `c` const_added
 1 vm.rs open_class: `sup` const_added
 1 vm.rs open_module: `c` const_added
+1 vm.rs opt_size_send: `m` gc_point_regs
+1 vm.rs opt_size_send: `r` gc_point_regs
 1 vm.rs opt_str: `s` new_string_sum
 1 vm.rs opt_str: `t` new_string_sum
 1 vm.rs other_op: `argv` yield_op

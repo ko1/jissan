@@ -1771,6 +1771,11 @@ pub fn define(vm: &mut Vm) {
         if vm.string_bytes(vm.arg(&a, 0)).is_some() {
             return err(ClassId::TYPE_ERROR, "type mismatch: String given");
         }
+        // (what is no Regexp is asked: `1 =~ "a"`)
+        let x = vm.arg(&a, 0);
+        if !vm.subclass_of(vm.class_of(x), ClassId::REGEXP) {
+            return vm.send(x, intern("=~"), &[vm.recv(&a)], a.top());
+        }
         let Some((re, s, from)) = match_args(vm, &a, false, None)? else { return Ok(Value::NIL) };
         let (m, start) = do_match(vm, &re, s, from, a.top())?;
         if m == Value::NIL {

@@ -912,6 +912,8 @@ pub struct Vm<'p> {
     frame_serial: u64,
     raise_sym: Sym,
     missing_sym: Sym,
+    pub(crate) hash_sym: Sym,
+    pub(crate) eql_sym: Sym,
     /// `Kernel#send`, `BasicObject#__send__` (`call_site` calls what they name itself).
     send_syms: [Sym; 2],
     /// `lookup` for `send(:name)` (`through_send_slow`), direct-mapped by (class, name), valid
@@ -1034,6 +1036,8 @@ impl<'p> Vm<'p> {
             frame_serial: 0,
             raise_sym: intern("raise"),
             missing_sym: intern("method_missing"),
+            hash_sym: intern("hash"),
+            eql_sym: intern("eql?"),
             send_syms: [intern("send"), intern("__send__")],
             send_cache: vec![SendCache { serial: 0, class: NO_CLASS, name: Sym(0), method: None, vis: Visibility::Public }; SEND_CACHE],
             hooks: 0,
@@ -5589,7 +5593,9 @@ impl<'p> Vm<'p> {
         let h = if matches!(to, Some(Method::Func(id, ..)) if self.r2k_funcs.contains(&id.0)) { h } else { self.keyword_hash(h, false) };
         self.ec.sp = outer;
         self.ec.regs[top + n] = h;
-        Ok(Args { at: top, argc: n, blk, kw: true })
+        // (CRuby: to a method with `**nil` it stays a positional Hash)
+        let nokey = matches!(to, Some(Method::Func(id, ..)) if self.infos[id.0 as usize].nokey);
+        Ok(Args { at: top, argc: n, blk, kw: !nokey })
     }
 
     /// The last element of the splat `args` (`Insn::Send`), registers of the frame at `base`, is a
@@ -7337,6 +7343,15 @@ impl<'p> Vm<'p> {
     fn opt_size_send(&mut self, d: u32, r: Value, site: u32, base: usize, top: usize, pc: usize) -> Result<bool> {
         self.set_pc(pc);
         let m = self.site_method(r, site, base);
+        if let Method::Builtin(f, arity, owner, mid) = m {
+            self.reserve(top + 1)?;
+            self.ec.regs[top] = r;
+            let a = Args { at: top, argc: 0, blk: NO_BLOCK, kw: false };
+            #[cfg(any(debug_assertions, feature = "gc_check"))]
+            self.gc_point_regs(a.at, a.top());
+            self.ec.regs[base + d as usize] = self.invoke_builtin(f, arity, owner, mid, a)?;
+            return Ok(false);
+        }
         self.call_site(m, r, &[], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, KwCode::NONE)
     }
 

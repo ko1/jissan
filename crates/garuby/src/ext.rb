@@ -665,18 +665,21 @@ class String
 end
 
 class Symbol
-  def length = to_s.length
-  def succ = to_s.succ.to_sym
+  # (`__s` is the builtin to_s: the program may have one of its own)
+  def id2name = __s
+  def empty? = __s.empty?
+  def length = __s.length
+  def succ = __s.succ.to_sym
   alias next succ
-  def start_with?(*a) = to_s.start_with?(*a)
-  def end_with?(*a) = to_s.end_with?(*a)
-  def upcase = to_s.upcase.to_sym
-  def downcase = to_s.downcase.to_sym
-  def capitalize = to_s.capitalize.to_sym
-  def swapcase = to_s.swapcase.to_sym
-  def casecmp(o) = Symbol === o ? to_s.casecmp(o.to_s) : nil
-  def casecmp?(o) = Symbol === o ? to_s.casecmp?(o.to_s) : nil
-  def [](*a) = to_s[*a]
+  def start_with?(*a) = __s.start_with?(*a)
+  def end_with?(*a) = __s.end_with?(*a)
+  def upcase = __s.upcase.to_sym
+  def downcase = __s.downcase.to_sym
+  def capitalize = __s.capitalize.to_sym
+  def swapcase = __s.swapcase.to_sym
+  def casecmp(o) = Symbol === o ? __s.casecmp(o.__send__(:__s)) : nil
+  def casecmp?(o) = Symbol === o ? __s.casecmp?(o.__send__(:__s)) : nil
+  def [](*a) = __s[*a]
 end
 
 class Integer
@@ -1395,6 +1398,32 @@ class Hash
 
   def values_at(*keys)
     keys.map { |k| self[k] }
+  end
+
+  def <=(other)
+    o = __conv(other, 4)
+    size <= o.size && __in?(o)
+  end
+
+  def <(other)
+    o = __conv(other, 4)
+    size < o.size && __in?(o)
+  end
+
+  def >=(other)
+    o = __conv(other, 4)
+    o.size <= size && o.__in?(self)
+  end
+
+  def >(other)
+    o = __conv(other, 4)
+    o.size < size && o.__in?(self)
+  end
+
+  # Every entry is in `o`, with an equal value.
+  def __in?(o)
+    each { |k, v| return false unless o.key?(k) && ((w = o.fetch(k)).equal?(v) || w == v) }
+    true
   end
 
   def fetch_values(*keys, &b)
