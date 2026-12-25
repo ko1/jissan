@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 /// The files, in the order of `lazydefs::File`.
-const FILES: [&str; 6] = ["ext", "late", "lazy", "enumx", "pack", "set"];
+const FILES: [&str; 7] = ["ext", "late", "lazy", "enumx", "pack", "set", "regexp"];
 
 const ALWAYS_PRIVATE: [&str; 5] = ["initialize", "initialize_copy", "initialize_clone", "initialize_dup", "respond_to_missing?"];
 

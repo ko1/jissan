@@ -2,7 +2,7 @@
 
 2026-12-25（call-1）。コードは `crates/garuby/src/lazydefs.rs`、表を作るのは `crates/garuby/build_lazy.rs`。
 
-起動の命令数を増やさないように、組み込みの多くは初めて使うときに読む Ruby の file（ext.rb・late.rb・lazy.rb・enumx.rb・pack.rb・set.rb）にある。**どの class に、どの名前の method があり、どの file にあって、可視性は何か**は build 時に分かるので、表にして実行ファイルに埋める（user 2026-12-25「組み込みなら static に情報わかるので簡単なdbはexecutableに埋められる」）。
+起動の命令数を増やさないように、組み込みの多くは初めて使うときに読む Ruby の file（ext.rb・late.rb・lazy.rb・enumx.rb・pack.rb・set.rb・regexp.rb）にある。**どの class に、どの名前の method があり、どの file にあって、可視性は何か**は build 時に分かるので、表にして実行ファイルに埋める（user 2026-12-25「組み込みなら static に情報わかるので簡単なdbはexecutableに埋められる」）。
 
 ## 1. 表
 
@@ -11,7 +11,7 @@
 - 読み込みで初めてできる class（`SystemExit`・`Enumerator::Product`）の method は入れない。読む前に探されることが無い
 - **表と実体が同じこと**は unit test `the_table_is_what_the_files_define` が見る。file を 1 つずつ実際に読み、表だけにある・実体だけにある・可視性が違う・読む前からある、を全部挙げる。file を直して表が追いつかなければここで落ちる（`__` で始まる、その file だけが使う Rust の関数は見ない）
 
-**file や method を足すとき**: 上の 6 つの file に method を足すだけなら、build.rs が表を作り直すので何もしなくてよい（書き方が表の読める形でなければ、上の unit test が「実体だけにある」と言う）。Rust で定義するものは `#: ` の行を足す。新しい file を足すなら、build_lazy.rs の `FILES`、lazydefs.rs の `File`・`FILES`、`Vm::load_core` の読み方の 3 か所。同じ名前の method が祖先の遠い方に前からある形（`Kernel#spawn` と `Process.spawn`）は、近い方が表にあれば正しく見つかる。近い方の class が読み込みの前から在ることだけ確かめる。
+**file や method を足すとき**: 上の 7 つの file に method を足すだけなら、build.rs が表を作り直すので何もしなくてよい（書き方が表の読める形でなければ、上の unit test が「実体だけにある」と言う）。Rust で定義するものは `#: ` の行を足す。新しい file を足すなら、build_lazy.rs の `FILES`、lazydefs.rs の `File`・`FILES`、`Vm::load_core` の読み方の 3 か所。同じ名前の method が祖先の遠い方に前からある形（`Kernel#spawn` と `Process.spawn`）は、近い方が表にあれば正しく見つかる。近い方の class が読み込みの前から在ることだけ確かめる。
 
 ## 2. 探し方
 

@@ -1,4 +1,4 @@
-# The stopgap Regexp (src/regexp_stub.rs): what Optcarrot needs and its straightforward neighbours.
+# The first Regexp tests: what Optcarrot needs and its straightforward neighbours.
 p("-bf" =~ /\A-(\w{2,})\z/)
 p($1)
 p($~)

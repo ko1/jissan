@@ -25,7 +25,7 @@
 //! being allocated.  Rust code reads a heap value again from its register or root after a GC
 //! point.
 
-use crate::code::{ClassDef, Code, CodeRef, KwCode, Op, SendSite, SiteBlock, code_ref};
+use crate::code::{ClassDef, Code, CodeRef, Global, KwCode, Op, SendSite, SiteBlock, code_ref};
 use crate::compile::{CompileState, FuncInfo, Unit};
 use crate::enc::{CR_ASCII, CR_UNKNOWN, CR_VALID, Enc, Str, Tag};
 use crate::shape::{ShapeId, Shapes};
@@ -954,6 +954,8 @@ pub struct Vm<'p> {
     bound_of: crate::insn::FxMap<(u32, u32), u32>,
     /// The core files loaded at their first use (docs/lazy-core.md).
     lazy: lazydefs::LazyDefs,
+    /// The Regexp literals of the program: source, encoding, options; the object, nil until it is first evaluated.
+    regexps: Vec<(&'p [u8], Tag, u8, Value)>,
     /// Methods the program defined (after the prelude): an `<internal:...>` source loaded later must not replace them.
     user_defs: crate::insn::FxMap<(ClassId, Sym), ()>,
     /// Nesting depth of `<internal:...>` loads (require.rs `load_source`).
@@ -1061,6 +1063,7 @@ impl<'p> Vm<'p> {
             bound: Vec::new(),
             bound_of: Default::default(),
             lazy: lazydefs::LazyDefs::new(),
+            regexps: Vec::new(),
             user_defs: Default::default(),
             internal_load: 0,
             track_defs: false,
@@ -1145,6 +1148,7 @@ impl<'p> Vm<'p> {
         self.sites.extend_from_slice(&u.sites);
         self.class_defs.extend_from_slice(&u.class_defs);
         self.strings.extend(u.strings.iter().map(|(s, t)| (&s[..], *t)));
+        self.regexps.extend(u.regexps.iter().map(|(s, t, f)| (&s[..], *t, *f, Value::NIL)));
         self.sigs.extend(u.sigs.iter().map(|(&k, v)| (k, v.clone())));
         self.files.push(u.path.clone());
         self.kw_lists.extend(u.kw_lists.iter().map(|l| &l[..]));
@@ -1156,6 +1160,17 @@ impl<'p> Vm<'p> {
         if !u.refined.is_empty() {
             self.add_refined_funcs(&u.refined);
         }
+    }
+
+    /// The warnings of the unit's Regexp literals.
+    pub(crate) fn unit_warnings(&mut self, u: &Unit, top: usize) -> Result<()> {
+        for (line, msg, verbose) in &u.warnings {
+            let v = self.global(intern("$VERBOSE"));
+            if v == Value::TRUE || !verbose && v != Value::NIL {
+                self.warning_warn(format!("{}:{line}: warning: {msg}\n", u.path), top)?;
+            }
+        }
+        Ok(())
     }
 
     /// Runs the top level `main` of a unit with its frame at register `base`: `self` is main,
@@ -1521,7 +1536,7 @@ impl<'p> Vm<'p> {
             }
         }
         let consts = self.jit.const_keys.len();
-        for v in self.globals.values_mut().chain(self.ec.roots.iter_mut()).chain(self.jit.const_vals.0[..consts].iter_mut()) {
+        for v in self.globals.values_mut().chain(self.regexps.iter_mut().map(|r| &mut r.3)).chain(self.ec.roots.iter_mut()).chain(self.jit.const_vals.0[..consts].iter_mut()) {
             c.forward(v);
         }
         for (v, &o) in self.bmethods.iter_mut().zip(&self.bmethod_owners) {
@@ -3509,12 +3524,12 @@ impl<'p> Vm<'p> {
             DefinedType::Gvar => {
                 let e = self.global_entry(name);
                 if e == name {
-                    if let Some(d) = crate::regexp_stub::special_defined(self, e) {
+                    if let Some(d) = crate::regexp::special_defined(self, e) {
                         return d;
                     }
                 }
                 // An alias of a match variable is defined even without a match (CRuby).
-                self.globals.contains_key(&e) || PREDEFINED_GLOBALS.contains(&e.name().as_str()) || (e != name && matches!(e.name().as_bytes(), [b'$', b'&' | b'`' | b'\'' | b'+' | b'1'..=b'9']))
+                self.globals.contains_key(&e) || PREDEFINED_GLOBALS.contains(&e.name().as_str()) || (e != name && matches!(e.name().as_bytes(), [b'$', b'&' | b'`' | b'\'' | b'+'] | [b'$', b'1'..=b'9', ..]))
             }
             DefinedType::Const if self.may_autoload(name) => self.lexical_entry_defined(fr.cref, name),
             DefinedType::Const => self.lookup_const(fr.cref, name).is_ok() || self.lazy_pending(name) || self.lazy_names(name),
@@ -3997,13 +4012,22 @@ impl<'p> Vm<'p> {
         !reached.is_empty()
     }
 
+    #[cold]
+    #[inline(never)]
+    fn regexp_literal(&mut self, i: usize) -> Result {
+        let (src, tag, flags, _) = self.regexps[i];
+        let v = crate::regexp::literal(self, src, tag, flags)?;
+        self.regexps[i].3 = v;
+        Ok(v)
+    }
+
     /// A global nothing set: nil, one of the match variables (`$~`, `$1`, ...), or an alias
     /// (whose name is never set itself).
     #[cold]
     #[inline(never)]
     fn global_miss(&mut self, name: Sym, top: usize) -> Result {
         // `$VERBOSE = true`: reading a global that is not defined warns (CRuby -w).
-        if self.global(intern("$VERBOSE")) == Value::TRUE && !self.defined(DefinedType::Gvar, Value::NIL, name, Value::NIL) {
+        if self.global(intern("$VERBOSE")) == Value::TRUE && !name.name().contains('#') && !self.defined(DefinedType::Gvar, Value::NIL, name, Value::NIL) {
             let mut msg = String::new();
             if let Some((file, line)) = self.here() {
                 msg += &format!("{}:{line}: ", self.files[file as usize]);
@@ -4029,9 +4053,9 @@ impl<'p> Vm<'p> {
             Some(&t) if t == self.errinfo_sym => self.ec.errinfo,
             Some(&t) => match self.globals.get(&t) {
                 Some(&v) => v,
-                None => crate::regexp_stub::special_global(self, t).unwrap_or(Value::NIL),
+                None => crate::regexp::special_global(self, t).unwrap_or(Value::NIL),
             },
-            None => crate::regexp_stub::special_global(self, name).unwrap_or(Value::NIL),
+            None => crate::regexp::special_global(self, name).unwrap_or(Value::NIL),
         }
     }
 
@@ -6963,8 +6987,13 @@ impl<'p> Vm<'p> {
                 self.set_constant(c, name, reg!(v), top)?;
                 return Ok(false);
             }
-            Op::GetGlobal(d, name) if name == self.errinfo_sym => (d, self.ec.errinfo),
-            Op::GetGlobal(d, name) => match self.globals.get(&name) {
+            Op::GetGlobal(d, Global::Regexp(i)) => {
+                let v = self.regexps[i as usize].3;
+                (d, if v != Value::NIL { v } else { self.regexp_literal(i as usize)? })
+            }
+            Op::GetGlobal(d, Global::Special(k)) => (d, crate::regexp::last_group(self, k as usize)),
+            Op::GetGlobal(d, Global::Name(name)) if name == self.errinfo_sym => (d, self.ec.errinfo),
+            Op::GetGlobal(d, Global::Name(name)) => match self.globals.get(&name) {
                 Some(&v) => (d, v),
                 None => (d, self.global_miss(name, top)?),
             },

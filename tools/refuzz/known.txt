@@ -1,0 +1,3 @@
+# A pattern of the line of case.rb (CRuby's), a tab, why it is not a mistake.
+ArgumentError, "negative string size	CRuby: a group in a counted repeat ends before it starts (cruby-oddities)
+^9884 "	CRuby: no match where there is one (cruby-oddities add85)

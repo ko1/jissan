@@ -29,8 +29,9 @@ pub(crate) enum File {
     Enumx,
     Pack,
     Set,
+    Regexp,
 }
-const FILES: [File; 6] = [File::Ext, File::Late, File::Lazy, File::Enumx, File::Pack, File::Set];
+const FILES: [File; 7] = [File::Ext, File::Late, File::Lazy, File::Enumx, File::Pack, File::Set, File::Regexp];
 
 /// The methods that are in another class than CRuby's (tools/core_shapes.rb): (the class, the name, what `owner` says).
 const OWNERS: [(&str, &str, &str); 5] = [("Float", "div", "Numeric"), ("Float", "remainder", "Numeric"), ("Integer", "finite?", "Numeric"), ("Integer", "infinite?", "Numeric"), ("Set", "freeze", "Kernel")];
@@ -175,6 +176,7 @@ impl<'p> Vm<'p> {
                 ("<internal:pack>", include_bytes!("pack.rb"))
             }
             File::Set => ("<internal:set>", include_bytes!("set.rb")),
+            File::Regexp => ("<internal:regexp>", include_bytes!("regexp.rb")),
         };
         crate::require::load_source(self, path, src, top).map(|_| ())
     }

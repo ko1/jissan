@@ -9,7 +9,7 @@ use super::object::{External, Kind};
 use crate::bigint::BigInt;
 use crate::hash::RHash;
 use crate::insn::{FuncId, Sym};
-use crate::regexp_stub::{MatchDataData, RegexpData};
+use crate::regexp::{MatchDataData, RegexpData};
 use crate::value::{ClassId, Value};
 use std::mem::{align_of, offset_of, size_of};
 
@@ -248,7 +248,7 @@ impl Pending for RegexpData {
 }
 
 impl Pending for MatchDataData {
-    fn trace(&mut self, _: &mut dyn FnMut(&mut Value)) {}
+    fn trace(&mut self, f: &mut dyn FnMut(&mut Value)) { MatchDataData::trace(self, f) }
 }
 
 
@@ -273,7 +273,7 @@ impl External for RegexpData {
 
 impl External for MatchDataData {
     const KIND: Kind = Kind::MatchData;
-    fn trace(&mut self, _: &mut dyn FnMut(&mut Value)) {}
+    fn trace(&mut self, f: &mut dyn FnMut(&mut Value)) { MatchDataData::trace(self, f) }
     fn bytes(&self) -> usize { MatchDataData::bytes(self) }
 }
 

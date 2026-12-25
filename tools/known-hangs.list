@@ -2,3 +2,5 @@
 # `make test` (Makefile SKIP_LIST).  Each one is a todo item (docs/todo.md, the user request of
 # 2026-11-27 on test waits); remove its line when it is fixed.  Added 2026-11-27 from the
 # TIMEOUT lists of the merges 2c286b2..69be3eb (every run had them).
+# slow only, CRuby slower: about 200 properties over all 1,112,064 characters; 27 s, CRuby over 97 s (re-1, 2026-12-25; it ended at once while the Regexp engine was a stand-in)
+uniprop_forms_1125p2.rb

@@ -8,7 +8,7 @@
 use crate::array::Pieces;
 use crate::enc::{Enc, Str};
 use crate::builtins::{HashWalk, Rec, hash_rec_enter, hash_rec_leave, rec_enter, rec_leave};
-use crate::regexp_stub::RegexpData;
+use crate::regexp::RegexpData;
 use crate::insn::intern;
 use crate::value::{ClassId, Kind, Value, symbol_inspect};
 use crate::vm::{Args, Builtin, Method, NO_BLOCK, Result, Vm, err};
@@ -173,6 +173,9 @@ impl Vm<'_> {
             // (the options but `n` and `u`, as CRuby)
             return Ok(mix(bytes_hash(&r.source).wrapping_add(r.flags as u64 & 7)));
         }
+        if let Some(m) = self.heap.external::<crate::regexp::MatchDataData>(k) {
+            return Ok(mix(crate::regexp::md_hash(self, m)));
+        }
         if self.heap.range(k).is_some() && self.class_of(k) == ClassId::RANGE {
             return self.range_hash(k, top);
         }
@@ -296,6 +299,9 @@ impl Vm<'_> {
         }
         if let (Some(x), Some(y)) = (self.heap.external::<RegexpData>(a), self.heap.external::<RegexpData>(b)) {
             return Ok(x.source == y.source && x.enc == y.enc && x.flags == y.flags);
+        }
+        if let Some(r) = crate::regexp::md_eql(self, a, b) {
+            return Ok(r);
         }
         if let (Some(x), Some(y)) = (self.array(a), self.array(b)) {
             if x.len() != y.len() {

@@ -809,6 +809,9 @@ pm_regexp_parse_invalid_multibyte(pm_regexp_parser_t *parser, const uint8_t *cur
 static bool
 pm_regexp_parse_character_set(pm_regexp_parser_t *parser, uint16_t depth) {
     pm_regexp_char_accept(parser, '^');
+    if (!pm_regexp_char_is_eof(parser) && *parser->cursor == ']' && memchr(parser->cursor + 1, ']', (size_t) (parser->end - parser->cursor - 1)) != NULL) {
+        parser->cursor++;
+    }
 
     while (!pm_regexp_char_is_eof(parser) && *parser->cursor != ']') {
         switch (*parser->cursor++) {
@@ -843,7 +846,8 @@ pm_regexp_parse_lbracket(pm_regexp_parser_t *parser, uint16_t depth) {
         return false;
     }
 
-    if ((parser->cursor < parser->end) && parser->cursor[0] == ']') {
+    // garuby: `[]a]` is a class, as in prism 2.3 (a `]` right after the `[` is a character if another one comes).
+    if ((parser->cursor < parser->end) && parser->cursor[0] == ']' && memchr(parser->cursor + 1, ']', (size_t) (parser->end - parser->cursor - 1)) == NULL) {
         parser->cursor++;
         pm_regexp_parse_error(parser, parser->cursor - 1, parser->cursor, "empty char-class");
         return true;
