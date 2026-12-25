@@ -515,7 +515,8 @@ impl Vm<'_> {
             for i in std::iter::once(first).chain(others) {
                 let Some((key, _)) = self.hash(self.root(rh)).unwrap().entry(i) else { continue };
                 let rkey = self.push_root(key);
-                let same = self.key_eql(key, self.root(rk), top);
+                // (the one looked for is asked, as CRuby)
+                let same = self.key_eql(self.root(rk), key, top);
                 let key = self.root(rkey);
                 self.pop_root();
                 if same? {
@@ -580,19 +581,13 @@ impl Vm<'_> {
                 return Ok(());
             }
             let identity = self.hash(self.root(rh)).unwrap().identity;
-            // A String key is a frozen copy unless it is frozen already (CRuby's rb_hash_key_str).
+            // A String key is a frozen copy unless it is frozen already or of a subclass (CRuby's rb_hash_key_str).
             let k = self.root(rk);
             let key = match self.string_bytes(k) {
-                Some(b) if COPY && !identity && !self.is_frozen(k) => {
+                Some(b) if COPY && !identity && !self.is_frozen(k) && self.real_class(self.class_of(k)) == ClassId::STRING => {
                     let n = b.len();
                     let c = self.new_string_part(ClassId::STRING, k, 0, n, true);
-                    // A subclass instance stays one, and (as in CRuby) is not frozen.
-                    let class = self.real_class(self.class_of(self.root(rk)));
-                    if class == ClassId::STRING {
-                        self.freeze(c);
-                    } else {
-                        self.heap.set_class(c, class);
-                    }
+                    self.freeze(c);
                     c
                 }
                 _ => k,
@@ -827,6 +822,11 @@ pub fn define(vm: &mut Vm) {
     };
     vm.def(class, "[]=", 2, store);
     vm.def(class, "store", 2, store);
+    // A new Hash for some entries of this one: `compare_by_identity` as it, no default.
+    vm.def_private(class, "__empty", 0, |vm, a| {
+        let identity = vm.hash(vm.recv(&a)).unwrap().identity;
+        Ok(vm.new_external(ClassId::HASH, RHash { identity, ..RHash::default() }))
+    });
     vm.def_private(class, "__put", 2, store);
     vm.def_private(class, "__get", 1, |vm, a| Ok(vm.hash_get(vm.recv(&a), vm.arg(&a, 0), a.top())?.unwrap_or(Value::NIL)));
     vm.def_private(class, "__has", 1, |vm, a| Ok(Value::bool(vm.hash_get(vm.recv(&a), vm.arg(&a, 0), a.top())?.is_some())));

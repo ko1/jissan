@@ -361,7 +361,7 @@ class Hash
 
   def select
     return __enum(:select, :size) unless block_given?
-    h = {}
+    h = __empty
     # Over a copy, as CRuby: the block may add keys to self.
     __dup0.each { |k, v| h[k] = v if yield(k, v) }
     h
@@ -371,14 +371,14 @@ class Hash
 
   def reject
     return __enum(:reject, :size) unless block_given?
-    h = {}
+    h = __empty
     __dup0.each { |k, v| h[k] = v unless yield(k, v) }
     h
   end
 
   def transform_values
     return __enum(:transform_values, :size) unless block_given?
-    h = {}
+    h = __empty
     __dup0.each { |k, v| h[k] = yield(v) }
     h
   end

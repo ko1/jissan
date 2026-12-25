@@ -17,6 +17,12 @@ entry は入れた順の列（`RHash::entries`: 鍵・値・鍵の hash）。消
 
 `hash_set` は探すときに求めた hash で入れる（前は 2 度求めていた。鍵の `hash` が Ruby の method なら、呼ぶのも 1 度になる）。
 
+`eql?` を聞かれるのは引く側の鍵（`引く鍵.eql?(入っている鍵)`。CRuby と同じ。前は逆だった）。
+
+String の鍵は凍結した写しにする。凍結済みのものと、String のサブクラスのものは、写さずにその object（CRuby と同じ）。
+
+`compare_by_identity` は `select`・`filter`・`reject`・`slice`・`except`・`transform_values` の結果にも残り、default は残らない（`__empty`）。`dup`・`merge`・`compact`・`to_h` は両方残る。
+
 ## 短い道（`RHash::quick`）
 
 鍵が Symbol か Fixnum なら、Ruby のコードも割り当ても GC も無く場所が決まる。同じ hash の object が先にあれば（利用者の `hash` が作れる）普通の道に戻る。`hash_get`・`hash_set` の入口と、`opt_aref` の send（`[]` が組み込みのままで、見つかったとき）が使う。見つからないときは default があるので `Hash#[]` へ。
@@ -31,4 +37,4 @@ trials/2026-12-25-garuby-callkinds の `call4-hash.tsv`（前 → 後、CRuby。
 
 ## 試験
 
-tests/rb `hash_index_1225`: 鍵の種類 7 × 大きさ 7（8 と 9 の間を含む）で、同じことをする組の列と、入れる・消す・引く・`shift`・`dup`・`rehash`・`update` を 160 手ずつ比べる。
+tests/rb `hash_index_1225`: 鍵の種類 7 × 大きさ 7（8 と 9 の間を含む）で、同じことをする組の列と、入れる・消す・引く・`shift`・`dup`・`rehash`・`update` を 160 手ずつ比べる。`hash_edges_1225`: 8 個の前後での消去、Float・Bignum・String の鍵、回っている途中の変更、Hash を変える・例外を投げる・GC を起こす `hash` と `eql?`、default proc、GC が動かす object。

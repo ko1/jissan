@@ -1353,13 +1353,13 @@ class Hash
   end
 
   def slice(*ks)
-    h = {}
+    h = __empty
     ks.each { |k| h[k] = self[k] if key?(k) }
     h
   end
 
   def except(*ks)
-    h = dup
+    h = __empty.update(self)
     ks.each { |k| h.delete(k) }
     h
   end
@@ -1427,6 +1427,22 @@ class Hash
 
   def fetch_values(*keys, &b)
     keys.map { |k| fetch(k, &b) }
+  end
+
+  def compact! = reject! { |_, v| v.nil? }
+
+  def filter!(&b) = b ? select!(&b) : __enum(:filter!, :size)
+
+  def to_hash = self
+
+  def value?(x)
+    each_value { |v| return true if v == x }
+    false
+  end
+
+  def has_value?(x)
+    each_value { |v| return true if v == x }
+    false
   end
 
   def compact
