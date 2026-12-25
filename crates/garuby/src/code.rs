@@ -516,7 +516,18 @@ impl SendSite {
     fn opt(mid: Sym, argc: u32, fcall: bool) -> Self { SendSite { mid, args: ArgList { start: 0, len: argc }, form: SiteForm::Call, fcall, block: SiteBlock::None, splat: false, kw: false } }
 }
 
+/// `Code::frame` of a function that is not compiled yet: no frame's size, so that a call of it goes the slow way
+/// (`Vm::enter_func`).
+const DEFERRED: u32 = u32::MAX;
+
 impl Code {
+    /// Its body is compiled when it is called (docs/lazy-compile.md); only its name, place and parameters are there.
+    #[inline]
+    pub fn is_deferred(&self) -> bool { self.frame == DEFERRED }
+
+    /// This, of a function without its body.
+    pub fn deferred(self) -> Code { Code { frame: DEFERRED, simple: false, fast_block: false, ..self } }
+
     pub fn handler(&self, pc: usize) -> Option<&Handler> {
         self.handlers.binary_search_by_key(&(pc as u32), |h| h.pc).ok().map(|i| &self.handlers[i])
     }

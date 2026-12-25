@@ -769,6 +769,9 @@ impl<'p> Vm<'p> {
     fn jit_send_sym_miss(&mut self, i: usize, class: ClassId, name: Sym, n: usize) -> u64 {
         let mut e = SymSend { serial: self.serial, class, name, argc: n as u32, func: NO_FUNC, owner: NO_CLASS, mid: name, cref: 0, cell: NO_CELL, frame: 0 };
         if let Some(Method::Func(id, owner, mid, cref)) = self.send_lookup(class, name) {
+            if self.codes[id.0 as usize].is_deferred() {
+                let _ = self.compile_deferred(id);
+            }
             let callee = self.codes[id.0 as usize];
             if callee.simple
                 && callee.nparams as usize + 1 == n

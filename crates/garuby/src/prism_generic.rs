@@ -1,7 +1,7 @@
 // A prism node read with every field (prism_ast.rs SCHEMA): the compiler's AST drops most locations, but
 // error_highlight re-parses a file and needs them all, as the prism gem's nodes have them.
 use crate::prism::{Loc, Reader};
-use crate::prism_ast::SCHEMA;
+use crate::prism_ast::{SCHEMA, T_MATCH_LAST_LINE, T_REGULAR_EXPRESSION, T_STRING, T_SYMBOL};
 
 pub const F_NODE: u8 = 0;
 pub const F_OPT_NODE: u8 = 1;
@@ -45,9 +45,71 @@ fn read(r: &mut Reader) -> GNode {
     GNode { ty, id, loc, fields }
 }
 
+/// Walks the serialized node at `at` and those in it, without making them: `f` gets the type, the place, the flags and
+/// (of a node that has it) the text of each.
+pub fn scan(bytes: &[u8], at: usize, f: &mut dyn FnMut(u8, Loc, u32, &[u8])) {
+    let mut r = Reader::new(bytes, at);
+    // How many nodes are left of each list and field around, innermost last; as `deeper_than`, without recursion.
+    let mut stack: Vec<(&'static [(&'static str, u8)], u32)> = Vec::new();
+    let enter = |r: &mut Reader, f: &mut dyn FnMut(u8, Loc, u32, &[u8])| {
+        let t = r.byte();
+        r.varu();
+        let loc = r.loc();
+        let (_, len, schema) = SCHEMA[t as usize - 1];
+        if len { r.skip(4); }
+        let flags = r.varu();
+        if t == T_REGULAR_EXPRESSION || t == T_MATCH_LAST_LINE || t == T_SYMBOL || t == T_STRING {
+            // (their text is their last field, after places)
+            let mut q = Reader::new(bytes, r.pos);
+            for &(_, k) in schema {
+                match k {
+                    F_LOC => { q.loc(); }
+                    F_OPT_LOC => { q.opt_loc(); }
+                    _ => { let n = q.varu() as usize; f(t, loc, flags, &bytes[q.pos..q.pos + n]); break; }
+                }
+            }
+        } else {
+            f(t, loc, flags, &[]);
+        }
+        schema
+    };
+    let first = enter(&mut r, f);
+    stack.push((first, 0));
+    while let Some(top) = stack.last_mut() {
+        if top.1 > 0 {
+            top.1 -= 1;
+        } else {
+            let Some((&(_, k), rest)) = top.0.split_first() else { stack.pop(); continue };
+            top.0 = rest;
+            match k {
+                F_NODE => {}
+                F_OPT_NODE => { if r.buf[r.pos] == 0 { r.pos += 1; continue; } }
+                F_NODES => { top.1 = r.varu(); continue }
+                _ => { skip_field(&mut r, k); continue }
+            }
+        }
+        let fields = enter(&mut r, f);
+        stack.push((fields, 0));
+    }
+}
+
+/// Passes over a field that is no node.
+fn skip_field(r: &mut Reader, f: u8) {
+    match f {
+        F_STR => { let n = r.varu() as usize; r.skip(n); }
+        F_CST | F_OPT_CST | F_U32 => { r.varu(); }
+        F_CSTS => { for _ in 0..r.varu() { r.varu(); } }
+        F_LOC => { r.loc(); }
+        F_OPT_LOC => { r.opt_loc(); }
+        F_U8 => { r.byte(); }
+        F_INT => { r.integer(); }
+        _ => r.skip(8),
+    }
+}
+
 /// Whether the serialized tree (pm_serialize_parse's whole output) nests nodes more than `limit`
-/// deep; read without recursion, so that a tree too deep for the native stack can be refused.
-pub fn deeper_than(bytes: &[u8], limit: usize) -> bool {
+/// deep, or (`at`) the node there does; read without recursion, so that a tree too deep for the native stack can be refused.
+pub fn deeper_than(bytes: &[u8], at: Option<usize>, limit: usize) -> bool {
     type Fields = &'static [(&'static str, u8)];
     fn enter(r: &mut Reader) -> Fields {
         let t = r.byte() as usize;
@@ -58,8 +120,10 @@ pub fn deeper_than(bytes: &[u8], limit: usize) -> bool {
         r.varu();
         schema
     }
-    let mut r = Reader { buf: bytes, pos: 0 };
-    crate::prism::read_prefix(&mut r);
+    let mut r = Reader::new(bytes, at.unwrap_or(0));
+    if at.is_none() {
+        crate::prism::read_prefix(&mut r);
+    }
     // Of each node being read, outermost first: its fields left, and the nodes left of its list.
     let mut stack: Vec<(Fields, u32)> = vec![(enter(&mut r), 0)];
     while let Some(top) = stack.last_mut() {
@@ -72,14 +136,7 @@ pub fn deeper_than(bytes: &[u8], limit: usize) -> bool {
                 F_NODE => true,
                 F_OPT_NODE => r.byte() != 0 && { r.pos -= 1; true },
                 F_NODES => { top.1 = r.varu(); false }
-                F_STR => { let n = r.varu() as usize; r.skip(n); false }
-                F_CST | F_OPT_CST | F_U32 => { r.varu(); false }
-                F_CSTS => { for _ in 0..r.varu() { r.varu(); } false }
-                F_LOC => { r.loc(); false }
-                F_OPT_LOC => { r.opt_loc(); false }
-                F_U8 => { r.byte(); false }
-                F_INT => { r.integer(); false }
-                _ => { r.skip(8); false }
+                _ => { skip_field(&mut r, f); false }
             }
         } else {
             stack.pop();
@@ -110,9 +167,9 @@ impl GNode {
 /// line offsets and constant pool.
 pub fn parse(src: &[u8], file: &[u8]) -> (GNode, Vec<u32>, Vec<Vec<u8>>) {
     let bytes = crate::prism::serialize(src, &crate::prism::ParseOpts { filepath: file, line: 1, scopes: vec![], main_script: false, frozen_string_literal: 0, encoding: b"" });
-    let mut r = Reader { buf: &bytes, pos: 0 };
+    let mut r = Reader::new(&bytes, 0);
     let p = crate::prism::read_prefix(&mut r);
     let root = read(&mut r);
-    let constants = p.constants(&bytes);
+    let constants = p.names(&bytes).iter().map(|n| n.to_vec()).collect();
     (root, p.line_offsets, constants)
 }

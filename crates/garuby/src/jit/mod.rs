@@ -918,6 +918,7 @@ impl<'p> Vm<'p> {
     /// The JIT's input for a function (docs/jit.md 2.1): its BASSAN and what `lower` decided.
     /// None unless its unit was compiled in JIT mode.
     pub fn jit_input(&self, f: FuncId) -> Option<(&'p bassan::Func<Insn>, &'p LowerMap)> {
+        let f = self.home(f);
         let u = self.unit_of(f)?;
         let k = (f.0 - u.first_func) as usize;
         Some((u.funcs.get(k)?, u.maps.get(k)?))

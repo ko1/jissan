@@ -16,6 +16,7 @@ fn main() {
 
 fn run(stage: usize, list: &str) {
     let mut st = CompileState::new(true);
+    st.eager |= stage == 4;
     let (mut source, mut bytes, mut lines, mut files) = (0, 0, 0, 0);
     for (i, path) in list.lines().enumerate() {
         let src = std::fs::read(path).unwrap();
@@ -30,11 +31,11 @@ fn run(stage: usize, list: &str) {
         if stage == 1 {
             continue;
         }
-        let pr = read_serialized(&b);
+        let pr = read_serialized(b, (!st.eager).then_some(&src));
         lines += pr.line_offsets.len();
         if stage >= 3 {
             // (file 0 is the prelude's number, whose compilation leaves things out)
-            let u = compile_unit(&mut st, &pr, i as u32 + 2, path, "<top>").unwrap_or_else(|e| panic!("{path}:{}: {}", e.line, e.msg));
+            let u = compile_unit(&mut st, pr, i as u32 + 2, path, "<top>").unwrap_or_else(|e| panic!("{path}:{}: {}", e.line, e.msg));
             if stage == 4 {
                 print!("{u}");
                 u.codes.iter().for_each(|c| println!("{c}{:?}", c.handlers));

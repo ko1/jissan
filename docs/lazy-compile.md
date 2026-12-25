@@ -1,0 +1,53 @@
+# method の本体を、初めて呼ばれるときに compile する
+
+2026-12-25（load-1）。大きな gem を読む program では、読んだ method のほとんどが呼ばれない。読むときには「どんな引数の、どこに書かれた method か」だけを作り、本体の BASSAN / OBASSAN は初めて呼ばれるときに作る。
+
+## 1. 測ったこと（7df177e、開発機、命令数 M、1 回ずつ）
+
+`examples/load_stages.rs`（段を 1 つずつ足して流す）で、library の全 file を読むだけ（`if $nope` で包んで走らせない）。
+
+| | 読む行数 | prism の parse + serialize | Rust の AST | compile（BASSAN・検証・lower・割り当て） | 計 | CRuby master（起動の分を引く） |
+|---|---|---|---|---|---|---|
+| load_big.rb | 9,801 | 49 | 35 | 364 | 448 | 99 |
+| activerecord | 69,646 | 204 | 124 | 1,514 | 1,842 | 446 |
+| activesupport | 32,657 | 85 | 51 | 626 | 762 | 190 |
+| rubygems | 57,112 | 163 | 101 | 1,379 | 1,643 | 349 |
+| mail | 66,752 | 426 | 314 | 4,647 | 5,386 | 415 |
+| rubocop | 122,110 | 359 | 220 | 2,353 | 2,932 | 784 |
+| aws-sdk-s3 | 84,322 | 179 | 101 | 1,277 | 1,557 | 314 |
+
+parse だけなら CRuby の全部より少ない。8 割が compile なので、そこをしないのがいちばん効く。
+
+## 2. 延ばすもの・延ばさないもの
+
+- **延ばす: `def` の本体**（引数の既定値の式も）。`def` は新しい scope を開くので、外側の変数・`captured` の判定・`it`・loop・`rescue` のどれとも関係が無い。外から要るのは file ごとのこと（encoding・refinement の印）だけ
+- 延ばさない: class / module の本体とトップレベル（読むとすぐ走る）、block（外側の関数の変数の置き場所〔環境か register か〕が block の中身で決まる。`captured` は本体を歩けば分かるが、外側の AST の木と scope の列を持ち続けることになる）。延ばした `def` の中の block・入れ子の `def`・class の本体は、その `def` と一緒に（入れ子の `def` はもう 1 度延ばして）作る
+- 延ばさない `def`: 本文に `retry` の字があるもの（`Invalid retry` を読んだ時に出すため）、`using` が効きうる file の全部（docs/refinements.md 2）
+
+## 3. 何を持っておくか
+
+| 案 | 持つもの | 初めて呼ぶときの仕事 | |
+|---|---|---|---|
+| Rust の AST | 1 行あたり 1 KB 前後（node は 100 byte を超える） | compile だけ | 大きすぎる |
+| **prism の serialize した byte 列** | source の 0.7〜2 倍（activerecord 2.4 MB → 3.0 MB） | その `def` の分だけ AST に読む + compile | **これ** |
+| source の範囲から読み直す | source（1 倍） | もう 1 度 parse（magic comment・前方の文脈を渡し直す） | 走る method は parse が 2 倍、prism の文脈の再現が要る |
+
+prism は `DefNode` にだけ長さを書いていて（飛ばして読むため）、AST に読むときも本体を飛ばせる。番地・名前の表・行の表は file 全体のものをそのまま使うので、行番号・`__LINE__`・flip-flop と `/o` の番号は、先に作ったときと同じになる。延ばした `def` が 1 つも無い file の byte 列は捨てる。
+
+## 4. 読んだ時に作るもの
+
+- **関数の番号は読んだ時に決める。** `Method::Func(番号, ..)` は表・alias・Method object・cache に写されるので、変えない
+- 中身の無い `Code`（`Code::is_deferred`）: 引数の数と種類は本物。`arity`・`parameters`・`source_location`・`inspect`・`ruby2_keywords` は、これと `sigs` で答え、本体を作らない。frame の大きさは「どんな register の列にも入らない」値、`simple` は偽
+- 本体の Regexp の literal の検査（SyntaxError と `$VERBOSE` の警告）は読んだ時に、書かれた順でする。byte 列を歩いて literal だけを見る（AST は作らない）。`/` も `%r` も無い本文は歩かない
+
+## 5. 初めて呼ぶとき（`Vm::compile_deferred`）
+
+- 呼び出しの速い道には検査を足さない。`send_miss`（inline cache を埋める前）で作る。そこを通らない呼び出し（組み込みから・refinement・`send`）は `enter_func` に来て、frame が register に入らないので遅い道に落ち、そこで作ってやり直す
+- できた本体は、file は元のまま、表は後ろに足した unit（`eval` と同じ足し方）。`codes[番号]` を差し替える。元の番号から新しい unit への対応（`Vm::homes`）を、BASSAN（JIT）・`ScopeInfo`（`binding`・`eval`）・refinement の写しを引く所だけが見る
+- その間、Ruby のコードも GC も割り込みも走らない（literal は byte 列のまま unit に入り、object を作らない）。だから GC の root は増えず、2 本の Thread が同時に来る形も起きない（VM の lock を持ったまま終わる）
+- 失敗（まだ無い構文の NotImplementedError、native stack が足りない SystemStackError）は、その呼び出しの例外。中身の無い `Code` は残り、次の呼び出しでまた試す。**先に作る形では、対応していない構文は file を読む時に process を終わらせていた**
+
+## 6. JIT・道具
+
+- profile は本物の `Code` の中の数なので、作ってから数え始める。機械語が埋める相手（`simple` な関数）は必ず作られている
+- `--dump`・`--dump-code` と `GARUBY_EAGER_COMPILE=1` は、今までの形（全部を先に作る）
