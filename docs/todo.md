@@ -14,7 +14,6 @@
 
 - [ ] `[P1][M]` 要旨: rails 束 1D。`File.open`・`Dir.glob`・IO の object、`IOError` ほかの定数 46 個、小さい method。同 `repro/file1.rb`。rails-1d が作業中。
 - [ ] `[P1][M]` 要旨: rails 束 2、encoding の残り（enc-1 の後）。byte 単位の `read(n)` と `unpack`、UTF-16LE / BE、`encode(xml: :attr)`、`Random.urandom` の長さ。確かめ: tzinfo の全時間帯が読める。
-- [ ] `[P1][L]` 要旨: rails 束 3、正規表現の本物。railsbench の 1,078 個のうち 63 個がコンパイルできず、step の上限にも当たる（エラー表示の道で 1 回）。同 `tables/regexps.txt`・`tools/check_regexps.rb`。下の「本物の Regexp をいつ作るか」の答えにあたる。
 - [ ] `[P3][S]` 要旨: C 拡張の層を入れた merge（2639bdc）で、拡張を使わない Optcarrot の命令数が +0.058 %（`--jit` +0.050 %）。原因を見る（cext-1 12-25、trials 2026-12-22-garuby-jit-teams の gates/cext-1-4-counts.txt）
 - [ ] `[P3][S]` 要旨: C の API の小さい違い（cext-1 12-24、二つ目の review。一覧は `cext/test/known-diff.txt` の adv*・rep2）: `rb_block_proc` が毎回別の Proc（actual `equal?` false・expected true）、`rb_iter_break` で外の block の loop を抜ける（actual LocalJumpError・expected 42）、`rb_integer_pack` の nails、`rb_cstr_to_inum` の負の基数、RangeError などの文、`rb_obj_clone` が利用者の `clone` を呼ぶ
 - [ ] `[P3][S]` 要旨: 名前の無い class の singleton class の `inspect` が actual `#<Class:>`・expected `#<Class:#<Class:0x…>>`（cext-1 12-24）
@@ -149,7 +148,6 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 - [ ] `[P2][M]` 要旨: `__callee__` が無い（確認 12-24）。alias で呼んだ名前が frame に無い（旧 L6・L120 (a)）。
 - [ ] `[P2][S]` 要旨: Method の proc の引数。`{a: 1}.map(&method(:reg))`（引数 2 個）が actual ArgumentError・expected `[[:a, 1]]`。`method(:m).to_proc.parameters` が `[]`、arity が -1（確認 12-24）（旧 L104・L226）。
 - [ ] `[P2][S]` 要旨: main の `private` / `public` が無い（確認 12-24）。actual NameError。起動を増やさず、最初の呼び出しで作る（旧 L25 (1)）。
-- [ ] `[P2][S]` 要旨: Regexp リテラルが評価のたびに新しい object になり、`Regexp.new` の再定義がリテラルに効く（確認 12-24）。`if /re/` は NotImplementedError。`/a{5,4}/` は SyntaxError でなく実行時の RegexpError（旧 L124・L136・L281・L428）。
 - [ ] `[P3][S]` 要旨: 同じ object にならないもの（確認 12-24）: `# frozen_string_literal: true` のリテラル、`-"str"`、`nil.to_s`、`Symbol#name`、`defined?` と `__FILE__` の String（凍結もしていない）。CRuby は同じ object（旧 L7 (3)・L108・L331）。
 - [ ] `[P3][S]` 要旨: eval と Binding の残り（docs/eval.md の E5 の末尾）（確認 12-24）: 分割代入の引数を持つメソッドの eval の `super`、`Binding#implicit_parameters`、凍結した String の `instance_eval` の `def`（expected: TypeError）。ブロックから作った binding は、レジスタの変数を見られない（`cov_clo316_1201`）（旧 L19・L20・L25・L26・L105）。
 - [ ] `[P3][S]` 要旨: singleton class と prepend の端（確認 12-24）: `Sng.new.singleton_class.new` が class の `new` を通らない、`undef_method` の後の `private :g` が NameError にならない、`#<Class:#<Object>>` にアドレスが無い（`"#{o}"` で `to_s` が String を返さないときも）（旧 L48・L78・L197・L346・L518 (6)）。
@@ -165,7 +163,6 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 - [ ] `[P3][S]` 要旨: `to_ary` の変換の残り（sem-3 12-24）: `[[1], obj].transpose` が `to_ary` を見ず IndexError（expected: 変換、できなければ TypeError）、`flatten` が `method_missing` の `to_ary` を見ない、`zip`・`product`（late.rb）が private な `to_ary` と `method_missing` を見ない。
 - [ ] `[P3][S]` 要旨: メソッドの中の引数なしの `private` が既定の可視性に効かない扱い（CRuby は警告して private にする例があった、確認 12-24）、内部の source を読んでいる間の利用者の `def` の扱い、builtin からの呼び出しの可視性、`Proc` の `break` の生存の判定（同じリテラルの後の呼び出しに break しうる）、パターンの要素の読みで再定義した `[]` を呼ばないこと（最後の 3 つは確かめていない）（旧 L131・L257・L301・L306・L307）。
 - [ ] `[P3][S]` 要旨: Float の Range と NaN（oc-5 2026-12-24、CRuby master）。`(6.5..7.5) === Float::NAN` #=> `false` (expected: `ArgumentError: comparison of Float with NaN failed: comparator returned nil`)。`cover?`・`include?`・`1.5..`・`..1.5` も。Integer の Range は両方 false。
-- [ ] `[P3][S]` 要旨: Regexp が `to_str` を呼ばない（oc-5 2026-12-24）。`class A; def to_str = "abc"; end; /b/ === A.new` #=> `false` (expected: `true`)、`/b/ =~ A.new` #=> `TypeError` (expected: 1)。
 - [ ] `[P2][M]` 要旨: `Method#to_proc` が arity -1・parameters `[[:rest, :a], ...]` の lambda を返す（sem-4 12-24、prelude.rb の Ruby の wrapper）。`method(:reg).to_proc.parameters` #=> `[[:rest, :a]]` (expected: `[[:req, :a], [:key, :k]]`)。native の Proc（method の呼び出しを持つ）が要る。`{a: 1}.map(&method(:reg))` は今は通る。
 - [ ] `[P3][S]` 要旨: set.rb・lazy.rb・enumx.rb の stub（`to_set`・`lazy`・`chain`・`Enumerator#next` ほか）は、load 後に名前で送り直す（subclass の `Range#to_set` を見つけるため）ので、prepend した同名の method が最初の 1 回だけ 2 度呼ばれ、alias の写しは直らない（sem-4 12-24、late.rb・pack.rb は直した）。stub の owner より前の module だけを飛ばす探索が要る。
 - [ ] `[P3][S]` 要旨: owner が違う（sem-4 12-24、総当たりで見つけた）。`Integer#finite?`・`infinite?`・`Float#div`・`remainder`・`Numeric#step`（Integer が持つ）は、CRuby では Numeric の method（`Integer.instance_method(:finite?).owner` #=> Integer / expected Numeric、`remove_method` が NameError にならない、prepend した Numeric の `step` が呼ばれない）。`Kernel#include`・`at_exit`（CRuby は private・`Kernel#include` は無い）、`Proc#clone`・`Float#round` の上書きの `super`（actual SystemStackError / expected: Numeric#round）。
@@ -181,9 +178,12 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 - [ ] `[P2][S]` 要旨: `SecureRandom.alphanumeric` が NoMethodError（`random_number` が無い。rev-enc、前から）。
 - [ ] `[P3][S]` 要旨: Proc の subclass（enc-1 12-24、`proc_class_label_1018`・前から）: `Class.new(Proc).new { }.class` が Proc（expected subclass）、`to_s` の class の名前。FrozenError の message が利用者の `self.to_s` を使わない。
 - [ ] `[P3][S]` 要旨: 同梱の prism が CRuby のものより古い（enc-1 12-24、`cov_fn131_1130` の 760 行）: `# encoding=ascii-8bit` が actual BINARY / expected UTF-8。上げるときに `tools/gen_prism_ast.rb` で作り直す。
-- [ ] `[P3][S]` 要旨: rev-enc の残り（docs/encoding.md 6）: 1 byte の Latin 系の大小と `succ`、`Symbol#inspect` の `\0`（expected `\x00`）、`Regexp#to_s` の NUL、`casecmp?` の ß・ﬁ、`unpack("U*")` の過長の列、`unpack` の壊れた書式、`encode(replace: 壊れた String)`、StringIO の UTF-16 の `gets`・途中で切れた文字の `getc`・`ungetc`、`Regexp#dup`、`remove_const(:Encoding)` の後の `encoding`、`"é%5s"` の UTF-16、Regexp の中の GB18030 の 4 byte の文字（`other_char`、段 2）。
+- [ ] `[P3][S]` 要旨: rev-enc の残り（docs/encoding.md 6）: 1 byte の Latin 系の大小と `succ`、`Symbol#inspect` の `\0`（expected `\x00`）、`casecmp?` の ß・ﬁ、`unpack("U*")` の過長の列、`unpack` の壊れた書式、`encode(replace: 壊れた String)`、StringIO の UTF-16 の `gets`・途中で切れた文字の `getc`・`ungetc`、`remove_const(:Encoding)` の後の `encoding`、`"é%5s"` の UTF-16、Regexp の中の GB18030 の 4 byte の文字（`other_char`、段 2）。
 - [ ] `[P3][S]` 要旨: encoding の残りの差（docs/encoding.md 6）: `inspect` の結果の encoding（Struct・Set ほか）、UTF-8 でない名前のある source、`-E`、`crypt`。
-- [ ] `[P2][L]` 要旨: 間に合わせの Regexp に無いもの（確認 12-24）: 後読み、atomic、possessive、`\p{}`、`\G`、`\k<n>`・`\g<>`、`MatchData#regexp`、`start_with?(re)`。標準ライブラリの erb・uri・shellwords が `\G` と possessive で止まる。`(a*)*b` は step の上限で RegexpError。Optcarrot の `--opt` もここを通る。runtime は自前で持つ（user 2026-12-09）ので、本物を作るかは「後で決めること」（旧 L136・L146・L253・L372）。
+- [ ] `[P3][S]` 要旨: 正規表現の残り（re-1 2026-12-24、docs/regexp.md 5）: EUC-JP・Shift_JIS のパターンの `\p{Greek}` など、ISO-8859-* の非 ASCII の大小、`Regexp.allocate.inspect`、MatchData が frozen でない String の本文を写す、自前の SyntaxError に source の抜き書きが無い。Shift_JIS・EUC-JP の `/i` と半角カナの `\b`（`(+"\xb1").force_encoding("Shift_JIS").match?(/\b/)` #=> false (expected: true)）、`# coding: us-ascii` の `/\p{Alpha}/`・`/\xff/` の encoding（actual US-ASCII / expected BINARY）、`eval('/#{"x+"}(a)\4/')` が RegexpError（expected SyntaxError）、壊れた String での `StringScanner#scan_integer`（ArgumentError / nil）と失敗した scan の後の `matched`、`{a: 1}.any?(/a/)` が ArgumentError（expected false）、`MatchData#inspect` の encoding、文字クラスが `/i` で約 100 個の選択肢になる式の遅さ（`[[:alpha:]]{3,40}?b`、1 文字 11 万命令）。
+- [ ] `[P3][S]` 要旨: 空になりうる loop の中の後読みの選択は、失敗を覚えない（re-1 2026-12-24、docs/regexp.md 3）。`(?:a?(?<=(?:a|a){30}))*` のような、固定長で枝の多い後読みが loop の中にあると遅い。案: 後読みの中を独立した入れ子（先読みと同じ）として扱う。
+- [ ] `[P2][M]` 要旨: frozen でない String への照合が、MatchData のために毎回本文を写す（re-1 2026-12-24、docs/regexp.md 5）。`s = "ab" * 200_000; i = 0; while i = s.index(/b/, i); i += 1; end` が 9,375 M 命令（CRuby 444 M）、長さの 2 乗。CRuby は本文を共有し、変えるときに写す。案: MatchData は String を指し、header の 1 bit で「照合が見ている」を示し、変える道（`Heap::with_string`）がその bit を見て先に写しを渡す。StringScanner の速さ（`ss_tok` が CRuby の約 5 倍の命令、Ruby で書いてある）も。
+- [ ] `[P3][S]` 要旨: 文字の位置と byte の位置の変換（rev-re 2026-12-24、正規表現の外）: 非 ASCII の String で `while i = s.index("b", i); i += 1; end` が長さの 2 乗。`rindex`・`rpartition`・`slice!` の最初の 1 回が約 81 M 命令（late.rb の読み込みか。変更前から）。
 - [ ] `[P3][S]` 要旨: String の欠け: `crypt`、`strip("x")`、`$/` が nil（expected `"\n"`）（旧 L23・L122 (d)・L127 (4)・L280。ほかは enc-1 12-24 に入れた）。
 
 ### 数・Range・Array・Hash・Struct
@@ -199,7 +199,7 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 - [ ] `[P3][S]` 要旨: Array（確認 12-24）: `["a"].delete(o)` が `o == "a"` を呼ばない、`Array#[]` の ArithmeticSequence が範囲外のとき actual TypeError・expected RangeError（旧 L243・L516・L518 (4)(7)）。
 - [ ] `[P3][S]` 要旨: Enumerator（docs/enumerator.md）（確認 12-24）: 値なしの yield を `|*a|` で受けると `[nil]`、`([1].each + [2, 3]).each_slice(2).size`、`Enumerator#inspect` のキーワード、ブロックなしの `then`、`Lazy#eager.size`・`tap_each`。確かめていない: `feed`、キーワードの転送、再帰した `inspect`（旧 L4・L112・L228・L232・L426）。
 - [ ] `[P3][S]` 要旨: Struct・Data・Set（確認 12-24）: 循環した Struct の `==`（`recursive_hash_eq_1122b`）、Data の `singleton_methods` と `respond_to?(:new)` に内部の名前が見える、`Set#instance_variables` に `@hash` が見える、`Set.allocate`。確かめていない: 再帰の guard の表が Fiber ごとか（旧 L98・L111・L135）。
-- [ ] `[P3][S]` 要旨: `allocate` が Range・Regexp・Fiber で NotImplementedError、`Rational.allocate` が通る（確認 12-24）（旧 L114）。
+- [ ] `[P3][S]` 要旨: `allocate` が Range・Fiber で NotImplementedError、`Rational.allocate` が通る（確認 12-24）（旧 L114）。
 - [ ] `[P3][S]` 要旨: 並びと表示の違い（確認 12-24）: `remove_const` して足し直した `constants` の順、`define_method` の引数の `inspect`（`dm(*)`）、`BasicObject.constants`、`instance_variables_to_inspect` を見ない、`module_function` の区間の `attr_*` の並び（旧 L103・L108・L132・L311）。
 - [ ] `[P3][S]` 要旨: 手書きテストの差 1〜5 行の長い尾。t/hand で 378 本（2026-12-16、stdout の行集合）。1 本ずつ原因が違う。例: `endless_limits_1122` の 13 行目が actual NoMethodError `'>'`・expected `["ab", "cab", "c"]`（確認 12-24）。この整理では全部を流していないので、上の項目に入れていない個別の件は旧 L2〜L26・L93〜L145・L225〜L281・L509 を見る。
 
@@ -257,7 +257,6 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 ## 後で決めること
 
 - [ ] `[P2][M]` 要旨: rooting を静的に検査する lint（MIR の hazard analysis）を作るか。A: 作る（別 crate 約 1,000 行、nightly と `rustc-dev` の導入が要る、実行時の変更 0）。B: 動的な検査だけで行く（いまの STRESS_CALLS と fresh-ranges）。C: `Value<'gc>` に作り直す（642 関数の署名）。おすすめは A（docs/gc.md「Preventing it by construction」）。user の返事待ちで、その間は B（旧 L517）。
-- [ ] `[P2][L]` 要旨: 本物の Regexp をいつ作るか。ASTrust を待つ（user 2026-11-27）と決めた後で、runtime は自前で持つ（user 2026-12-09「じゃあ 1 で。」）になった。erb・uri・shellwords が止まる。返事が無い間は間に合わせに最小限を足す（旧 L136・L372）。
 - [ ] `[P2][M]` 要旨: File / IO のメソッドを増やすか。いまは増やさない方針。`File.open`・`IO.pipe`・`popen` で why.rb の 100 本超が止まる（旧 L11・L278）。
 - [ ] `[P3][L]` 要旨: Thread を入れるか。Fiber の上に、同時に 1 本だけ動く形。中断の検査は入った（docs/interrupts.md 6 に、足すもの）。user と 2026-12-24 に話した時点では、優先度は低い。
 - [ ] `[P3][S]` 要旨: eval の問い 4 つ（docs/eval.md 7 章）は既定で作った。変えるなら `PROC_BINDING_ALL_LOCALS` / `TOPLEVEL_BINDING_ALWAYS`、違う文字列の eval のコードの漏れ（問い 4 の (a)）（旧 L18・L25 (7)）。

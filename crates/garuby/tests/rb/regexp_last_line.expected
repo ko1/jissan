@@ -1,0 +1,10 @@
+["x", nil, 2, false, 2, false, nil, 3]
+[nil, 1, nil, true, 2, true, nil, 4]
+[nil, nil, 2, false, 2, true, nil, 4]
+nil
+nil
+nil
+#<TypeError: no implicit conversion of Integer into String>
+197
+nil
+1

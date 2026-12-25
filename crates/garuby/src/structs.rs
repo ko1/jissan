@@ -350,7 +350,7 @@ pub(crate) fn late_load(vm: &mut Vm, a: Args, owner: &str, name: &str) -> Result
 
 /// `direct`: late.rb and pack.rb define the real method in the stub's own class; set.rb, lazy.rb and enumx.rb define it in
 /// subclasses too (`Range#to_set`), so those stubs dispatch by name again.
-fn stub_run(vm: &mut Vm, a: Args, load: fn(&mut Vm, usize) -> Result<()>, direct: bool, owner: &str, name: &str) -> Result {
+pub(crate) fn stub_run(vm: &mut Vm, a: Args, load: fn(&mut Vm, usize) -> Result<()>, direct: bool, owner: &str, name: &str) -> Result {
     load(vm, a.top())?;
     // Read after the load (a GC point): the receiver and block stay rooted in the args.
     let recv = vm.recv(&a);

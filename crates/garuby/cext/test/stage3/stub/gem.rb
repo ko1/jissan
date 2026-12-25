@@ -1,13 +1,3 @@
-# (the atomic groups of nokogiri/css/tokenizer.rb: there is nothing in them to go back to; until bundle 3)
-begin
-  Regexp.new("(?>a)")
-rescue NotImplementedError
-  class << Regexp
-    alias __new new
-    def new(s, *r) = __new(s.is_a?(String) ? s.gsub("(?>", "(?:") : s, *r)
-  end
-end
-
 # What nokogiri/version/info.rb wants of rubygems, for an engine that has none (docs/rails-plan.md, bundle 7).
 module Gem
   class Version

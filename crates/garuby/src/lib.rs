@@ -42,7 +42,7 @@ pub mod method;
 pub mod prism;
 pub mod proc;
 pub mod random;
-pub mod regexp_stub;
+pub mod regexp;
 pub mod shape;
 #[allow(unsafe_code)] // signals (docs/unsafe.md 5)
 pub mod signal_os;
