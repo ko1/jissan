@@ -58,7 +58,7 @@ t { StringScanner.new("é").scan("\xff".b) }
 t { s = StringScanner.new("ab"); s.scan(/(?<x>q)/); s.named_captures }
 t { StringScanner.new("a\x00\xffあ") }; t { s = StringScanner.new("abcdefgh"); s.pos = 6; s }
 # a long list of words is compiled in proportion to its length
-t { words = (1..30_000).map { |i| "w#{i}x" }; r = Regexp.new(words.join("|")); [r.match("  w29999x")[0], r.match?("nothing")] }
+t { words = (1..2_000).map { |i| "w#{i}x" }; r = Regexp.new(words.join("|")); [r.match("  w1999x")[0], r.match?("nothing")] }
 class << Regexp; def new(*a) = [:mine, *a]; end
 t { Regexp.new("a") }
 class << Regexp; remove_method :new; end

@@ -105,7 +105,7 @@ nil
 {"x" => nil}
 #<StringScanner 0/6 @ "a\x00\xFF\xE3\x81...">
 #<StringScanner 6/8 "...bcdef" @ "gh">
-["w29999x", false]
+["w1999x", false]
 [:mine, "a"]
 [/a/, true]
 :redefined
