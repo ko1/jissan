@@ -126,9 +126,9 @@ else
 fi
 
 # etc, io/nonblock, io/console (also with a terminal, by script(1)), zlib, and nokogiri where a gem and the sources of its libraries are
-# (stage3/).  What they write to stderr is not compared: zlib's warnings of what a collection finds open.
+# (stage3/; racc as the gem has it for CRuby: its messages are not those of its Ruby version).  What they write to stderr is not compared: zlib's warnings of what a collection finds open.
 three="etc nonblock console zlib"
-if "$here/../build-ext.sh" "$out/ext3" etc io-nonblock io-console zlib > "$out/build-ext3.txt" 2>&1; then
+if "$here/../build-ext.sh" "$out/ext3" racc etc io-nonblock io-console zlib > "$out/build-ext3.txt" 2>&1; then
   ng=${NOKOGIRI_GEM:-$(ls -d "$HOME"/.rbenv/versions/*/lib/ruby/gems/*/gems/nokogiri-[0-9]* 2> /dev/null | awk -F/ '{print $NF "\t" $0}' | sort -V | tail -1 | cut -f2)}
   export NOKOGIRI_GEM=$ng NOKOGIRI_PORTS=${NOKOGIRI_PORTS:-$out/nokogiri-ports}
   if [ -z "$ng" ] || ! "$here/../build-nokogiri-ports.sh" "$NOKOGIRI_PORTS" > "$out/build-ports.txt" 2>&1; then echo "cext: no nokogiri gem, or not the sources of its libraries, to build from"
