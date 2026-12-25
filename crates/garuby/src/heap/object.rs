@@ -183,6 +183,7 @@ pub enum Kind {
     Regexp,
     MatchData,
     Exception,
+    Io,
     /// A C extension's struct (docs/cext.md).
     Data,
     // Blocks.
@@ -191,7 +192,7 @@ pub enum Kind {
     Slots,
 }
 
-pub(super) const KINDS: [Kind; 19] = [
+pub(super) const KINDS: [Kind; 20] = [
     Kind::Plain,
     Kind::Array,
     Kind::String,
@@ -207,12 +208,13 @@ pub(super) const KINDS: [Kind; 19] = [
     Kind::Regexp,
     Kind::MatchData,
     Kind::Exception,
+    Kind::Io,
     Kind::Data,
     Kind::Elems,
     Kind::Bytes,
     Kind::Slots,
 ];
-pub(super) const EXTERNAL_KINDS: usize = 6;
+pub(super) const EXTERNAL_KINDS: usize = 7;
 
 impl Kind {
     /// How many Values an object of an in-line kind starts with (the collector traces them;
@@ -539,6 +541,16 @@ impl Heap {
     pub fn used(&self) -> usize { self.top - self.space.base() }
     pub fn large_blocks(&self) -> usize { self.larges.len() }
     pub fn external_objects(&self) -> usize { self.externals.len() }
+
+    /// `f` of the payload of each object of `T::KIND`, the oldest first.  (The dead that no collection found are among them.)
+    pub fn each_external<T: External>(&mut self, f: &mut dyn FnMut(&mut T)) {
+        for i in 0..self.externals.len() {
+            let v = Value::from_addr(self.externals[i]);
+            if let Some(d) = self.external_mut::<T>(v) {
+                f(d);
+            }
+        }
+    }
     /// The objects that are not plain and have instance variables.
     pub fn side_objects(&self) -> usize { self.side.len() }
     pub fn stats(&self) -> GcStats { GcStats { total_bytes: self.stats.total_bytes + (self.top - self.gc_top) + self.charged, ..self.stats } }

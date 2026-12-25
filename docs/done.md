@@ -1,11 +1,21 @@
 # 済みの記録
 
+## 2026-12-25 path-1（Pathname）
+
+- [x] rails 束 5: Pathname（`pathname_builtin.rb` は CRuby の file そのまま + C の部分を `pathname.rb`（Ruby）で。`require "pathname"` で CRuby の `lib/pathname.rb` の前に読む。`Pathname` の裸の参照でも作る）。`Ractor`（main の 1 つだけ）、`GC.stat`、`ObjectSpace.each_object(Class / Module)` も。残りは todo「path-1 の残り」。tests/rb `pathname_random`（`PATHNAME_N=20000` まで CRuby と同じ）・`pathname_fs`・`ractor_main`・`gc_stat_objspace`。
+
 `docs/todo.md` の整理で、済みの項目をここへ移す（文面は変えない。元の節見出しの下に、新しい順）。
 
 ## 2026-12-25 call-1（呼び出しの重い形。docs/lazy-core.md・docs/keywords.md）
 
 - [x] `method_missing` で受ける呼び出しが、method が見つからないたびに ext.rb の全文を探す（1 回 366,460 命令、CRuby 1,503）。 直し: どの class にどの method がどの file から来るかの表を build 時に作って埋める。inline cache は「無かった」も覚える。1,642 命令。
 - [x] キーワード引数（`m(k: 1)` 6,483 命令・`--jit` 5,890、CRuby 695、YJIT 56）、渡さない既定値、`new` + キーワード、省略できる引数（`--jit` でも機械語にならない）。 直し: 名前の分かる組は Hash を作らず register へ。機械語でも native に呼び、inline 化する。
+
+## 2026-12-25 cext-3（C 拡張、段 3 の (a)(c)。docs/cext.md 8.5）
+
+- [x] rails 束 4c のうち etc・zlib・io/console・io/nonblock・nokogiri が、ソースのまま動く。残りは socket。
+- [x] `[P2][S]` 要旨: C 拡張と新しい IO のつなぎ（cext-3 12-25、io2 が master に入ってから。docs/cext.md 9.1）: 端末の `VMIN` 0・`VTIME` の読みが時間切れで戻らない（`$stdin.getch(min: 0, time: 0.2)` が actual 待ち続ける・expected nil）、`rb_io_read_pending`、`rb_io_t` の mode、`known-diff.txt` の io2 待ちの行
+  - 直し: cext-3。`io_fill` が端末の VMIN / VTIME を見る。`rb_io_t` の mode と path、先読みの残り、待ちは本物の IO から。
 
 ## 2026-12-24 cext-1（C 拡張の互換層、段 1。docs/cext.md）
 
@@ -17,6 +27,11 @@
 
 ## 2026-12-24 int-1（割り込みの検査、`trap`・Ctrl-C。docs/interrupts.md）
 
+- [x] `[P2][S]` ruby/spec の core/mutex/sleep_spec.rb が 60 秒で終わらず数が取れない（io-2 2026-12-25）。止まっていたのは lock していない `Mutex.new.sleep`（actual: 眠り続ける、expected: ThreadError）。lock を外して眠り、また取り、nil を返す。tests/rb `io_spec_finds`。
+- [x] rails 束 1D の仕上げ（io-2 2026-12-25、docs/io.md）: STDIN / STDOUT / STDERR も同じ `IoData`（読みと書きの buffer）、待つのは blop（user 2026-12-24、koruby / saruby の形。`blop.rs`）、子 process は 1 つの組み立て（`system`・`spawn`・`exec`・backquote・`popen` の redirect と option、`Process.wait` ほか）、`reopen`・`dup`・close の寿命、File / Dir / glob / fnmatch を CRuby の形に、`ARGF`、`Dir.scan`、finalizer。review（rev-io）の A の 9 件・B・D を直した。
+- [x] 変数は object を持ち続ける（io-2 2026-12-25、design.md 6.6 の 6。lead の判断で (f) 案）。
+- [x] `[P1][S]` （io-2 2026-12-25、済み） `RUBY_ENGINE` を `"ruby"` に、`RUBY_DESCRIPTION` に garuby を残す（koruby と同じ、2026-12-24。rails-1d が作業中）。確かめ: `require "active_support"` で concurrent-ruby が `SynchronizedMapBackend` を選ばない。
+- [x] `[P3][S]` （io-2 2026-12-25、済み） `$stdout.printf("")` の 2 回目が NoMethodError（private method 'printf'、確認 12-24）。IO に `printf` が無く、1 回目は IO の遅延の `method_missing` が Kernel のものを呼ぶ。`$stdout.write`・`tty?`・`fileno` も無い
 - [x] `[P2][S]` 要旨: 割り込みの検査を入れたら何 % 遅くなるかを測る小さい実験（lead 2026-12-24、user と話した）。いま garuby は検査をしない。YJIT / ZJIT は loop の戻りなどで毎回している（README「Speed」の注）。loop の戻りに検査を 1 つ入れて、11 本をベンチごとに前後で比べる。呼び出しの側は、深さの検査の上限（`Ctx::jit_limit`）を書き換えて引っ掛ける案で、検査を増やさずに済む。掛かったら side exit でインタプリタに降り、`trap` などはインタプリタが実行する。結果は下の「Thread を入れるか」の材料にもなる。
   - 結果: インタプリタの loop と呼び出しは +0、block を Rust から呼ぶたびに 2〜3 命令。機械語は loop の 1 周 2 命令。方式ごとの表は `~/ruby/src/trials/2026-12-24-garuby-interrupt-check/`。
 - [x] `Signal.trap` / `trap`・`Process.kill`・`Interrupt` / `SignalException` での終わり方・引数なしの `sleep`。
@@ -915,6 +930,8 @@ puts [1,2].sum
 - [x] 親クラスに `prepend` した module の定数（rev-oc5 2026-12-24）: `module X; K = :x; end; class P; K = :p; end; class I < P; end; P.prepend(X); I::K` #=> `:p` (expected: `:x`)。`Vm::const_ancestors` が、親でも自分を prepend より先に見ていた。
 - [x] `Integer#next`: `1.next` #=> NoMethodError (expected: 2)。
 - [x] ⑥' の review（rev-eqq 2026-12-24）で出たもの。親クラスに prepend した module があるときの `Module#constants` の順と、`defined?(B::X)` の可視性（どちらも定数の探索順を直した c0d6eb0 で入った後退）。`Integer`・`Float`・`nil`・`true`・`false` の `===` は自分のもの（`case Float::NAN when Float::NAN` #=> 1 (expected: 2)、`Kernel#===` の再定義が効かない）。private な `===` を `when`・`in`・`rescue` が呼べる。tests/rb/eqq_owners.rb・const_prepend_order.rb。
+- [x] rails 束 1D（rails-1d 2026-12-24）: `File.open`・`Dir.glob`・IO の object（`Kind::Io`、fd・read buffer・GC で close）、`File::Stat`・`FileTest`・`fnmatch`・`IO.pipe` / `popen` / `select`・`read_nonblock`・`*_nonblock`、`Errno` の全表、`IOError` ほかの定数、`$stdin`・`STDIN`・`Kernel#gets` / `readlines` / `open` / `system`、`RUBY_ENGINE` が "ruby"、小さい method（docs/io.md、docs/bug-ledger.md）。待ちは int-1 の形（docs/interrupts.md）。Fiber の storage は Fiber の object のもの（`Fiber.new(storage:)`・`Fiber#storage`・`Fiber[]`）。
+- [x] IO の中核が無い（確認 12-24）・File / IO のメソッドを増やすか（rails-1d 2026-12-24）: 上のとおり作った。残りは todo の「rails-1d の残り（IO）」。
 - [x] `Random.urandom(16)` / `SecureRandom.hex(16)` の例外（enc-1 2026-12-24）: 乱数の byte が BINARY になった。`tools/mt-flaky.list` の 5 行も消した。
 - [x] String ごとの encoding（enc-1 2026-12-24、docs/encoding.md）: header の空いた bit に encoding と coderange。UTF-8・US-ASCII・BINARY は全部の操作、103 個の名前と文字の区切り、UTF-16/32・ISO-8859-1・Windows-1252 への変換。`dump`・`undump`・`byteindex`・`bytesplice`・`unicode_normalize`・`grapheme_clusters`・`count`・`oct`・`String.new(encoding:, capacity:)` も。
 - [x] `inspect` の制御文字（`"\x03"` #=> `"\u0003"`）（enc-1 2026-12-24）。

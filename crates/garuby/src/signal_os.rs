@@ -111,6 +111,21 @@ pub fn now(signo: i32) -> Result<Action, i32> {
     if unsafe { sigaction(signo, std::ptr::null(), &mut old) } != 0 { Err(errno()) } else { Ok(action(old.handler)) }
 }
 
+/// `f`, and what `signo` does and the signals that are blocked as they were (`Command::exec` that comes back changed them).
+pub fn keeping<R>(signo: i32, f: impl FnOnce() -> R) -> R {
+    let mut old = SigAction { handler: 0, mask: [0; 16], flags: 0, restorer: 0 };
+    // S3: as in `now`, and what it gave put back.
+    let known = unsafe { sigaction(signo, std::ptr::null(), &mut old) } == 0;
+    let mask = set_mask(&[!FAULTS; 16]);
+    set_mask(&mask);
+    let r = f();
+    set_mask(&mask);
+    if known {
+        unsafe { sigaction(signo, &old, std::ptr::null_mut()) };
+    }
+    r
+}
+
 fn action(handler: usize) -> Action {
     match handler {
         SIG_DFL => Action::Default,
@@ -149,30 +164,73 @@ pub fn end_by(signo: i32) {
 }
 
 #[repr(C)]
-struct PollFd {
+#[derive(Clone, Copy, Debug)]
+pub struct PollFd {
     fd: c_int,
     events: i16,
     revents: i16,
 }
 
-/// Waits for `time` (None: for ever), or until a signal is pending.
-pub fn sleep(time: Option<std::time::Duration>) { wait(None, time); }
+pub const POLLIN: i16 = 1;
+pub const POLLOUT: i16 = 4;
 
-/// Waits until `fd` can be read (or is at its end), or a signal is pending.  True: the first.
-pub fn wait_readable(fd: std::os::fd::BorrowedFd) -> bool { wait(Some(fd), None) }
+impl PollFd {
+    pub fn new(fd: i32, events: i16) -> PollFd { PollFd { fd, events, revents: 0 } }
+    pub fn fd(&self) -> i32 { self.fd }
+    pub fn events(&self) -> i16 { self.events }
+    pub fn revents(&self) -> i16 { self.revents }
+    pub fn set_revents(&mut self, r: i16) { self.revents = r; }
+}
 
-/// A signal that comes between the look and the wait ends the wait: it is blocked from before the
-/// look, and let in by `ppoll`.
-fn wait(fd: Option<std::os::fd::BorrowedFd>, time: Option<std::time::Duration>) -> bool {
-    use std::os::fd::AsRawFd;
-    const POLLIN: i16 = 1;
-    let mut p = PollFd { fd: fd.map_or(-1, |f| f.as_raw_fd()), events: POLLIN, revents: 0 };
-    let ts = time.map(|t| TimeSpec { sec: t.as_secs() as i64, nsec: t.subsec_nanos() as i64 });
-    let old = set_mask(&[!FAULTS; 16]);
-    if !crate::interrupt::came() {
-        // S6: one descriptor (-1: ignored), a timeout and a set, of libc's layout.
-        unsafe { ppoll(&mut p, 1, ts.as_ref().map_or(std::ptr::null(), |t| t), &old) };
+/// Waits until one of `fds` is ready, for at most `time` (None: for ever), or until a signal is pending: how many are
+/// ready.  `probe`: a signal does not matter.  The pump of the blop engine sleeps here (blop.rs).
+///
+/// A signal that comes between the look and the wait ends the wait: it is blocked from before the look, and let in by
+/// `ppoll`.
+pub fn poll(fds: &mut [PollFd], time: Option<std::time::Duration>, probe: bool) -> usize {
+    // (a time of centuries: for ever)
+    let ts = time.and_then(|t| Some(TimeSpec { sec: i64::try_from(t.as_secs()).ok()?, nsec: t.subsec_nanos() as i64 }));
+    let call = |fds: &mut [PollFd], mask: *const [u64; 16]| {
+        // S6: a slice of descriptors, a timeout and a set (or none), of libc's layout.
+        unsafe { ppoll(fds.as_mut_ptr(), fds.len() as u64, ts.as_ref().map_or(std::ptr::null(), |t| t), mask) }
+    };
+    let n = if probe {
+        call(fds, std::ptr::null())
+    } else {
+        let old = set_mask(&[!FAULTS; 16]);
+        let n = if crate::interrupt::came() { -1 } else { call(fds, &old) };
+        set_mask(&old);
+        n
+    };
+    if n < 0 {
+        fds.iter_mut().for_each(|f| f.revents = 0);
     }
+    n.max(0) as usize
+}
+
+/// What ends the system call of a worker (blop.rs): CRuby keeps this signal for the same.
+pub const KICK: c_int = 26;
+
+extern "C" fn on_kick(_: c_int) {}
+
+/// `KICK` does nothing but that.
+pub fn catch_kick() {
+    let new = SigAction { handler: on_kick as *const () as usize, mask: [!0; 16], flags: SA_ONSTACK, restorer: 0 };
+    // S3: as in `set`; the handler does nothing.
+    unsafe { sigaction(KICK, &new, std::ptr::null_mut()) };
+}
+
+/// `f` with the signals blocked: a thread that it makes starts so.
+pub fn without_signals<R>(f: impl FnOnce() -> R) -> R {
+    let old = set_mask(&[!0; 16]);
+    let r = f();
     set_mask(&old);
-    p.revents != 0
+    r
+}
+
+/// This thread takes `KICK` and nothing else.
+pub fn allow_kick() {
+    let mut m = [!0; 16];
+    m[0] = !(1 << (KICK - 1));
+    set_mask(&m);
 }

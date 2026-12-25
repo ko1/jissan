@@ -1039,11 +1039,13 @@ impl<'a> Compiler<'a> {
             params[i].keyword_order().chain(rest).enumerate().map(|(j, (name, default))| (name, default, slot(i) + j)).collect()
         });
         for &l in &locals {
+            // (of parameters of one name, `_a`, the first; one with a default gets its value below)
+            let keyword = kws.iter().find(|k| k.0 == l);
             let v = match params.iter().position(|p| p.name == Some(l) && p.kind != ParamKind::Keywords && is_arg(p)) {
-                Some(i) => cx.b.param(slot(i)),
-                None => match kws.iter().find(|k| k.0 == l && k.1.is_none()) {
-                    Some(k) => cx.b.param(k.2),
-                    None => nil,
+                Some(i) if keyword.is_none() || params[i].kind != ParamKind::Block => cx.b.param(slot(i)),
+                _ => match keyword {
+                    Some(k) if k.1.is_none() => cx.b.param(k.2),
+                    _ => nil,
                 },
             };
             match self.envs.last().unwrap().get(&l) {
@@ -1053,6 +1055,10 @@ impl<'a> Compiler<'a> {
                 }
                 None => {
                     let var = cx.temp();
+                    // (a variable of the core library keeps nothing: its analysis would cost every start)
+                    if !self.internal {
+                        cx.b.name_var(var);
+                    }
                     cx.vars.insert(l, var);
                     cx.b.def_var(var, v);
                 }
@@ -1120,6 +1126,8 @@ impl<'a> Compiler<'a> {
         }
         if let Some(Param { name: Some(name), kind: ParamKind::Block, .. }) = params.last()
             && scope == Scope::Method
+            // (`**_a, &_a`: the first of a name)
+            && !params[..params.len() - 1].iter().any(|p| p.name == Some(*name) || p.keyword_rest == Some(Some(*name)) || p.keywords.iter().any(|k| k.0 == *name))
         {
             let b = cx.ins(Insn::BlockProc);
             let loc = self.local(&cx, *name);
@@ -1149,7 +1157,9 @@ impl<'a> Compiler<'a> {
         if let Some(start) = cx.redo {
             cx.b.seal(start);
         }
-        Ok(cx.b.finish())
+        let mut f = cx.b.finish();
+        crate::held::find_clears(&mut f);
+        Ok(f)
     }
 
     /// The keyword `name`, given in the entry block's parameter `at` or not: its variable gets that or its default.

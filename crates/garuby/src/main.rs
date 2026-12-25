@@ -21,6 +21,10 @@ fn main() {
             Some("--dump") => dump = true,
             Some("--dump-code") => dump_code = true,
             Some("--no-opt") => opt = false,
+            Some("-v" | "--version") => {
+                println!("{}", garuby::builtins::ruby_description());
+                return;
+            }
             Some("-h" | "--help") => {
                 println!("{USAGE}");
                 return;
@@ -121,8 +125,7 @@ fn main() {
         if dump || dump_code {
             return Ok(());
         }
-        let out = Box::new(std::io::BufWriter::new(std::io::stdout()));
-        let mut vm = vm::Vm::new(st, out, heap_cfg);
+        let mut vm = vm::Vm::new(st, heap_cfg);
         let jit_stats = jit.stats != 0;
         vm.set_jit(jit);
         for u in units {

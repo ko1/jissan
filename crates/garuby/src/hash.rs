@@ -1238,7 +1238,7 @@ pub fn define(vm: &mut Vm) {
     vm.def(class, "dup", 0, dup);
     vm.def_private(class, "__dup", 0, dup);
     // A plain Hash copy for the methods written in Ruby that walk a snapshot (a subclass's `each` is not theirs to call).
-    vm.def_private(class, "__dup0", 0, |vm, a| {
+    vm.def(class, "__dup0", 0, |vm, a| {
         let copy = vm.hash(vm.recv(&a)).unwrap().clone();
         Ok(vm.new_external(ClassId::HASH, copy))
     });

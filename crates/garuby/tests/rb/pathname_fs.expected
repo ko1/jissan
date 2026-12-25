@@ -1,0 +1,58 @@
+class: Pathname
+mkpath: Pathname
+mkpath again: Pathname
+write: 14
+read: "one\ntwo\nthree\n"
+binread: "one"
+readlines: ["one", "two", "three"]
+each_line: ["one", "two", "three"]
+size: 14
+size?: [14, nil]
+zero?/empty?: [false, false, true, false]
+file?/directory?: [true, false, true, false]
+exist?: [true, false]
+ftype: ["file", "directory"]
+binwrite: 2
+binread g: [255, 0]
+open w: nil
+open r: "hi\n"
+children: ["a/b", "a/f.txt", "a/g.bin", "a/h.txt"]
+children(false): ["b", "f.txt", "g.bin", "h.txt"]
+each_child: ["b", "f.txt", "g.bin", "h.txt"]
+entries: [".", "..", "b", "f.txt", "g.bin", "h.txt"]
+each_entry: [".", "..", "b", "f.txt", "g.bin", "h.txt"]
+glob: ["f.txt", "h.txt"]
+Pathname.glob: ["b", "f.txt", "g.bin", "h.txt"]
+Pathname.glob base: ["b", "f.txt", "g.bin", "h.txt"]
+find: ["a", "a/b", "a/b/c", "a/f.txt", "a/g.bin", "a/h.txt"]
+find prune: ["a", "a/f.txt", "a/g.bin", "a/h.txt"]
+rename: 0
+rename check: true
+make_symlink: 0
+symlink?: [true, false]
+readlink: "a/f.txt"
+realpath: true
+realdirpath: true
+make_link: 0
+stat nlink: 2
+lstat: true
+chmod: 1
+mode: 384
+readable etc: [true, true, false, true, true]
+truncate: "one"
+utime: [1000, 2000]
+mkdir: 0
+mkdir again: Errno::EEXIST: File exists @ dir_s_mkdir - <dir>
+rmdir: 0
+opendir: ["b", "f.txt", "g.bin", "i.txt"]
+unlink file: 1
+delete dir: 0
+unlink missing: Errno::ENOENT: No such file or directory @ dir_s_rmdir - <dir>
+fnmatch: [true, false]
+expand_path: "x"
+getwd: Pathname
+pwd: true
+rmtree: Pathname
+rmtree check: false
+read missing: Errno::ENOENT: No such file or directory @ rb_sysopen - <dir>
+mktmpdir no block: true

@@ -345,3 +345,21 @@ class PV; def self_call = [self].map(&:pr); def self_pt = [self].map(&:pt); def 
 p pvt { o.self_call }, pvt { o.self_pt }, pvt { o.sp }
 class MM2; def method_missing(m, *a) = [m, a]; private def hid = 1; end
 p pvt { :hid.to_proc.call(MM2.new) }, pvt { [MM2.new].map(&:hid) }, pvt { :zz.to_proc.call(MM2.new, 1) }
+
+# found by rubyharness at the gate
+p proc { |**_a, &_a| _a }.call(1), proc { |*_a, **_a| _a }.call(1), proc { |_k: 5, **_k| _k }.call(1), proc { |_k: 5, **_k| _k }.call(_k: 6, z: 1)
+def same2(**_a, &_a) = _a
+p same2, same2(z: 1), same2(z: 1) { }
+class NilHash; def to_hash = nil; end
+try("nil to_hash") { all(**NilHash.new) }
+try("nil to_hash") { all(1, **NilHash.new) }
+class AskedH < Hash; def [](k) = ($asked << k; super); def key?(k) = ($asked << k; super); end
+$asked = []
+h = AskedH.new
+h[:a] = 1
+h[:b] = 2
+K2 = Struct.new(:a, :b, keyword_init: true)
+S2 = Struct.new(:a, :b)
+p K2.new(**h), S2.new(**h), $asked, format("%<a>d", **h), look(**h).first(2), (h <= {a: 1, b: 2}), $asked
+p defined?(Enumerator::ArithmeticSequence), defined?(Enumerator::Lazy), defined?(Enumerator::Zork)
+p Queue.instance_method(:push).arity, SizedQueue.instance_method(:push).arity, ConditionVariable.instance_method(:wait).arity, SizedQueue.instance_method(:push).parameters

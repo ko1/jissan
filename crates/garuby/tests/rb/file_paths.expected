@@ -1,0 +1,432 @@
+-- file_size_first
+3
+-- file_mtime_first
+Time
+File::Stat
+-- truncate
+Errno::EINVAL: Invalid argument @ rb_file_truncate - a
+10
+Errno::EINVAL: Invalid argument @ rb_file_s_truncate - a
+10
+[0, 4]
+[0, 8]
+[0, 2]
+[0, 2]
+TypeError: no implicit conversion of nil into Integer
+2
+TypeError: no implicit conversion of String into Integer
+2
+Errno::ENOENT: No such file or directory @ rb_file_s_truncate - nope
+2
+"01"
+-- flock
+0
+false
+0
+0
+0
+false
+0
+0
+false
+0
+-- utime
+1
+1000000000
+123456789
+123456789
+1000000001
+1.5
+0
+1
+5
+#<Errno::ENOENT: No such file or directory @ apply2files - nope>
+#<TypeError: can't convert String into time>
+1
+-5
+77
+-5
+9
+9
+-- join
+""
+"a"
+"a/b"
+"a/b"
+"a/b"
+"a/b"
+"a//b"
+"a//b"
+"a//b"
+"/"
+"/a"
+"a/"
+"/a"
+"/"
+"a/b/c"
+""
+"a/"
+"a/b"
+"a/"
+"/"
+"a/b/"
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion of Symbol into String
+TypeError: no implicit conversion of Integer into String
+"//a"
+"/"
+ArgumentError: recursive array
+"a"
+-- glob
+"*" 0 ["D.TXT", "a", "a[b]", "a{b}", "b.rb", "c.txt", "d", "dang", "ld", "x*y", "あ.rb"]
+"*" 4 [".", ".h", ".hd", "D.TXT", "a", "a[b]", "a{b}", "b.rb", "c.txt", "d", "dang", "ld", "x*y", "あ.rb"]
+"*" 8 ["D.TXT", "a", "a[b]", "a{b}", "b.rb", "c.txt", "d", "dang", "ld", "x*y", "あ.rb"]
+"*" 16 ["D.TXT", "a", "a[b]", "a{b}", "b.rb", "c.txt", "d", "dang", "ld", "x*y", "あ.rb"]
+"**" 0 ["D.TXT", "a", "a[b]", "a{b}", "b.rb", "c.txt", "d", "dang", "ld", "x*y", "あ.rb"]
+"**" 4 [".", ".h", ".hd", "D.TXT", "a", "a[b]", "a{b}", "b.rb", "c.txt", "d", "dang", "ld", "x*y", "あ.rb"]
+"**" 8 ["D.TXT", "a", "a[b]", "a{b}", "b.rb", "c.txt", "d", "dang", "ld", "x*y", "あ.rb"]
+"**" 16 ["D.TXT", "a", "a[b]", "a{b}", "b.rb", "c.txt", "d", "dang", "ld", "x*y", "あ.rb"]
+"**/" 0 ["d/", "d/e/"]
+"**/" 4 [".hd/", "d/", "d/.s/", "d/e/"]
+"**/" 8 ["d/", "d/e/"]
+"**/" 16 ["d/", "d/e/"]
+"**/*" 0 ["D.TXT", "a", "a[b]", "a{b}", "b.rb", "c.txt", "d", "d/e", "d/e/g.rb", "d/f.rb", "d/up", "dang", "ld", "x*y", "あ.rb"]
+"**/*" 4 [".", ".h", ".hd", ".hd/q.rb", "D.TXT", "a", "a[b]", "a{b}", "b.rb", "c.txt", "d", "d/.s", "d/.s/k.rb", "d/.z", "d/e", "d/e/g.rb", "d/f.rb", "d/up", "dang", "ld", "x*y", "あ.rb"]
+"**/*" 8 ["D.TXT", "a", "a[b]", "a{b}", "b.rb", "c.txt", "d", "d/e", "d/e/g.rb", "d/f.rb", "d/up", "dang", "ld", "x*y", "あ.rb"]
+"**/*" 16 ["D.TXT", "a", "a[b]", "a{b}", "b.rb", "c.txt", "d", "d/e", "d/e/g.rb", "d/f.rb", "d/up", "dang", "ld", "x*y", "あ.rb"]
+"**/*.rb" 0 ["b.rb", "d/e/g.rb", "d/f.rb", "あ.rb"]
+"**/*.rb" 4 [".hd/q.rb", "b.rb", "d/.s/k.rb", "d/e/g.rb", "d/f.rb", "あ.rb"]
+"**/*.rb" 8 ["b.rb", "d/e/g.rb", "d/f.rb", "あ.rb"]
+"**/*.rb" 16 ["b.rb", "d/e/g.rb", "d/f.rb", "あ.rb"]
+"*.rb" 0 ["b.rb", "あ.rb"]
+"*.rb" 4 ["b.rb", "あ.rb"]
+"*.rb" 8 ["b.rb", "あ.rb"]
+"*.rb" 16 ["b.rb", "あ.rb"]
+"d/*" 0 ["d/e", "d/f.rb", "d/up"]
+"d/*" 4 ["d/.", "d/.s", "d/.z", "d/e", "d/f.rb", "d/up"]
+"d/*" 8 ["d/e", "d/f.rb", "d/up"]
+"d/*" 16 ["d/e", "d/f.rb", "d/up"]
+"d/**" 0 ["d/e", "d/f.rb", "d/up"]
+"d/**" 4 ["d/.", "d/.s", "d/.z", "d/e", "d/f.rb", "d/up"]
+"d/**" 8 ["d/e", "d/f.rb", "d/up"]
+"d/**" 16 ["d/e", "d/f.rb", "d/up"]
+"d/**/" 0 ["d/", "d/e/"]
+"d/**/" 4 ["d/", "d/.s/", "d/e/"]
+"d/**/" 8 ["d/", "d/e/"]
+"d/**/" 16 ["d/", "d/e/"]
+"d/**/*" 0 ["d/e", "d/e/g.rb", "d/f.rb", "d/up"]
+"d/**/*" 4 ["d/.", "d/.s", "d/.s/k.rb", "d/.z", "d/e", "d/e/g.rb", "d/f.rb", "d/up"]
+"d/**/*" 8 ["d/e", "d/e/g.rb", "d/f.rb", "d/up"]
+"d/**/*" 16 ["d/e", "d/e/g.rb", "d/f.rb", "d/up"]
+"{a,b.rb}" 0 ["a", "b.rb"]
+"{a,b.rb}" 4 ["a", "b.rb"]
+"{a,b.rb}" 8 ["a", "b.rb"]
+"{a,b.rb}" 16 ["a", "b.rb"]
+"{d,ld}/*.rb" 0 ["d/f.rb", "ld/f.rb"]
+"{d,ld}/*.rb" 4 ["d/f.rb", "ld/f.rb"]
+"{d,ld}/*.rb" 8 ["d/f.rb", "ld/f.rb"]
+"{d,ld}/*.rb" 16 ["d/f.rb", "ld/f.rb"]
+"{a,nope}" 0 ["a"]
+"{a,nope}" 4 ["a"]
+"{a,nope}" 8 ["a"]
+"{a,nope}" 16 ["a"]
+"[a-c]*" 0 ["a", "a[b]", "a{b}", "b.rb", "c.txt"]
+"[a-c]*" 4 ["a", "a[b]", "a{b}", "b.rb", "c.txt"]
+"[a-c]*" 8 ["a", "a[b]", "a{b}", "b.rb", "c.txt"]
+"[a-c]*" 16 ["a", "a[b]", "a{b}", "b.rb", "c.txt"]
+"[!a]*" 0 ["D.TXT", "b.rb", "c.txt", "d", "dang", "ld", "x*y", "あ.rb"]
+"[!a]*" 4 [".", ".h", ".hd", "D.TXT", "b.rb", "c.txt", "d", "dang", "ld", "x*y", "あ.rb"]
+"[!a]*" 8 ["D.TXT", "b.rb", "c.txt", "d", "dang", "ld", "x*y", "あ.rb"]
+"[!a]*" 16 ["D.TXT", "b.rb", "c.txt", "d", "dang", "ld", "x*y", "あ.rb"]
+"[^a]*" 0 ["D.TXT", "b.rb", "c.txt", "d", "dang", "ld", "x*y", "あ.rb"]
+"[^a]*" 4 [".", ".h", ".hd", "D.TXT", "b.rb", "c.txt", "d", "dang", "ld", "x*y", "あ.rb"]
+"[^a]*" 8 ["D.TXT", "b.rb", "c.txt", "d", "dang", "ld", "x*y", "あ.rb"]
+"[^a]*" 16 ["D.TXT", "b.rb", "c.txt", "d", "dang", "ld", "x*y", "あ.rb"]
+"?" 0 ["a", "d"]
+"?" 4 [".", "a", "d"]
+"?" 8 ["a", "d"]
+"?" 16 ["a", "d"]
+"??" 0 ["ld"]
+"??" 4 [".h", "ld"]
+"??" 8 ["ld"]
+"??" 16 ["ld"]
+"a\\[b\\]" 0 ["a[b]"]
+"a\\[b\\]" 4 ["a[b]"]
+"a\\[b\\]" 8 ["a[b]"]
+"a\\[b\\]" 16 ["a[b]"]
+"a\\{b\\}" 0 ["a{b}"]
+"a\\{b\\}" 4 ["a{b}"]
+"a\\{b\\}" 8 ["a{b}"]
+"a\\{b\\}" 16 ["a{b}"]
+"x\\*y" 0 ["x*y"]
+"x\\*y" 4 ["x*y"]
+"x\\*y" 8 ["x*y"]
+"x\\*y" 16 ["x*y"]
+".*" 0 [".", ".h", ".hd"]
+".*" 4 [".", ".h", ".hd"]
+".*" 8 [".", ".h", ".hd"]
+".*" 16 [".", ".h", ".hd"]
+"./*" 0 ["./D.TXT", "./a", "./a[b]", "./a{b}", "./b.rb", "./c.txt", "./d", "./dang", "./ld", "./x*y", "./あ.rb"]
+"./*" 4 ["./.", "./.h", "./.hd", "./D.TXT", "./a", "./a[b]", "./a{b}", "./b.rb", "./c.txt", "./d", "./dang", "./ld", "./x*y", "./あ.rb"]
+"./*" 8 ["./D.TXT", "./a", "./a[b]", "./a{b}", "./b.rb", "./c.txt", "./d", "./dang", "./ld", "./x*y", "./あ.rb"]
+"./*" 16 ["./D.TXT", "./a", "./a[b]", "./a{b}", "./b.rb", "./c.txt", "./d", "./dang", "./ld", "./x*y", "./あ.rb"]
+"./**/*.rb" 0 ["./b.rb", "./d/e/g.rb", "./d/f.rb", "./あ.rb"]
+"./**/*.rb" 4 ["./.hd/q.rb", "./b.rb", "./d/.s/k.rb", "./d/e/g.rb", "./d/f.rb", "./あ.rb"]
+"./**/*.rb" 8 ["./b.rb", "./d/e/g.rb", "./d/f.rb", "./あ.rb"]
+"./**/*.rb" 16 ["./b.rb", "./d/e/g.rb", "./d/f.rb", "./あ.rb"]
+"d/" 0 ["d/"]
+"d/" 4 ["d/"]
+"d/" 8 ["d/"]
+"d/" 16 ["d/"]
+"d//" 0 ["d//"]
+"d//" 4 ["d//"]
+"d//" 8 ["d//"]
+"d//" 16 ["d//"]
+"d//*" 0 ["d//e", "d//f.rb", "d//up"]
+"d//*" 4 ["d//.", "d//.s", "d//.z", "d//e", "d//f.rb", "d//up"]
+"d//*" 8 ["d//e", "d//f.rb", "d//up"]
+"d//*" 16 ["d//e", "d//f.rb", "d//up"]
+"*/" 0 ["d/", "ld/"]
+"*/" 4 ["./", ".hd/", "d/", "ld/"]
+"*/" 8 ["d/", "ld/"]
+"*/" 16 ["d/", "ld/"]
+"*/*" 0 ["d/e", "d/f.rb", "d/up", "ld/e", "ld/f.rb", "ld/up"]
+"*/*" 4 ["./.h", "./.hd", "./D.TXT", "./a", "./a[b]", "./a{b}", "./b.rb", "./c.txt", "./d", "./dang", "./ld", "./x*y", "./あ.rb", ".hd/q.rb", "d/.s", "d/.z", "d/e", "d/f.rb", "d/up", "ld/.s", "ld/.z", "ld/e", "ld/f.rb", "ld/up"]
+"*/*" 8 ["d/e", "d/f.rb", "d/up", "ld/e", "ld/f.rb", "ld/up"]
+"*/*" 16 ["d/e", "d/f.rb", "d/up", "ld/e", "ld/f.rb", "ld/up"]
+"*/e" 0 ["d/e", "ld/e"]
+"*/e" 4 ["d/e", "ld/e"]
+"*/e" 8 ["d/e", "ld/e"]
+"*/e" 16 ["d/e", "ld/e"]
+"**/e" 0 ["d/e"]
+"**/e" 4 ["d/e"]
+"**/e" 8 ["d/e"]
+"**/e" 16 ["d/e"]
+"**/e/*" 0 ["d/e/g.rb"]
+"**/e/*" 4 ["d/e/g.rb"]
+"**/e/*" 8 ["d/e/g.rb"]
+"**/e/*" 16 ["d/e/g.rb"]
+"**/.*" 0 [".h", ".hd", "d/.s", "d/.z"]
+"**/.*" 4 [".", ".h", ".hd", "d/.s", "d/.z"]
+"**/.*" 8 [".h", ".hd", "d/.s", "d/.z"]
+"**/.*" 16 [".h", ".hd", "d/.s", "d/.z"]
+"**/**/*.rb" 0 ["b.rb", "d/e/g.rb", "d/f.rb", "あ.rb"]
+"**/**/*.rb" 4 [".hd/q.rb", "b.rb", "d/.s/k.rb", "d/e/g.rb", "d/f.rb", "あ.rb"]
+"**/**/*.rb" 8 ["b.rb", "d/e/g.rb", "d/f.rb", "あ.rb"]
+"**/**/*.rb" 16 ["b.rb", "d/e/g.rb", "d/f.rb", "あ.rb"]
+"ld/**/*.rb" 0 ["ld/e/g.rb", "ld/f.rb"]
+"ld/**/*.rb" 4 ["ld/.s/k.rb", "ld/e/g.rb", "ld/f.rb"]
+"ld/**/*.rb" 8 ["ld/e/g.rb", "ld/f.rb"]
+"ld/**/*.rb" 16 ["ld/e/g.rb", "ld/f.rb"]
+"ld/*" 0 ["ld/e", "ld/f.rb", "ld/up"]
+"ld/*" 4 ["ld/.", "ld/.s", "ld/.z", "ld/e", "ld/f.rb", "ld/up"]
+"ld/*" 8 ["ld/e", "ld/f.rb", "ld/up"]
+"ld/*" 16 ["ld/e", "ld/f.rb", "ld/up"]
+"d/{e,f.rb}" 0 ["d/e", "d/f.rb"]
+"d/{e,f.rb}" 4 ["d/e", "d/f.rb"]
+"d/{e,f.rb}" 8 ["d/e", "d/f.rb"]
+"d/{e,f.rb}" 16 ["d/e", "d/f.rb"]
+"{,d/}*.rb" 0 ["b.rb", "あ.rb", "d/f.rb"]
+"{,d/}*.rb" 4 ["b.rb", "あ.rb", "d/f.rb"]
+"{,d/}*.rb" 8 ["b.rb", "あ.rb", "d/f.rb"]
+"{,d/}*.rb" 16 ["b.rb", "あ.rb", "d/f.rb"]
+"d/./f.rb" 0 ["d/./f.rb"]
+"d/./f.rb" 4 ["d/./f.rb"]
+"d/./f.rb" 8 ["d/./f.rb"]
+"d/./f.rb" 16 ["d/./f.rb"]
+"d/../a" 0 ["d/../a"]
+"d/../a" 4 ["d/../a"]
+"d/../a" 8 ["d/../a"]
+"d/../a" 16 ["d/../a"]
+"d/up/a" 0 ["d/up/a"]
+"d/up/a" 4 ["d/up/a"]
+"d/up/a" 8 ["d/up/a"]
+"d/up/a" 16 ["d/up/a"]
+"*.{rb,txt}" 0 ["b.rb", "あ.rb", "c.txt"]
+"*.{rb,txt}" 4 ["b.rb", "あ.rb", "c.txt"]
+"*.{rb,txt}" 8 ["b.rb", "あ.rb", "c.txt"]
+"*.{rb,txt}" 16 ["b.rb", "あ.rb", "c.txt"]
+"*.TXT" 0 ["D.TXT"]
+"*.TXT" 4 ["D.TXT"]
+"*.TXT" 8 ["D.TXT"]
+"*.TXT" 16 ["D.TXT"]
+"" 0 []
+"" 4 []
+"" 8 []
+"" 16 []
+"/" 0 ["/"]
+"/" 4 ["/"]
+"/" 8 ["/"]
+"/" 16 ["/"]
+"dang" 0 ["dang"]
+"dang" 4 ["dang"]
+"dang" 8 ["dang"]
+"dang" 16 ["dang"]
+"{dang,a}" 0 ["dang", "a"]
+"{dang,a}" 4 ["dang", "a"]
+"{dang,a}" 8 ["dang", "a"]
+"{dang,a}" 16 ["dang", "a"]
+"nope/*" 0 []
+"nope/*" 4 []
+"nope/*" 8 []
+"nope/*" 16 []
+"d/e/.." 0 ["d/e/.."]
+"d/e/.." 4 ["d/e/.."]
+"d/e/.." 8 ["d/e/.."]
+"d/e/.." 16 ["d/e/.."]
+"**/f.rb" 0 ["d/f.rb"]
+"**/f.rb" 4 ["d/f.rb"]
+"**/f.rb" 8 ["d/f.rb"]
+"**/f.rb" 16 ["d/f.rb"]
+"d/*/" 0 ["d/e/", "d/up/"]
+"d/*/" 4 ["d/./", "d/.s/", "d/e/", "d/up/"]
+"d/*/" 8 ["d/e/", "d/up/"]
+"d/*/" 16 ["d/e/", "d/up/"]
+"{d/**/,}*.rb" 0 ["d/e/g.rb", "d/f.rb", "b.rb", "あ.rb"]
+"{d/**/,}*.rb" 4 ["d/.s/k.rb", "d/e/g.rb", "d/f.rb", "b.rb", "あ.rb"]
+"{d/**/,}*.rb" 8 ["d/e/g.rb", "d/f.rb", "b.rb", "あ.rb"]
+"{d/**/,}*.rb" 16 ["d/e/g.rb", "d/f.rb", "b.rb", "あ.rb"]
+"[" 0 []
+"[" 4 []
+"[" 8 []
+"[" 16 []
+"[a" 0 []
+"[a" 4 []
+"[a" 8 []
+"[a" 16 []
+"a]" 0 []
+"a]" 4 []
+"a]" 8 []
+"a]" 16 []
+"*[*]*" 0 ["x*y"]
+"*[*]*" 4 ["x*y"]
+"*[*]*" 8 ["x*y"]
+"*[*]*" 16 ["x*y"]
+"\\a" 0 ["a"]
+"\\a" 4 ["a"]
+"\\a" 8 ["a"]
+"\\a" 16 ["a"]
+"{a" 0 []
+"{a" 4 []
+"{a" 8 []
+"{a" 16 []
+"a}" 0 []
+"a}" 4 []
+"a}" 8 []
+"a}" 16 []
+"{a,{b.rb,c.txt}}" 0 ["a", "b.rb", "c.txt"]
+"{a,{b.rb,c.txt}}" 4 ["a", "b.rb", "c.txt"]
+"{a,{b.rb,c.txt}}" 8 ["a", "b.rb", "c.txt"]
+"{a,{b.rb,c.txt}}" 16 ["a", "b.rb", "c.txt"]
+"D*" 0 ["D.TXT"]
+"D*" 4 ["D.TXT"]
+"D*" 8 ["D.TXT"]
+"D*" 16 ["D.TXT"]
+"d*" 0 ["d", "dang"]
+"d*" 4 ["d", "dang"]
+"d*" 8 ["d", "dang"]
+"d*" 16 ["d", "dang"]
+"**/*/" 0 ["d/", "d/e/", "d/up/", "ld/"]
+"**/*/" 4 ["./", ".hd/", "d/", "d/.s/", "d/e/", "d/up/", "ld/"]
+"**/*/" 8 ["d/", "d/e/", "d/up/", "ld/"]
+"**/*/" 16 ["d/", "d/e/", "d/up/", "ld/"]
+"*/." 0 ["d/.", "ld/."]
+"*/." 4 ["./.", ".hd/.", "d/.", "ld/."]
+"*/." 8 ["d/.", "ld/."]
+"*/." 16 ["d/.", "ld/."]
+"*/.." 0 ["d/..", "ld/.."]
+"*/.." 4 ["./..", ".hd/..", "d/..", "ld/.."]
+"*/.." 8 ["d/..", "ld/.."]
+"*/.." 16 ["d/..", "ld/.."]
+"." 0 ["."]
+"." 4 ["."]
+"." 8 ["."]
+"." 16 ["."]
+".." 0 [".."]
+".." 4 [".."]
+".." 8 [".."]
+".." 16 [".."]
+"{.,..}/a" 0 ["./a"]
+"{.,..}/a" 4 ["./a"]
+"{.,..}/a" 8 ["./a"]
+"{.,..}/a" 16 ["./a"]
+"あ*" 0 ["あ.rb"]
+"あ*" 4 ["あ.rb"]
+"あ*" 8 ["あ.rb"]
+"あ*" 16 ["あ.rb"]
+"?.rb" 0 ["b.rb", "あ.rb"]
+"?.rb" 4 ["b.rb", "あ.rb"]
+"?.rb" 8 ["b.rb", "あ.rb"]
+"?.rb" 16 ["b.rb", "あ.rb"]
+"[あ]*" 0 ["あ.rb"]
+"[あ]*" 4 ["あ.rb"]
+"[あ]*" 8 ["あ.rb"]
+"[あ]*" 16 ["あ.rb"]
+"d/**/g.rb" 0 ["d/e/g.rb"]
+"d/**/g.rb" 4 ["d/e/g.rb"]
+"d/**/g.rb" 8 ["d/e/g.rb"]
+"d/**/g.rb" 16 ["d/e/g.rb"]
+"**a" 0 ["a"]
+"**a" 4 ["a"]
+"**a" 8 ["a"]
+"**a" 16 ["a"]
+"a**" 0 ["a", "a[b]", "a{b}"]
+"a**" 4 ["a", "a[b]", "a{b}"]
+"a**" 8 ["a", "a[b]", "a{b}"]
+"a**" 16 ["a", "a[b]", "a{b}"]
+"d/**e" 0 ["d/e"]
+"d/**e" 4 ["d/e"]
+"d/**e" 8 ["d/e"]
+"d/**e" 16 ["d/e"]
+"**/d/**/*" 0 ["d/e", "d/e/g.rb", "d/f.rb", "d/up"]
+"**/d/**/*" 4 ["d/.s", "d/.s/k.rb", "d/.z", "d/e", "d/e/g.rb", "d/f.rb", "d/up"]
+"**/d/**/*" 8 ["d/e", "d/e/g.rb", "d/f.rb", "d/up"]
+"**/d/**/*" 16 ["d/e", "d/e/g.rb", "d/f.rb", "d/up"]
+"ld/" 0 ["ld/"]
+"ld/" 4 ["ld/"]
+"ld/" 8 ["ld/"]
+"ld/" 16 ["ld/"]
+"ld/**/" 0 ["ld/", "ld/e/"]
+"ld/**/" 4 ["ld/", "ld/.s/", "ld/e/"]
+"ld/**/" 8 ["ld/", "ld/e/"]
+"ld/**/" 16 ["ld/", "ld/e/"]
+"d/up/**/*.rb" 0 ["d/up/b.rb", "d/up/d/e/g.rb", "d/up/d/f.rb", "d/up/あ.rb"]
+"d/up/**/*.rb" 4 ["d/up/.hd/q.rb", "d/up/b.rb", "d/up/d/.s/k.rb", "d/up/d/e/g.rb", "d/up/d/f.rb", "d/up/あ.rb"]
+"d/up/**/*.rb" 8 ["d/up/b.rb", "d/up/d/e/g.rb", "d/up/d/f.rb", "d/up/あ.rb"]
+"d/up/**/*.rb" 16 ["d/up/b.rb", "d/up/d/e/g.rb", "d/up/d/f.rb", "d/up/あ.rb"]
+["f.rb"]
+["e", "e/g.rb", "f.rb", "up"]
+[]
+["D.TXT", "a", "a[b]", "a{b}", "b.rb", "c.txt", "d", "dang", "ld", "x*y", "あ.rb"]
+["/"]
+["."]
+["d/f.rb"]
+["b.rb", "あ.rb", "d/f.rb"]
+["b.rb", "あ.rb", "a"]
+["b.rb", "c.txt"]
+["b.rb", "あ.rb"]
+["f.rb"]
+["/", "e/"]
+[""]
+#<TypeError: no implicit conversion of nil into String>
+#<TypeError: no implicit conversion of Integer into String>
+#<ArgumentError: nul-separated glob pattern is deprecated>
+#<TypeError: no implicit conversion of String into Integer>
+#<ArgumentError: expected true or false as sort: 1>
+#<ArgumentError: unknown keyword: :foo>
+nil
+["b.rb", "あ.rb"]
+-- fnmatch_args
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion of nil into Integer
+true
+TypeError: no implicit conversion of Symbol into String
+true
+ArgumentError: wrong number of arguments (given 1, expected 2..3)
+-- dir_new_later_files
+["x"]
+NilClass
+-- exist_race
+false
+300

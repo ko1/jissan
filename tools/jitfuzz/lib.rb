@@ -29,11 +29,13 @@ module JitFuzz
     'jit3-int' => [{ 'GARUBY_JIT_THRESHOLD' => '3', 'GARUBY_INT_STRESS' => '5' }, ['--jit', '-r', "#{__dir__}/int_handler.rb"], 'interp'],
     'jit1-int' => [{ 'GARUBY_JIT_THRESHOLD' => '1', 'GARUBY_INT_STRESS' => '2' }, ['--jit'], 'interp'],
     'jit1-gc' => [{ 'GARUBY_JIT_THRESHOLD' => '1', 'GARUBY_GC_STRESS' => '1', 'GARUBY_GC_QUIET' => '1' }, ['--jit'], 'gc'],
+    # does each variable keep its object (locals.rs, a panic if not)
+    'locals' => [{ 'GARUBY_CHECK_LOCALS' => '1', 'GARUBY_GC_STRESS' => '3', 'GARUBY_GC_QUIET' => '1' }, [], 'interp'],
     # run only when jit1-gc differs from interp
     'gc' => [{ 'GARUBY_GC_STRESS' => '1', 'GARUBY_GC_QUIET' => '1' }, [], 'interp'],
   }.each { |_, (env, args)| env['GARUBY_JIT_CHECK'] = '1' if args.include?('--jit') }.freeze
   CLEAR = %w[GARUBY_JIT GARUBY_JIT_THRESHOLD GARUBY_JIT_EXIT_STRESS GARUBY_JIT_EXIT_LIMIT GARUBY_JIT_STATS GARUBY_JIT_CHECK
-             GARUBY_NO_OPT GARUBY_INT_STRESS GARUBY_JIT_POLL GARUBY_GC_STRESS GARUBY_GC_QUIET RUBYOPT RUBYLIB].freeze
+             GARUBY_NO_OPT GARUBY_INT_STRESS GARUBY_JIT_POLL GARUBY_GC_STRESS GARUBY_GC_QUIET GARUBY_CHECK_LOCALS RUBYOPT RUBYLIB].freeze
 
   class Runner
     attr_reader :ruby, :garuby

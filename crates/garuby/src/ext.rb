@@ -33,6 +33,26 @@ class SystemExit < Exception
 end
 
 module Process
+  # process.rb has the real ones (it is never read before this file).
+  def self.spawn(...) = (__load_io; spawn(...))
+  def self.exec(...) = (__load_io; exec(...))
+  def self.wait(...) = (__load_io; wait(...))
+  def self.wait2(...) = (__load_io; wait2(...))
+  def self.waitpid(...) = (__load_io; waitpid(...))
+  def self.waitpid2(...) = (__load_io; waitpid2(...))
+  def self.waitall(...) = (__load_io; waitall(...))
+  def self.detach(...) = (__load_io; detach(...))
+  def self.last_status(...) = (__load_io; last_status(...))
+  def self.uid(...) = (__load_io; uid(...))
+  def self.gid(...) = (__load_io; gid(...))
+  def self.euid(...) = (__load_io; euid(...))
+  def self.egid(...) = (__load_io; egid(...))
+  def self.groups(...) = (__load_io; groups(...))
+  def self.ppid(...) = (__load_io; ppid(...))
+  def self.getpgid(...) = (__load_io; getpgid(...))
+  def self.getpgrp(...) = (__load_io; getpgrp(...))
+  def self.getsid(...) = (__load_io; getsid(...))
+
   # Public module functions (Kernel's own are private).
   def self.exit(*args) = Kernel.exit(*args)
   def self.exit!(*args) = Kernel.exit!(*args)
@@ -667,6 +687,7 @@ class Symbol
   # (`__s` is the builtin to_s: the program may have one of its own)
   def id2name = __s
   def empty? = __s.empty?
+  def slice(*args) = __s[*args]
   def length = __s.length
   def succ = __s.succ.to_sym
   alias next succ
@@ -1410,23 +1431,23 @@ class Hash
   end
 
   def <=(other)
-    o = __conv(other, 4)
-    size <= o.size && __in?(o)
+    a, o = __dup0, __conv(other, 4).__dup0
+    a.size <= o.size && a.__in?(o)
   end
 
   def <(other)
-    o = __conv(other, 4)
-    size < o.size && __in?(o)
+    a, o = __dup0, __conv(other, 4).__dup0
+    a.size < o.size && a.__in?(o)
   end
 
   def >=(other)
-    o = __conv(other, 4)
-    o.size <= size && o.__in?(self)
+    a, o = __dup0, __conv(other, 4).__dup0
+    o.size <= a.size && o.__in?(a)
   end
 
   def >(other)
-    o = __conv(other, 4)
-    o.size < size && o.__in?(self)
+    a, o = __dup0, __conv(other, 4).__dup0
+    o.size < a.size && o.__in?(a)
   end
 
   # Every entry is in `o`, with an equal value.
@@ -1636,3 +1657,140 @@ class Integer
   def gcdlcm(o) = [gcd(o), lcm(o)]
 end
 
+# ---- rails1d (2026-12-24): small core methods railsbench's libraries call
+
+class LoadError
+  # CRuby sets it where `require` raises; here it is read back from the message `cannot load such file -- NAME`.
+  def path
+    return @path if defined?(@path)
+    m = message
+    m.start_with?("cannot load such file -- ") ? m["cannot load such file -- ".size..] : nil
+  end
+end
+
+class Array
+  def to_ary = self
+end
+
+class Thread
+  def self.each_caller_location
+    caller_locations(2).each { |l| yield l }
+    nil
+  end
+end
+
+class Fiber
+  # Fiber storage: a Hash of the fiber (Fiber.new copies its parent's: fiber.rs).
+  def self.[](key)
+    s = __fiber_storage(Fiber.current)
+    s && s[key]
+  end
+
+  def self.__fail(cls, msg) = raise(cls, msg)
+  private_class_method :__fail
+
+  def self.[]=(key, value)
+    raise TypeError, "wrong argument type #{key.class} (expected Symbol)" unless key.is_a?(Symbol)
+    f = Fiber.current
+    s = __fiber_storage(f)
+    __fiber_set_storage(f, s = {}) unless s
+    if value.nil?
+      s.delete(key)
+    else
+      s[key] = value
+    end
+    value
+  end
+
+  def storage
+    Fiber.__send__ :__fail, ArgumentError, "Fiber storage can only be accessed from the Fiber it belongs to" unless equal?(Fiber.current)
+    s = __fiber_storage(self)
+    s && s.dup
+  end
+
+  def storage=(hash)
+    Fiber.__send__ :__fail, ArgumentError, "Fiber storage can only be accessed from the Fiber it belongs to" unless equal?(Fiber.current)
+    unless hash.nil?
+      Fiber.__send__ :__fail, TypeError, "wrong argument type #{hash.class} (expected Hash)" unless hash.is_a?(Hash)
+      hash.each_key { |k| Fiber.__send__ :__fail, TypeError, "wrong argument type #{k.class} (expected Symbol)" unless k.is_a?(Symbol) }
+      Fiber.__send__ :__fail, FrozenError, "can't modify frozen Hash: #{hash.inspect}" if hash.frozen?
+      hash = hash.dup
+    end
+    __fiber_set_storage(self, hash)
+    hash
+  end
+end
+
+module Process
+  CLOCK_SYMS__ = {GETTIMEOFDAY_BASED_CLOCK_REALTIME: 0, TIME_BASED_CLOCK_REALTIME: 0, TIMES_BASED_CLOCK_MONOTONIC: 1,
+                  GETRUSAGE_BASED_CLOCK_PROCESS_CPUTIME_ID: 2, TIMES_BASED_CLOCK_PROCESS_CPUTIME_ID: 2,
+                  CLOCK_BASED_CLOCK_PROCESS_CPUTIME_ID: 2}.freeze
+
+  def self.clock_getres(id, unit = :float_second)
+    orig = id
+    id = CLOCK_SYMS__[id] if id.is_a?(Symbol)
+    raise Errno::EINVAL, "clock_getres(#{orig.inspect})" unless id.is_a?(Integer) && id >= 0 && id <= 7
+    ns = id == 2 || id == 3 ? 1 : 1
+    case unit
+    when :float_second then ns / 1_000_000_000.0
+    when :float_millisecond then ns / 1_000_000.0
+    when :float_microsecond then ns / 1000.0
+    when :second, :millisecond, :microsecond then 0
+    when :nanosecond then ns
+    when :hertz then 1_000_000_000.0 / ns
+    else raise ArgumentError, "unexpected unit: #{unit}"
+    end
+  end
+
+  def self.__clock_slow(id, unit)
+    orig = id
+    id = CLOCK_SYMS__[id] if id.is_a?(Symbol)
+    raise Errno::EINVAL, "clock_gettime(#{orig.inspect})" unless id.is_a?(Integer)
+    begin
+      ns = __clock_ns(id)
+    rescue Errno::EINVAL
+      raise Errno::EINVAL, "clock_gettime(#{orig.inspect})"
+    end
+    case unit
+    when :float_second then ns / 1_000_000_000.0
+    when :float_millisecond then ns / 1_000_000.0
+    when :float_microsecond then ns / 1000.0
+    when :second then ns / 1_000_000_000
+    when :millisecond then ns / 1_000_000
+    when :microsecond then ns / 1000
+    when :nanosecond then ns
+    else raise ArgumentError, "unexpected unit: #{unit}"
+    end
+  end
+end
+
+module Kernel
+  # test(cmd, file1, file2 = nil)
+  private def test(cmd, a, b = nil)
+    cmd = cmd.is_a?(Integer) ? cmd.chr : cmd.to_s[0]
+    m = {"e" => :exist?, "d" => :directory?, "f" => :file?, "l" => :symlink?, "r" => :readable?, "R" => :readable_real?, "w" => :writable?, "W" => :writable_real?, "x" => :executable?, "X" => :executable_real?, "s" => :size?, "z" => :zero?, "o" => :owned?, "G" => :grpowned?, "p" => :pipe?, "S" => :socket?, "u" => :setuid?, "g" => :setgid?, "k" => :sticky?, "b" => :blockdev?, "c" => :chardev?, "M" => :mtime, "A" => :atime, "C" => :ctime}[cmd]
+    return File.__send__(m, a) if m
+    case cmd
+    when "-" then File.identical?(a, b)
+    when "=" then File.mtime(a) == File.mtime(b)
+    when "<" then File.mtime(a) < File.mtime(b)
+    when ">" then File.mtime(a) > File.mtime(b)
+    else raise ArgumentError, "unknown command '#{cmd}'"
+    end
+  end
+end
+
+module GC
+  # The keys garuby has a value for (it has one kind of collection, a copying one of everything; no minor collections).
+  # CRuby's heap_live_slots and the like are not here: asking one with a Symbol is an ArgumentError.
+  def self.stat(key = nil)
+    count, allocated, live = __gc_stats
+    h = {count: count, major_gc_count: count, minor_gc_count: 0, total_allocated_bytes: allocated, heap_live_bytes: live}
+    case key
+    when nil then h
+    when Hash then key.update(h)
+    when Symbol then h.fetch(key) { raise ArgumentError, "unknown key: #{key}" }
+    else raise TypeError, "non-hash or symbol given"
+    end
+  end
+end
