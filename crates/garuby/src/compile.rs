@@ -122,7 +122,7 @@ pub struct Unit {
     pub regexps: Vec<(Vec<u8>, Tag, u8)>,
     /// What compiling them warned of: the line, the message, for `$VERBOSE` only?
     pub warnings: Vec<(u32, String, bool)>,
-    /// It has a `/#{x}/o`, which each `eval` of the same text makes anew.
+    /// It has a Regexp literal or a `/#{x}/o`: each `eval` of the same text has its own.
     pub once: bool,
     /// Of each `def`'s function: its parameters as `Method#inspect` shows them, and its line.
     pub sigs: HashMap<u32, (String, u32)>,
@@ -571,7 +571,7 @@ impl<'a> Compiler<'a> {
         // A send in code that nothing reaches was dropped by the builder: its site stays unused.
         let unused = SendSite { mid: Sym(0), args: Default::default(), form: SiteForm::Call, fcall: false, block: SiteBlock::None, splat: false, kw: false };
         let sites = tables.sites.into_iter().map(|s| s.unwrap_or(unused)).collect();
-        Unit { file, path: path.to_string(), main, first_func, funcs, maps, infos, codes, first_site, sites, first_class_def: tables.first_class_def, class_defs: tables.class_defs, first_ivc: tables.first_ivc, nivcs: tables.nivcs, first_string, strings: c.new_strings, regexps: c.regexps, warnings: c.warnings, once: c.once, sigs: c.sigs, scopes, refined: c.refined_funcs }
+        Unit { file, path: path.to_string(), main, first_func, funcs, maps, infos, codes, first_site, sites, first_class_def: tables.first_class_def, class_defs: tables.class_defs, first_ivc: tables.first_ivc, nivcs: tables.nivcs, first_string, strings: c.new_strings, once: c.once || !c.regexps.is_empty(), regexps: c.regexps, warnings: c.warnings, sigs: c.sigs, scopes, refined: c.refined_funcs }
     }
 }
 

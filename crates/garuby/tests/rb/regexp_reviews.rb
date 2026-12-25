@@ -21,6 +21,8 @@ class A; X = "a"; end
 class B; X = "b"; end
 [A, B].each { |k| k.class_eval('def self.re = /\A#{self::X}\z/o') }
 t { [A.re, B.re, A.re.equal?(A.re)] }
+# a literal of an eval is of that eval too, and the same object each time that code runs
+t { a, b = 2.times.map { eval("-> { /lit/ }") }; [a.call.equal?(a.call), a.call.equal?(b.call), eval("/x/").equal?(eval("/x/"))] }
 # `=~` is where the match was tried, `\K` moves its start
 t { ["xfoobar" =~ /foo\Kbar/, /a*\Kb/ =~ "aaaab", "aaaab".index(/a*\Kb/), $~.begin(0)] }
 # foldings to several characters in UTF-16 and UTF-32
@@ -44,6 +46,10 @@ require "strscan"
 s = StringScanner.new("Fri Dec 12 1975")
 t { [s.scan(/(\w+) (\w+)/), s.values_at(0, -1, 5, -4), s[-3], s[-4]] }
 t { s.scan(1) }; t { s.scan_until(nil) }; t { StringScanner.new(1) }; t { s.peek(-1) }
+# a String is looked for by bytes, from the middle of a character too
+%w[scan_until skip_until exist? check_until].each do |m|
+  t { x = StringScanner.new("éaéb"); x.get_byte; [x.send(m, "b"), x.pos, x.matched, x.pre_match, x.send(m, "é"), x.send(m, "q")] }
+end
 t { StringScanner.new("é").scan("\xff".b) }
 t { s = StringScanner.new("ab"); s.scan(/(?<x>q)/); s.named_captures }
 t { StringScanner.new("a\x00\xffあ") }; t { s = StringScanner.new("abcdefgh"); s.pos = 6; s }

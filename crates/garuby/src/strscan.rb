@@ -175,13 +175,21 @@ class StringScanner
     @m = c.__send__(:__whole_match)
   end
 
+  # Where the String `re` is from the position on, by bytes: the position may be in a character.
+  def __find(re)
+    @string.byteindex(re, @pos)
+  rescue IndexError
+    i = @string.byteslice(@pos..).b.byteindex(re.b)
+    i && i + @pos
+  end
+
   def __do(re, advance, ret_str, head, _)
     re = re.to_str if !re.is_a?(String) && !re.is_a?(Regexp) && re.respond_to?(:to_str)
     if re.is_a?(String)
       # (raises the error)
       @string + re if re.encoding != @string.encoding && !Encoding.compatible?(@string, re)
       @re = nil
-      i = head ? (@string.byteslice(@pos, re.bytesize) == re ? @pos : nil) : @string.byteindex(re, @pos)
+      i = head ? (@string.byteslice(@pos, re.bytesize) == re ? @pos : nil) : __find(re)
       return (@m = nil) unless i
       @prev = @pos
       @base = i
