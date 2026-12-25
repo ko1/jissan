@@ -117,6 +117,7 @@ struct gcx_data { const rb_data_type_t *type; void *data; RUBY_DATA_FUNC dmark, 
     X(int, stack_is_low, (void)) \
     X(VALUE, require, (const char *p, long n)) \
     X(void *, resolve, (const char *feature, long n, const char *symbol, long len)) \
+    X(long, io, (VALUE v, int what)) \
     X(void, malloced, (long n))
 #define X(ret, name, args) ret (*name) args;
 static struct gcx_api { GCX_API(X) } const *api;
@@ -2135,48 +2136,39 @@ API bool rb_ractor_local_storage_value_lookup(rb_ractor_local_key_t k, VALUE *v)
 API void rb_ractor_local_storage_value_set(rb_ractor_local_key_t k, VALUE v) { k->val = v; }
 
 /* An IO by its descriptor: the parts of rb_io_t that extensions which hand a socket to a C library look at. */
-API int rb_io_descriptor(VALUE io) { return NUM2INT(SEND0(io, "fileno")); }
+API int rb_io_descriptor(VALUE io) { const long fd = api->io(io, 0); return fd >= 0 ? (int)fd : NUM2INT(SEND0(io, "fileno")); }     /* (that raises) */
 API rb_io_t *
 rb_io_get_fptr(VALUE io)
 {
     rb_io_t *const f = api->buffer_new(sizeof *f);     /* (as long as the call; it names `io`) */
     f->fd = rb_io_descriptor(io);
     f->self = io;
-    f->mode = 3;
+    const long mode = api->io(io, 1);
+    f->mode = mode >= 0 ? (int)mode : FMODE_READWRITE;
+    f->pathv = rb_io_path(io);
     return f;
 }
 API VALUE rb_io_taint_check(VALUE io) { rb_check_frozen(io); return io; }
 API void rb_io_check_closed(rb_io_t *f) { if (f->fd < 0) rb_raise(rb_eIOError, "closed stream"); }
-/* (as the descriptor was opened: garuby does not tell the mode of the IO) */
-static int opened_as(const rb_io_t *f, int mode) { const int fl = fcntl(f->fd, F_GETFL); return fl >= 0 && (fl & O_ACCMODE) == mode; }
-API void rb_io_check_readable(rb_io_t *f) { rb_io_check_closed(f); if (opened_as(f, O_WRONLY)) rb_raise(rb_eIOError, "not opened for reading"); }
-API void rb_io_check_writable(rb_io_t *f) { rb_io_check_closed(f); if (opened_as(f, O_RDONLY)) rb_raise(rb_eIOError, "not opened for writing"); }
+API void rb_io_check_readable(rb_io_t *f) { rb_io_check_closed(f); if (!(f->mode & FMODE_READABLE)) rb_raise(rb_eIOError, "not opened for reading"); }
+API void rb_io_check_writable(rb_io_t *f) { rb_io_check_closed(f); if (!(f->mode & FMODE_WRITABLE)) rb_raise(rb_eIOError, "not opened for writing"); }
 API void rb_io_set_nonblock(rb_io_t *f) { const int fl = fcntl(f->fd, F_GETFL); if (fl >= 0 && !(fl & O_NONBLOCK)) (void)fcntl(f->fd, F_SETFL, fl | O_NONBLOCK); }
-API VALUE rb_io_timeout(VALUE io) { return RESPONDS(io, "timeout") ? SEND0(io, "timeout") : Qnil; }
-/* (docs/cext.md 9.1: what of these is to change with an IO that has a buffer to read from) */
-API VALUE
-rb_io_path(VALUE io)
-{
-    if (RESPONDS(io, "path")) return SEND0(io, "path");
-    const int fd = rb_io_descriptor(io);
-    return fd >= 0 && fd <= 2 ? rb_str_new_cstr((const char *const[]){ "<STDIN>", "<STDOUT>", "<STDERR>" }[fd]) : Qnil;
-}
+API VALUE rb_io_timeout(VALUE io) { return SEND0(io, "timeout"); }
+API VALUE rb_io_path(VALUE io) { return RESPONDS(io, "path") ? SEND0(io, "path") : Qnil; }
+/* (the two ends of a popen are one object, whose descriptor is the end that reads: docs/cext.md 9.1) */
 API VALUE rb_io_get_write_io(VALUE io) { return io; }
 API VALUE rb_io_getbyte(VALUE io) { return SEND0(io, "getbyte"); }
 static VALUE gets_line(VALUE io) { return SEND1(io, "gets", rb_default_rs); }
 static VALUE set_last_line(VALUE s) { rb_gv_set("$_", s); return Qnil; }
 /* (it is IO#gets that sets `$_`) */
 API VALUE rb_io_gets(VALUE io) { return rb_ensure(gets_line, io, set_last_line, rb_gv_get("$_")); }
-API int rb_io_read_pending(rb_io_t *f) { (void)f; return 0; }
+API int rb_io_read_pending(rb_io_t *f) { const long n = api->io(f->self, 2); return n > 0 ? (int)n : 0; }
 API void rb_lastline_set(VALUE s) { rb_gv_set("$_", s); }
-/* (nil where IO has no `gets`: nobody has set it) */
-API VALUE rb_garuby_rs(void) { const VALUE v = rb_gv_get("$/"); return NIL_P(v) && !RESPONDS(rb_cIO, "for_fd") ? rb_default_rs : v; }
 struct open_io { VALUE klass; int fd, mode; VALUE path; };
 static VALUE
 open_io(VALUE p)
 {
     const struct open_io *const o = (const struct open_io *)p;
-    if (!RESPONDS(o->klass, "for_fd")) rb_raise(rb_eNotImpError, "garuby has no %"PRIsVALUE" of a descriptor yet", o->klass);
     const VALUE h = rb_hash_new(), a[3] = { INT2FIX(o->fd), rb_str_new_cstr((o->mode & FMODE_READWRITE) == FMODE_READWRITE ? "r+" : o->mode & FMODE_WRITABLE ? "w" : "r"), h };
     if (!NIL_P(o->path)) rb_hash_aset(h, SYMBOL("path"), o->path);
     int n = 3;
@@ -2262,27 +2254,12 @@ rb_io_extract_encoding_option(VALUE opt, rb_encoding **enc, rb_encoding **enc2, 
     ext_int_to_encs(e, i, enc, enc2);
     return 1;
 }
-static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (double)t.tv_sec + (double)t.tv_nsec / 1e9; }
+/* (IO#wait: garuby's one place to wait, docs/io.md 2) */
 API VALUE
 rb_io_wait(VALUE io, VALUE events, VALUE timeout)
 {
-    const long ev = NUM2LONG(events);
-    if (NIL_P(timeout)) timeout = rb_io_timeout(io);
-    if (!RESPONDS(rb_cIO, "select")) {
-        struct pollfd p = { rb_io_descriptor(io), (short)((ev & RUBY_IO_READABLE ? POLLIN : 0) | (ev & RUBY_IO_WRITABLE ? POLLOUT : 0) | (ev & RUBY_IO_PRIORITY ? POLLPRI : 0)), 0 };
-        const double until = NIL_P(timeout) ? 0 : now() + NUM2DBL(timeout);
-        for (;;) {
-            const double left = NIL_P(timeout) ? -1 : until - now();
-            const int n = poll(&p, 1, NIL_P(timeout) ? -1 : left <= 0 ? 0 : left > 1e6 ? 1000000000 : (int)ceil(left * 1000));
-            if (n < 0 && errno != EINTR) rb_sys_fail(NULL);
-            rb_thread_check_ints();
-            if (n > 0) return LONG2FIX(((p.revents & (POLLIN | POLLHUP | POLLERR)) ? ev & RUBY_IO_READABLE : 0) | ((p.revents & (POLLOUT | POLLHUP | POLLERR)) ? ev & RUBY_IO_WRITABLE : 0) | (p.revents & POLLPRI ? ev & RUBY_IO_PRIORITY : 0));
-            if (n == 0 && !NIL_P(timeout) && now() >= until) return Qfalse;
-        }
-    }
-    const VALUE one = rb_ary_new_from_values(1, &io);
-    const VALUE a[4] = { ev & RUBY_IO_READABLE ? one : Qnil, ev & RUBY_IO_WRITABLE ? one : Qnil, Qnil, timeout };
-    return NIL_P(SENDV(rb_cIO, "select", 4, a)) ? Qfalse : events;
+    const VALUE r = CORE2(rb_cIO, io, "wait", events, timeout);
+    return NIL_P(r) ? Qfalse : r;
 }
 API VALUE
 rb_io_maybe_wait(int error, VALUE io, VALUE events, VALUE timeout)

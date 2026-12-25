@@ -136,12 +136,27 @@ pub struct BlockData<I> {
     pub lines: Vec<u32>,
 }
 
+/// The variable `var` has `value` from before instruction `at` of the block on (`at == insts.len()`: its terminator).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Assign {
+    pub block: Block,
+    pub at: u32,
+    pub var: u32,
+    pub value: Value,
+}
+
 #[derive(Clone, Debug)]
 pub struct Func<I> {
     pub name: String,
     pub blocks: Vec<BlockData<I>>,
     pub pool: Vec<Value>,
     pub num_values: u32,
+    /// What the variables of the program are assigned, and what they are where a block with a parameter for them is
+    /// entered (`Builder::name_var`), in the order of the blocks and of what each does.
+    pub assigns: Vec<Assign>,
+    /// Values that are written although nothing reads them: a variable of the program has them and nothing else does, or
+    /// (a literal) it had something else before (`x = nil`).
+    pub clears: Vec<Value>,
 }
 
 impl<I: Inst> Func<I> {

@@ -1177,7 +1177,7 @@ fn define_regexp(vm: &mut Vm) {
         Ok(Value::bool(find_in(vm, &a, &re, &s, from, Way::On, false)?.is_some()))
     });
     vm.def(re, "~", 0, |vm, a| {
-        let line = vm.global(intern("$_"));
+        let line = vm.last_line();
         if vm.str(line).is_none() {
             vm.set_last_match(Value::NIL);
             return Ok(Value::NIL);
@@ -1492,6 +1492,16 @@ pub fn special_global(vm: &mut Vm, name: Sym) -> Option<Value> {
     let b = n.as_bytes();
     if b.len() != 2 && nth(b).is_none() || b[0] != b'$' {
         return None;
+    }
+    if b[1] == b'_' {
+        return Some(vm.last_line());
+    }
+    // (until the program sets it: CRuby's rb_default_rs)
+    if b[1] == b'/' {
+        let s = vm.new_string(b"\n".to_vec());
+        vm.freeze(s);
+        vm.set_global(name, s);
+        return Some(s);
     }
     let m = vm.last_match();
     let group = |vm: &mut Vm, k: usize| if m == Value::NIL { Value::NIL } else { group_string(vm, m, k) };

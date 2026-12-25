@@ -154,7 +154,7 @@ if "$here/../build-ext.sh" "$out/ext3" racc etc io-nonblock io-console zlib > "$
   ext3 small-poison GARUBY_GC_THRESHOLD_MIN=4096 GARUBY_GC_POISON=1
   ext3 stress-ranges GARUBY_GC_STRESS=17 GARUBY_GC_BACKING=fresh-ranges
   # io/console that reads, where IO can: the terminal is fed what console_input.rb asks for
-  feed() { sleep 1; for x in 'xy' 'word\n' 's3cret\n' 'l1\n' 'l2\n' '\033[5;7R' '\033[1;2R' 'pw2\n'; do printf "$x"; sleep 0.4; done; sleep 2; }
+  feed() { sleep 1; for x in 'xy' 'word\n' 's3cret\n' 'l1\n' 'l2\n' 'pqr\n' '\033[5;7R' '\033[1;2R' 'pw2\n'; do printf "$x"; sleep 0.4; done; sleep 2; }
   if [ "$("$g" -e 'print IO.method_defined?(:getc) && IO.method_defined?(:wait_readable)')" = true ] && command -v script > /dev/null; then
     rm -f "$out/input.cruby" "$out/input.plain"
     feed | cap 60 script -qec "env OUT=$out/input.cruby $ruby $here/stage3/console_input.rb" /dev/null > "$out/input.cruby.tty" 2>&1

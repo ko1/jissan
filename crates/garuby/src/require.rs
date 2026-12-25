@@ -10,7 +10,6 @@ use crate::insn::intern;
 use crate::prism;
 use crate::value::{ClassId, Kind, Value};
 use crate::vm::{Args, Result, Vm, err};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// The features of `$LOADED_FEATURES` that CRuby (master, `--disable-gems`) has at boot without
@@ -92,6 +91,11 @@ pub fn define(vm: &mut Vm) {
         load_file(vm, &path, a.top())?;
         Ok(Value::TRUE)
     });
+    // Kernel.require and the others are public singleton methods too (module_function), as CRuby's.
+    for n in ["require", "require_relative", "load"] {
+        let m = vm.lookup(kernel, intern(n)).expect("a Kernel method");
+        vm.module_function(kernel, intern(n), m, 0).expect("no hook at boot");
+    }
     vm.def_private(kernel, "__dir__", 0, |vm, _| match vm.caller_file().map(|f| vm.files[f as usize].clone()) {
         Some(f) if f == "-e" => Ok(vm.new_string(b".".to_vec())),
         Some(f) if !f.starts_with('<') => {
@@ -184,7 +188,7 @@ enum Found {
 
 /// Libraries `require` loads from garuby, not from `$LOAD_PATH` (the oracle's need C extensions
 /// or more than garuby has; monitor.rb and rbconfig.rb say why).
-const EMBEDDED: [(&str, &[u8]); 4] = [("strscan", include_bytes!("strscan.rb")), ("monitor", include_bytes!("monitor.rb")), ("rbconfig", include_bytes!("rbconfig.rb")), ("stringio", include_bytes!("stringio.rb"))];
+const EMBEDDED: [(&str, &[u8]); 5] = [("io/nonblock", include_bytes!("nonblock.rb")), ("strscan", include_bytes!("strscan.rb")), ("monitor", include_bytes!("monitor.rb")), ("rbconfig", include_bytes!("rbconfig.rb")), ("stringio", include_bytes!("stringio.rb"))];
 
 fn arch_name() -> &'static str { if cfg!(target_arch = "aarch64") { "aarch64-linux" } else { "x86_64-linux" } }
 
@@ -350,6 +354,7 @@ pub(crate) fn require(vm: &mut Vm, name: &str, base: Option<PathBuf>, top: usize
             if feature.ends_with("rbconfig.rb") {
                 def_rbconfig_paths(vm);
             }
+            vm.embedded.push(vm.files.len() as u32);
             load_source(vm, &feature, src, top)?;
             push_feature(vm, feature);
             return Ok(Value::TRUE);
@@ -427,8 +432,8 @@ pub(crate) fn load_source(vm: &mut Vm, path: &str, src: &[u8], top: usize) -> Re
         Err(e) if e.too_deep => return err(ClassId::SYSTEM_STACK_ERROR, e.msg),
         Err(e) if e.syntax => return err(ClassId::SYNTAX_ERROR, format!("{path}:{}: syntax error found\n{}", e.line, e.msg)),
         Err(e) => {
-            vm.out.flush().ok();
             eprintln!("{path}:{}: {}", e.line, e.msg);
+            vm.flush_all();
             std::process::exit(1);
         }
     };

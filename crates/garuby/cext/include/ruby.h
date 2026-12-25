@@ -1182,7 +1182,7 @@ void  rb_thread_schedule(void);
 #define rb_intern_str(s) rb_to_id(s)
 
 /* ---- IO: enough for extensions that hand a socket's fd to a C library ---- */
-typedef struct rb_io { VALUE self; int fd; int mode; } rb_io_t;
+typedef struct rb_io { VALUE self; int fd; int mode; VALUE pathv; } rb_io_t;    /* (a copy: what C writes in it stays in it) */
 rb_io_t *rb_io_get_fptr(VALUE io);
 #define GetOpenFile(obj, fp) rb_io_check_closed((fp) = rb_io_get_fptr(obj))   /* fileno raises on a closed IO */
 #define RB_IO_POINTER(obj, fp) GetOpenFile((obj), (fp))
@@ -1214,8 +1214,7 @@ int   rb_io_extract_encoding_option(VALUE opt, rb_encoding **enc_p, rb_encoding 
 #define rb_stdin  rb_gv_get("$stdin")
 #define rb_stdout rb_gv_get("$stdout")
 #define rb_stderr rb_gv_get("$stderr")
-VALUE rb_garuby_rs(void);
-#define rb_rs     rb_garuby_rs()
+#define rb_rs     rb_gv_get("$/")
 extern VALUE rb_default_rs;          /* "\n" */
 void  rb_lastline_set(VALUE str);
 int   rb_thread_wait_fd(int fd);

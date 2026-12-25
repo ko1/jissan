@@ -10,20 +10,25 @@
 
 ## いまの作業と次
 
+- [ ] `[P2][M]` 要旨: IO の残り（io-2 2026-12-25、docs/io.md 6 の「CRuby と違う所」）。`xml: :attr`、`IO::Buffer`、`rlimit_*:`、`fork`、epoll / io_uring の engine（形だけある）、C 拡張の `rb_thread_fd_writable`・`rb_nogvl` を blop に載せる（`__io_wait`・`Vm::blop_wait` が口）、`ARGF` の `inplace_mode`、`Process.detach` の Thread（束 6）。
+- [ ] `[P1][M]` 要旨: IO を行と文字で読む速さ（io-2 の merge の後の最初の作業、lead 2026-12-25）。1 行あたりの命令数（起動を含む）: `while f.gets` 8,987（CRuby 2,136）、`gets(chomp: true)` 12,678（3,328）。変換つきの `each_char` は 1 文字 8〜10 µs。`__line_args`・keyword・`$.`・`$_`・`Vec` の写しが候補（まだ測っていない）。
+- [ ] `[P3][S]` 要旨: 変数が離した object が残る形（rev-io2-a の `r3_two_nil` の `go`・`r2_release` の 12・15・20・23。残るのは 1〜3 個で溜まらない）: 呼ぶ側の引数の register（`f(File.open("x"))` で、f が引数の変数に nil を入れても呼ぶ側の一時の値が残る）、loop の後の `l = m = o = nil`、`l = c ? mk : l` の loop の後の `l = nil`。
+- [ ] `[P3][S]` 要旨: 子 process の小さいもの（rev-io2-a）: handler が例外を投げ続けると、子のために開いた fd が残る（`q_leak.rb`）、`spawn` に要る空き fd が CRuby より 1 つ多い（`/dev/null` を 1 つ開くため）、`read(1 << 40)` が NoMemoryError でなく中身を返す（違いとして残してよい）。
+- [ ] `[P2][S]` 要旨: IO の周りで無いもの（rev-io2 の壊す側、再現は trials `2026-12-22-garuby-jit-teams/handoff/rev-io2/break/t/`）: `DATA`（q4 `data_const`）、`ARGF` の object と `-i`（q6 `argf_const`・q3 `argf_inplace`）、`$<`、finalizer が動かない（q3 `finalizer`・`tempfile_gc`）、`Process.detach` した子が残る（q5 `detach_gc`）、`-ne` と `-`（標準入力の program、q5 `stdin_child`・`stdin_script`）。
+- [ ] `[P2][M]` 要旨: 変数の寿命（design.md 6.6）の費用を減らす（lead 2026-12-25、io-2 の merge の後）。機械語で、GC の対象にならないと guard で分かっている値（Integer の即値・true / false / nil・Symbol・箱に入れていない Float）を、名前のある値の扱いから外し、register を次の値に貸す。guard の後なので、利用者の class の `-` の結果と区別できる（インタプリタで型から外す案を却下した理由はここには当たらない）。難しい所: frame の形はインタプリタと共有で、nil で埋める 1 語は残る。いまの費用（`--jit`、enc1 との差）: 命令数 fib +2.49 %・tak +2.27 %・Optcarrot +1.89 %・binary_trees +0.62 %・mandelbrot +0.52 %・gcd +0.40 %、ほかは +0.28 % 以内。時間は sp4 で fib +5.9 %（作り直す前の版）。数字は `~/ruby/src/trials/2026-12-25-garuby-local-lifetime/`。
+- [ ] `[P3][S]` 要旨: `ENV.dup`・`ENV.clone` が Object の写しを返す（actual `#<Object:0x…>`、`p ENV.clone` は SystemStackError / expected TypeError「Cannot dup ENV, use ENV.to_h …」）。t/hand の `kfail49_1210` がそこで止まる（io-2、2026-12-25）。
+- [ ] `[P2][S]` 要旨: 小さい違い（rails-1d の残り）。`File.singleton_methods` と `IO.singleton_methods` の差（t48_audit_1220 の `fsm_io`）、`Fiber#blocking?`、`Thread#name=`・`thread_variable_set`、`GC.stat`、`ThreadGroup`、`Random::Base`、`Pathname` の C の部分（`Pathname.new` が ArgumentError）、`File.new(...) { }` の warning。
 - [ ] **コードの中の名前を OBASSAN に合わせる**（user 2026-12-25 に決定。BASSAN = Block-Argument Static Single Assignment Notation、OBASSAN = Ordered Bytecode Allocated from Static Single Assignment Notation。文書は直した）: `code.rs` の module の説明、`vm.rs` のインタプリタの呼び名（OBVM = OBASSAN Virtual Machine）、`--help` と `--dump-code` の文面、docs/eval.md の古い記述（「レジスタは SSA の値の番号そのもの」は 2026-12-10 までの形）。待っている束が master に入った後に 1 回で
 
-- [ ] `[P1][M]` 要旨: rails 束 1D。`File.open`・`Dir.glob`・IO の object、`IOError` ほかの定数 46 個、小さい method。同 `repro/file1.rb`。rails-1d が作業中。
 - [ ] `[P1][M]` 要旨: rails 束 2、encoding の残り（enc-1 の後）。byte 単位の `read(n)` と `unpack`、UTF-16LE / BE、`encode(xml: :attr)`、`Random.urandom` の長さ。確かめ: tzinfo の全時間帯が読める。
 - [ ] `[P3][S]` 要旨: C 拡張の層を入れた merge（2639bdc）で、拡張を使わない Optcarrot の命令数が +0.058 %（`--jit` +0.050 %）。原因を見る（cext-1 12-25、trials 2026-12-22-garuby-jit-teams の gates/cext-1-4-counts.txt）
 - [ ] `[P3][S]` 要旨: C の API の小さい違い（cext-1 12-24、二つ目の review。一覧は `cext/test/known-diff.txt` の adv*・rep2）: `rb_block_proc` が毎回別の Proc（actual `equal?` false・expected true）、`rb_iter_break` で外の block の loop を抜ける（actual LocalJumpError・expected 42）、`rb_integer_pack` の nails、`rb_cstr_to_inum` の負の基数、RangeError などの文、`rb_obj_clone` が利用者の `clone` を呼ぶ
 - [ ] `[P3][S]` 要旨: 名前の無い class の singleton class の `inspect` が actual `#<Class:>`・expected `#<Class:#<Class:0x…>>`（cext-1 12-24）
 - [ ] `[P3][S]` 要旨: backtrace に `Proc#call` の frame が出る（actual `'Proc#call'` の行がある・expected 無い。cext-1 12-24、`rb_funcall(proc, "call")`）
-- [ ] `[P1][L]` 要旨: rails 束 4、CRuby の C API の互換層（user 2026-12-24「B いきましょう　koruby と同じ感じでいいかな」、docs/rails-plan.md「C 拡張」）。段 1（仕組みと racc・json）は 2639bdc で入った。段 2（sqlite3・bigdecimal・digest・psych・date・openssl・escape）は cext2 で動いた（docs/cext.md 8.4）。strscan は Onigmo の構造体を使うので作らない。段 3: nokogiri・etc・zlib・io/console・socket。要る関数の数は trials の `tables/capi-cumulative.tsv`。 段 3 の (a)(c)（etc・zlib・io/console・io/nonblock・nokogiri）は cext3 で動いた（docs/cext.md 8.5）。残りは socket（io2 の後、9 章）
-- [ ] `[P2][S]` 要旨: C 拡張と新しい IO のつなぎ（cext-3 12-25、io2 が master に入ってから。docs/cext.md 9.1）: 端末の `VMIN` 0・`VTIME` の読みが時間切れで戻らない（`$stdin.getch(min: 0, time: 0.2)` が actual 待ち続ける・expected nil）、`rb_io_read_pending`、`rb_io_t` の mode、`known-diff.txt` の io2 待ちの行
+- [ ] `[P1][L]` 要旨: rails 束 4、CRuby の C API の互換層（user 2026-12-24「B いきましょう　koruby と同じ感じでいいかな」、docs/rails-plan.md「C 拡張」）。段 1（仕組みと racc・json）は 2639bdc で入った。段 2（sqlite3・bigdecimal・digest・psych・date・openssl・escape）は cext2 で動いた（docs/cext.md 8.4）。strscan は Onigmo の構造体を使うので作らない。段 3: nokogiri・etc・zlib・io/console・socket。要る関数の数は trials の `tables/capi-cumulative.tsv`。 段 3 の (a)(c)（etc・zlib・io/console・io/nonblock・nokogiri）は cext3 で動いた（docs/cext.md 8.5）。残りは socket（docs/cext.md 9.2）
 - [ ] `[P3][S]` 要旨: 捕まえられなかった例外の報告が `to_s` / `message` の上書きを見ない（cext-3 12-25）: `class E < StandardError; def to_s = "T"; end; raise E, "x"` の標準エラーが actual `x (E)`・expected `T (E)`。`Vm::uncaught` が記録の文を直に読む
 - [ ] `[P3][S]` 要旨: `require "io/console"` の後の `StringIO.new("x").getch` / `getpass` が actual NoMethodError・expected `"x"`（cext-3 12-25）。CRuby の StringIO は、定数の名前でない module `IO::generic_readable` を include する
   - 4c の下調べ（cext-1 12-24）: socket は `internal.h` と `rb_io_t`、`rb_io_*` / `rb_fd_*` / `rb_native_cond_*` など約 40 の関数が要り、rails-1d の IO の後。openssl.rb は socket を `require` するので、それまでは骨組みの socket で動かす（trials 2026-12-24-garuby-rails-gap の shimgate はそれで ok）。
-- [ ] `[P1][S]` 要旨: `RUBY_ENGINE` を `"ruby"` に、`RUBY_DESCRIPTION` に garuby を残す（koruby と同じ、2026-12-24。rails-1d が作業中）。確かめ: `require "active_support"` で concurrent-ruby が `SynchronizedMapBackend` を選ばない。
 - [ ] `[P3][S]` 要旨: rails-1c の残り（2026-12-24）。`Module#set_temporary_name`・`Module#descendants`・`undefined_instance_methods` が無い、特異クラスを入れた定数で `name` が nil（expected: 定数の名前）、`raise Er, k: 1`（cause 以外のキーワード）が NotImplementedError、`full_message` が無名の例外クラスの名前を出す（expected: 出さない）、`Struct.new(:a)` の accessor で `method_added` を呼ばない、`Module.constants`（引数なし）が利用者の定数を含まない。ほかは docs/autoload.md 7 章・docs/ruby2_keywords.md 1 章。
 - [ ] `[P2][M]` 要旨: rails 束 5。Pathname（`require "pathname"` は通るが `Pathname.new("/a")` が ArgumentError）。段 3 までの拡張の骨組み。
 - [ ] `[P2][L]` 要旨: rails 束 6、Thread（int-1 の後）。Fiber の上に 1 本ずつ、`Queue`・thread variable・Fiber storage、`WeakKeyMap` と finalizer。下の「Thread を入れるか」と同じもの。
@@ -127,8 +132,7 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 - [ ] `[P3][S]` 要旨: 別の self に付け替えた block の `super` で、次の method の場所（`Holder`）が新しい self の祖先に無いと、最初の出現から辿る（handoff/rev-ref/t2/heldaway.rb、review 12-24）。CRuby は method の self の祖先を辿り続ける
 - [ ] `[P2][S]` 要旨: モジュールの method の別名の中の `super` が、そのモジュールの最初の出現から辿る（CRuby の test_refinement.rb の `..._with_aliases`、確認 12-24）。`alias` した entry がどの class のものかを持っていない。Binding の `eval("super()")` も、method が終わった後は最初の出現から（`second` の形、rev-ref/t2/bindocc.rb）。別名の写しの写し（`define_method(:b, N.instance_method(:b))`、N の b は M の a の写し）の中の `super` も違う（t2/dmcopy.rb、actual `[:M, [:K]]`、expected `[:M, [:L, [:K]]]`）
 - [ ] `[P2][S]` 要旨: class と superclass の両方に prepend / include してあるモジュールに、後から `M0.include N` したときの祖先の列（確認 12-24）。actual `[M0, N, C3, M0, N, C2, ..]`、expected `[M0, C3, M0, N, C2, ..]`（`Vm::mix_in` の行き渡らせ方。jitfuzz の super_mix が見つけた、refinement とは無関係）
-- [ ] `[P2][S]` 要旨: ruby/spec の core/mutex/sleep_spec.rb が 60 秒で終わらず数が取れない（int-1 の後、4a1230c で確認 12-24）。止まる形: `Mutex#sleep(nil)` が signal まで眠る（actual: 終わらない、expected: `No live threads left. Deadlock? (fatal)`）。lock していない `Mutex.new.sleep(1)` も眠る（expected: ThreadError `Attempt to unlock a mutex which is not locked`）。sync.rb の `def sleep` が `Kernel.sleep` に渡すだけ
-- [ ] `[P3][S]` 要旨: `$stdout.printf("")` の 2 回目が NoMethodError（private method 'printf'、確認 12-24）。IO に `printf` が無く、1 回目は IO の遅延の `method_missing` が Kernel のものを呼ぶ。`$stdout.write`・`tty?`・`fileno` も無い
+- [ ] `[P3][S]` 要旨: 起こすものが無い待ちが終わらない（確認 12-25）: lock した `Mutex#sleep(nil)`・`sleep` が signal まで眠る（expected: Thread が 1 つなら `No live threads left. Deadlock? (fatal)`。CRuby も signal の handler があれば待つ）。束 6（Thread）で。
 
 ### 例外と backtrace
 
@@ -205,7 +209,6 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 
 ### IO・プロセス・時刻・ライブラリ
 
-- [ ] `[P2][L]` 要旨: IO の中核が無い（確認 12-24）: `File.open` / `foreach` / `size`・`File.read` の長さ、`IO.pipe` / `popen` / `read`、`$stdin`・`STDIN`（nil / NameError）、`Kernel#gets` / `readlines`、`tty?`・`reopen`、`Dir.glob`。why.rb で計 100 本超。方針（File のメソッドは増やさない）を変えるかを先に決める（下の「後で決めること」）（旧 L6・L11・L121・L127）。
 - [ ] `[P2][M]` 要旨: プロセスと signal（確認 12-24）: `system`・`spawn`・`fork`・`Process.wait` / `kill` / `ppid`・`trap` が無い。`GC.stat` / `count` / `disable`、`ObjectSpace.each_object` / `count_objects`、`WeakKeyMap` も無い（旧 L438）。
 - [ ] `[P2][S]` 要旨: `Kernel#pp` が `require "pp"` の前に無い（確認 12-24）。CRuby は最初の呼び出しで読む。ext.rb の仕組みで足す。
 - [ ] `[P2][S]` 要旨: 読めない標準ライブラリ（確認 12-24）: `timeout` は `Thread.handle_interrupt`、`MonitorMixin` は `extend` で初期化されず nil。C 拡張（date・json・zlib・digest・socket・etc・psych）は rails 束 4、ripper・objspace は対象外。`logger`・`csv`・`ostruct`・`benchmark`・`tsort` は bundled gem で、gem の道が無い（旧 L139・L261）。
@@ -257,7 +260,6 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 ## 後で決めること
 
 - [ ] `[P2][M]` 要旨: rooting を静的に検査する lint（MIR の hazard analysis）を作るか。A: 作る（別 crate 約 1,000 行、nightly と `rustc-dev` の導入が要る、実行時の変更 0）。B: 動的な検査だけで行く（いまの STRESS_CALLS と fresh-ranges）。C: `Value<'gc>` に作り直す（642 関数の署名）。おすすめは A（docs/gc.md「Preventing it by construction」）。user の返事待ちで、その間は B（旧 L517）。
-- [ ] `[P2][M]` 要旨: File / IO のメソッドを増やすか。いまは増やさない方針。`File.open`・`IO.pipe`・`popen` で why.rb の 100 本超が止まる（旧 L11・L278）。
 - [ ] `[P3][L]` 要旨: Thread を入れるか。Fiber の上に、同時に 1 本だけ動く形。中断の検査は入った（docs/interrupts.md 6 に、足すもの）。user と 2026-12-24 に話した時点では、優先度は低い。
 - [ ] `[P3][S]` 要旨: eval の問い 4 つ（docs/eval.md 7 章）は既定で作った。変えるなら `PROC_BINDING_ALL_LOCALS` / `TOPLEVEL_BINDING_ALWAYS`、違う文字列の eval のコードの漏れ（問い 4 の (a)）（旧 L18・L25 (7)）。
 - [ ] `[P3][S]` 要旨: `Did you mean?` と error_highlight を出すか。いまは出さず、テストの期待値は `--disable-error_highlight` で作る（旧 L453）。

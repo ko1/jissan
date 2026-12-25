@@ -3,20 +3,20 @@
 # file	tests	failed	pass_min	pass_max
 attr	3	0	3	3
 autoload	8	1	7	7
-block	58	2	56	56
+block	58	1	57	57
 class	48	0	48	48
 constant_cache	10	2	8	8
 env	2	0	2	2
 eval	49	4	45	45
-exception	34	2	32	32
+exception	34	1	33	33
 fiber	7	1	6	6
-finalizer	2	1	1	1
+finalizer	2	0	2	2
 flip	1	0	1	1
 flow	65	0	65	65
 fork	5	4	1	1
 gc	3	0	3	3
 insns	391	196	195	195
-io	18	3	15	15
+io	18	0	18	18
 jump	29	0	29	29
 literal	205	1	204	204
 literal_suffix	48	0	48	48
@@ -32,7 +32,7 @@ string	1	0	1	1
 struct	1	0	1	1
 syntax	164	12	152	152
 thread	57	39	18	18
-yjit	422	48	374	374
+yjit	422	44	378	378
 yjit_30k_ifelse	1	0	1	1
 yjit_30k_methods	1	0	1	1
 yjit_rust_port	38	7	31	31

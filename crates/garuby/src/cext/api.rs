@@ -785,6 +785,12 @@ api! {
         vm.cext.libs.iter().find(|l| l.0.ends_with(&end)).map_or(0, |l| ffi::symbol(l.1, &name))
     }
 
+    // Of an IO: `io::for_c`; -2: `w` is none.
+    fn io(w: Word, what: i32) -> i64 {
+        let vm = ffi::vm();
+        crate::io::for_c(vm, value(vm, w), what).unwrap_or(-2)
+    }
+
     // `n` bytes more from malloc for extensions.  Not a GC point.
     fn malloced(n: i64) {
         if !ffi::during_gc() {
@@ -821,6 +827,7 @@ fn heap_type(k: HeapKind) -> i32 {
         HeapKind::Range => 0x09,
         HeapKind::Bignum => 0x0a,
         HeapKind::MatchData => 0x0d,
+        HeapKind::Io => 0x0b,
         HeapKind::Data | HeapKind::Proc | HeapKind::Method | HeapKind::Binding | HeapKind::Fiber => 0x0c,
         _ => 0,
     }

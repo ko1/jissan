@@ -1,0 +1,84 @@
+gets: ["alpha\n", "beta", "\n", "\n\ngamma\ndelta", nil, 4, 4]
+gets chomp: ["alpha", "beta", "gamma\ndelta"]
+paragraph: ["alpha\nbeta\n\n", "gamma\ndelta"]
+each_line args: [["a", "lpha", "\nbeta", "\n\n\nga", "mma", "\ndelta"], 0, ["alp", "ha\n", "bet"], ["a", "", "", "gamma", "delta"]]
+readlines: [["a", "lpha", "\nbeta", "\n\n\nga", "mma", "\ndelta"], 10, ["alpha\nbeta\n\n\ngamma\ndelta"], ["alpha\nbeta", "gamma\ndelta"]]
+foreach: [[6, 5, 1, 1, 6, 5], 6, "alpha"]
+getc: ["a", 108, "p", 104, nil, "Z", nil, "Aa", ["\n", "b"], [101, 116]]
+pos: [[3, 3], "l", "a", "a", true, 0, 0]
+modes: IOError: not opened for writing
+modes2: IOError: not opened for reading
+modes3: "ALPHA"
+w+: "hello"
+a+: "hello!!"
+excl: Errno::EEXIST: File exists @ rb_sysopen - D/a.txt
+bad mode: ArgumentError: invalid access mode z
+integer mode: "hello!!?"
+closed ops: [true, nil, "closed stream", "closed stream", "closed stream", "closed stream"]
+inspect: ["#<File:D/a.txt>", "#<File:D/a.txt (closed)>", "#<IO:<STDOUT>>", "#<IO:<STDERR>>", "#<IO:<STDIN>>"]
+fileno: [0, 1, 2, 0, true, false, FalseClass]
+size etc: [5, 5, 5, false, false, 5, true, "file", "directory", Time, Time, true]
+truncate: ["12", 0, "1"]
+rename etc: [false, true, true, true, true, true, 0, 2, 1, "100600", nil]
+rename err: Errno::ENOENT: No such file or directory @ rb_file_s_rename - (D/nope, D/x)
+readlink err: Errno::EINVAL: Invalid argument @ rb_readlink - D/b
+access: [true, true, false, true, true]
+utime: [1000, 2000]
+pipe: ["hi\n", "ab", true, "", nil]
+pipe block: "z"
+pipe err: [IOError, IOError, EOFError]
+popen r+: "abc"
+popen w: Integer
+popen sh: "3\n"
+popen enoent: Errno::ENOENT: No such file or directory - nonexistent-cmd-zz
+popen env: "1\n"
+popen pid: [Integer, Process::Status, true]
+sys
+system: [true, false, 3, nil, true]
+read forms: ["012", "234", "89", "", "12", "negative length -1 given", ""]
+write forms: [2, 1, "aX", 2, "aXyy", 3, 2]
+copy_stream: [10, "0123456789", 3, "234"]
+readpartial: ["0123", "45", "6789", EOFError, nil]
+binmode: [false, true, true, "ASCII-8BIT"]
+enc: "ISO-8859-1"
+w enc: [nil, nil]
+open perm: "100600"
+File.new kw: File
+open ret: [42, 0]
+open dir: Errno::EISDIR: Is a directory @ io_fread - D
+write to dir: Errno::EISDIR: Is a directory @ rb_sysopen - D
+puts/print: "a\nb\nc\n\n1\nxy1z005QA"
+tty: Errno::ENOENT: No such file or directory @ rb_sysopen - D/a.txt
+sync: Errno::ENOENT: No such file or directory @ rb_sysopen - D/a.txt
+flock: Errno::ENOENT: No such file or directory @ rb_sysopen - D/a.txt
+to_io etc: Errno::ENOENT: No such file or directory @ rb_sysopen - D/a.txt
+IO.new: Errno::ENOENT: No such file or directory @ rb_sysopen - D/a.txt
+IO.new bad: Errno::EBADF: Bad file descriptor
+sysopen: Errno::ENOENT: No such file or directory @ rb_sysopen - D/a.txt
+allocate: IOError: uninitialized stream
+Errno: [32, "Directory not empty", 18, Errno::EAGAIN, SystemCallError, Errno::EPIPE, 40]
+IO consts: [1, 0, 2, true, Errno::EAGAIN]
+Kernel open: Errno::ENOENT: No such file or directory @ rb_sysopen - D/a.txt
+Kernel gets: IO
+each_line enum: Errno::ENOENT: No such file or directory @ rb_sysopen - D/a.txt
+lineno=: Errno::ENOENT: No such file or directory @ rb_sysopen - D/a.txt
+ungetc multi: Errno::ENOENT: No such file or directory @ rb_sysopen - D/a.txt
+eof unreadable: IOError: not opened for reading
+sysseek: Errno::ENOENT: No such file or directory @ rb_sysopen - D/a.txt
+pread: Errno::ENOENT: No such file or directory @ rb_sysopen - D/a.txt
+to_s: Errno::ENOENT: No such file or directory @ rb_sysopen - D/a.txt
+File.exist: [false, false, false, true, false, false, nil, false]
+split etc: [["/a/b", "c.rb"], [".", "c"], ["/", "/"], "b", ".gz"]
+realpath err: Errno::ENOENT: No such file or directory @ rb_check_realpath_internal - D/zz
+realdirpath: true
+expand: "/a/b/x"
+fnmatch: [true, false, true, true, false, true, true, true, true, false, false, true, true, true, true, true, true, true]
+glob1: [["g/B.rb", "g/a.rb", "g/lnk", "g/x", "g/x.txt"], ["g/B.rb", "g/a.rb"], ["g/B.rb", "g/a.rb", "g/x/c.rb", "g/x/y/d.rb"], ["g/", "g/x/", "g/x/y/"], ["g/lnk/", "g/x/"], ["g/B.rb", "g/a.rb", "g/lnk", "g/x", "g/x.txt"], ["g/.", "g/.dot.rb", "g/.hid", "g/B.rb", "g/a.rb", "g/lnk", "g/x", "g/x.txt"], ["g/.dot.rb", "g/.hid/e.rb", "g/B.rb", "g/a.rb", "g/x/c.rb", "g/x/y/d.rb"]]
+glob2: [["g/B.rb", "g/a.rb"], ["g/a.rb"], ["g/a.rb", "g/B.rb"], ["g/x/y", "g/x"], ["g/x/c.rb", "g/x/y/d.rb"], ["g/x", "g/x.txt"], [], ["g/lnk/c.rb", "g/lnk/y"], ["g/x/c.rb"], ["g/x/y/d.rb"]]
+glob3: [["B.rb", "a.rb"], ["B.rb", "a.rb", "x/c.rb", "x/y/d.rb"], ["x/c.rb", "x/y"], ["c.rb", "y"], [], ["g/B.rb", "g/a.rb", "g/x.txt"], ["g/x.txt", "g/a.rb"], nil, []]
+glob4: [["/tmp/../tmp/."], ["./g/a.rb"], ["g//a.rb"], [], ["g/"], [], [], ["g/a.rb"]]
+Dir ops: ["g", String, [".dot.rb", ".hid", "B.rb", "a.rb", "lnk", "x", "x.txt"], [".dot.rb", ".hid", "B.rb", "a.rb", "lnk", "x", "x.txt"], [".", "..", ".dot.rb", ".hid", "B.rb", "a.rb", "lnk", "x", "x.txt"], Integer, true, nil, IOError, "#<Dir:g>"]
+Dir misc: [[".", "..", ".dot.rb", ".hid", "B.rb", "a.rb", "lnk", "x", "x.txt"], [".dot.rb", ".hid", "B.rb", "a.rb", "lnk", "x", "x.txt"], true, false, false, Errno::ENOENT, String, true]
+Dir.open block: Dir
+Dir.each_child: 7
+Dir.unlink: [0, false]

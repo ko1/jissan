@@ -85,7 +85,9 @@ Then the spaces trade places.  **Every reference changes at every collection**: 
 
 A frame's registers start nil (`Vm::invoke`, `Vm::invoke_block`, `run_main`; design.md 7.2),
 before anything in the frame's setup allocates (the Array of `*rest`): a register the frame has
-not written yet holds no value of an earlier frame, so every root is a current reference.  A dead value in a register keeps its object alive until the frame writes
+not written yet holds no value of an earlier frame, so every root is a current reference.  A variable of the
+program keeps its object until it is assigned again or the frame ends, as in CRuby (docs/design.md 6.6, 6): its register
+is lent to no other value.  Another dead value in a register keeps its object alive until the frame writes
 the register again or returns (no liveness-based root maps yet: design.md 7.3, the next step
 if filling the registers costs too much).
 
@@ -286,6 +288,10 @@ returns.
   koruby's `BARUBY_GC_STRESS=N`), and prints a line to stderr saying so (`GARUBY_GC_QUIET=1`
   hides it).  With `N=1` every allocation collects, so a value that some Rust code keeps
   outside of the roots across one is stale at its next use.
+* `GARUBY_CHECK_LOCALS=1` (any build; without `--jit`) keeps a table of what each variable of the program is
+  assigned, apart from the registers and from the analysis of held.rs (`Op::Shadow`, locals.rs), and before each
+  collection looks for each object of it in the registers of its frame: one that is not there is a variable that
+  has lost its object (design.md 6.6, 6), a panic.  The table is no root.
 * `GARUBY_GC_STRESS_CALLS=1` (a checking build only; another build refuses it) collects where
   a GC point is one only on some paths, so that what the caller keeps in a variable across
   it is stale on every path: a call whose callee does not allocate (`to_ary` that returns
