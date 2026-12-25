@@ -44,6 +44,7 @@ prism は `DefNode` にだけ長さを書いていて（飛ばして読むため
 
 - 呼び出しの速い道には検査を足さない。`send_miss`（inline cache を埋める前）で作る。そこを通らない呼び出し（組み込みから・refinement・`send`）は `enter_func` に来て、frame が register に入らないので遅い道に落ち、そこで作ってやり直す
 - できた本体は、file は元のまま、表は後ろに足した unit（`eval` と同じ足し方）。`codes[番号]` を差し替える。元の番号から新しい unit の番号への対応（`Vm::homes`）を、BASSAN（JIT）・`ScopeInfo`（`binding`・`eval`）・refinement の写しを引く所だけが見る。中の block の `ScopeInfo::parent` は新しい方の番号
+- file ごとの compile の設定（組み込みの file か、`binding` / `eval` の名前があるか）は 1 つの値 `compile::Settings` で、unit が持ち、延ばした本体は丸ごとそれで作る。**file で決まる設定を足すときは `Compiler` でなく `Settings` に**（写し忘れが起きない）
 - `import_methods` などが関数を写すときは、その関数と中の `def` を先に全部作る（Regexp の literal・`/#{x}/o`・`END` は、元と写しで 1 つ）
 - 自分で frame を積む入り口（`enter_names`・`bind_site` ほか）は、`Code::is_deferred` を先に見るか、`simple`・`direct` が偽なことで避ける。足すときは tests/rb `deferred_def_1225` にその形を足す
 - その間、Ruby のコードも GC も割り込みも走らない（literal は byte 列のまま unit に入り、object を作らない）。だから GC の root は増えず、2 本の Thread が同時に来る形も起きない（VM の lock を持ったまま終わる）

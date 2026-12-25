@@ -127,8 +127,8 @@ pub struct Unit {
     /// The `def`s that are compiled when they are first called (docs/lazy-compile.md), and the parse they are in.
     pub deferred: HashMap<u32, DeferredDef>,
     pub source: Option<ParseResult>,
-    /// `Compiler::marks`, for them.
-    pub marks: Vec<Cst>,
+    /// What it was compiled with: so are they.
+    pub settings: Settings,
     /// One per send (site `first_site + i`); also the number of inline caches.
     pub first_site: u32,
     pub sites: Vec<SendSite>,
@@ -158,6 +158,27 @@ pub struct Unit {
     /// The functions rewritten by `refine_func` (docs/refinements.md), and whether each calls
     /// `using` itself.
     pub refined: Vec<(FuncId, bool)>,
+}
+
+/// What the compiler is told of a file, or finds in all of it, and the code of a `def` depends on.  One value, which the
+/// unit keeps: a `def` compiled later is compiled with it, whole (docs/lazy-compile.md 5).  A setting of a file goes here,
+/// not in `Compiler`.
+#[derive(Clone, Debug, Default)]
+pub struct Settings {
+    /// The prelude or an `<internal:...>` source: `|__pv|` / `|__mv|` blocks pack (`FuncInfo::pack`).
+    internal: bool,
+    /// The names of `MARK_NAMES` the file has (the prelude: none): a function with such a call
+    /// keeps all its locals in its environment (docs/eval.md 2.3).
+    marks: Vec<Cst>,
+}
+
+impl Settings {
+    /// Of the file `path`; of an eval's code (None).
+    fn of(pr: &ParseResult, file: u32, path: Option<&str>) -> Self {
+        let internal = file == PRELUDE || path.is_some_and(|p| p.starts_with("<internal:"));
+        let marks = if file == PRELUDE { Vec::new() } else { pr.constants.iter().enumerate().filter(|(_, b)| MARK_NAMES.contains(b)).map(|(i, _)| i as Cst).collect() };
+        Settings { internal, marks }
+    }
 }
 
 /// A `def` that is not compiled yet: its `funcs`, `codes` have only what a caller may ask of its parameters.
@@ -283,8 +304,7 @@ pub fn compile_unit(st: &mut CompileState, pr: ParseResult, file: u32, path: &st
         return Err(CompileError { too_deep: false, syntax: false, line: 1, msg: "not supported yet: a name that is not UTF-8 (source encoding)".into() });
     }
     let first_string = st.strings.len() as u32;
-    let mut c = Compiler::new(st, &pr, file);
-    c.internal |= path.starts_with("<internal:");
+    let mut c = Compiler::new(st, &pr, file, Settings::of(&pr, file, Some(path)));
     let Kind::ProgramNode { locals, statements } = &pr.root.kind else { panic!("the root is not a ProgramNode") };
     c.begin_in_file = file != PRELUDE && has_begin(statements);
     let main = c.new_func();
@@ -306,10 +326,8 @@ pub fn compile_deferred(st: &mut CompileState, u: &Unit, id: FuncId) -> Result<U
     let pr = source.read_def(d.at, st.native_floor).ok_or_else(too_deep)?;
     let Kind::DefNode { name, parameters, body, locals, .. } = &pr.root.kind else { panic!("a deferred def is a DefNode") };
     let first_string = st.strings.len() as u32;
-    let mut c = Compiler::new(st, &pr, u.file);
-    c.internal |= u.path.starts_with("<internal:");
+    let mut c = Compiler::new(st, &pr, u.file, u.settings.clone());
     c.refined = d.refined;
-    c.marks = u.marks.clone();
     let main = c.new_func();
     let r = match parameters.as_deref() {
         Some(p) => c.params(p),
@@ -477,7 +495,7 @@ pub fn refined_copy<'u>(st: &mut CompileState, of: &dyn Fn(FuncId) -> (&'u Unit,
     let mut tables = Tables { first_site, sites: vec![None; (ncaches - first_site) as usize], first_class_def: st.nclass_defs, class_defs: Vec::new(), first_ivc: st.nivcs, nivcs: 0 };
     let mut maps = Vec::new();
     let (mut scopes, mut sigs) = (HashMap::default(), HashMap::default());
-    let (mut deferred, mut source, mut marks) = (HashMap::default(), None, &Vec::new());
+    let (mut deferred, mut source) = (HashMap::default(), None);
     let codes = funcs.iter().zip(&infos).zip(&olds).map(|((f, i), old)| {
         let new = new_id(*old).unwrap().0;
         let (u, old) = of(*old);
@@ -485,7 +503,6 @@ pub fn refined_copy<'u>(st: &mut CompileState, of: &dyn Fn(FuncId) -> (&'u Unit,
         let (code, reg) = if let Some(d) = u.deferred.get(&old.0) {
             deferred.insert(new, DeferredDef { refined: true, ..*d });
             source = u.source.as_ref();
-            marks = &u.marks;
             maps.extend(st.jit.then(crate::code::LowerMap::default));
             (Code::deferred(f, i), Vec::new())
         } else {
@@ -513,7 +530,7 @@ pub fn refined_copy<'u>(st: &mut CompileState, of: &dyn Fn(FuncId) -> (&'u Unit,
     let sites = tables.sites.into_iter().map(|s| s.unwrap_or(unused)).collect();
     let refined = olds.iter().map(|&o| (new_id(o).unwrap(), of(o).0.refined.contains(&(of(o).1, true)))).collect();
     let main = FuncId(first_func);
-    Unit { file, path: u.path.clone(), main, first_func, funcs, maps, infos, codes, first_site, sites, first_class_def: tables.first_class_def, class_defs: tables.class_defs, first_ivc: tables.first_ivc, nivcs: tables.nivcs, first_string: st.strings.len() as u32, strings: Vec::new(), kw_lists: Vec::new(), regexps: Vec::new(), arrays: Vec::new(), warnings: Vec::new(), once: u.once, sigs, scopes, refined, deferred, source: source.map(ParseResult::share), marks: marks.clone() }
+    Unit { file, path: u.path.clone(), main, first_func, funcs, maps, infos, codes, first_site, sites, first_class_def: tables.first_class_def, class_defs: tables.class_defs, first_ivc: tables.first_ivc, nivcs: tables.nivcs, first_string: st.strings.len() as u32, strings: Vec::new(), kw_lists: Vec::new(), regexps: Vec::new(), arrays: Vec::new(), warnings: Vec::new(), once: u.once, sigs, scopes, refined, deferred, source: source.map(ParseResult::share), settings: u.settings.clone() }
 }
 
 /// The scopes around the code of an `eval` (docs/eval.md 3.3).
@@ -566,7 +583,7 @@ pub fn compile_eval(st: &mut CompileState, pr: ParseResult, file: u32, path: &st
         return Err(CompileError { too_deep: false, syntax: false, line: 1, msg: "not supported yet: a name that is not UTF-8 (source encoding)".into() });
     }
     let first_string = st.strings.len() as u32;
-    let mut c = Compiler::new(st, &pr, file);
+    let mut c = Compiler::new(st, &pr, file, Settings::of(&pr, file, None));
     let csts: HashMap<&[u8], Cst> = pr.constants.iter().enumerate().map(|(i, b)| (&b[..], i as Cst)).collect();
     for (names, has_env) in &outer.layers {
         let (mut env, mut regs) = (HashMap::default(), HashSet::new());
@@ -632,15 +649,14 @@ pub fn compile_eval(st: &mut CompileState, pr: ParseResult, file: u32, path: &st
 }
 
 impl<'a> Compiler<'a> {
-    fn new(st: &mut CompileState, pr: &'a ParseResult, file: u32) -> Self {
+    fn new(st: &mut CompileState, pr: &'a ParseResult, file: u32, settings: Settings) -> Self {
         let first_func = st.next_func;
-        let mut c = Compiler { pr, file, opt: st.opt, refined: false, refined_funcs: Vec::new(), using_in_file: false, dynamic_using: false, first_func, funcs: Vec::new(), ncaches: st.nsites, native_floor: st.native_floor, envs: Vec::new(), for_envs: Vec::new(), strings: std::mem::take(&mut st.strings), new_strings: Vec::new(), first_kw_list: st.nkw_lists, kw_lists: Vec::new(), first_regexp: st.nregexps, regexps: Vec::new(), first_array: st.narrays, arrays: Vec::new(), warnings: Vec::new(), once: false, enc: Enc::find(pr.encoding.as_bytes()).unwrap_or(Enc::UTF8), method_params: Vec::new(), body_exits: Vec::new(), redo_in_file: false, flip_flop_in_file: false, marks: Vec::new(), begin_in_file: false, pre_targets: HashMap::default(), sigs: HashMap::default(), scopes: HashMap::default(), scope_ids: Vec::new(), eval_top: false, eval_regs: Vec::new(), eval_label: String::new(), eval_zsuper: None, toplevel_binding: false, proc_binding: false, internal: file == PRELUDE, deferred: HashMap::default(), deferring: false };
+        let mut c = Compiler { pr, file, settings, opt: st.opt, refined: false, refined_funcs: Vec::new(), using_in_file: false, dynamic_using: false, first_func, funcs: Vec::new(), ncaches: st.nsites, native_floor: st.native_floor, envs: Vec::new(), for_envs: Vec::new(), strings: std::mem::take(&mut st.strings), new_strings: Vec::new(), first_kw_list: st.nkw_lists, kw_lists: Vec::new(), first_regexp: st.nregexps, regexps: Vec::new(), first_array: st.narrays, arrays: Vec::new(), warnings: Vec::new(), once: false, enc: Enc::find(pr.encoding.as_bytes()).unwrap_or(Enc::UTF8), method_params: Vec::new(), body_exits: Vec::new(), redo_in_file: false, flip_flop_in_file: false, begin_in_file: false, pre_targets: HashMap::default(), sigs: HashMap::default(), scopes: HashMap::default(), scope_ids: Vec::new(), eval_top: false, eval_regs: Vec::new(), eval_label: String::new(), eval_zsuper: None, toplevel_binding: false, proc_binding: false, deferred: HashMap::default(), deferring: false };
         // The prelude has no `redo`: looking for it there would cost every run.
         c.redo_in_file = file != PRELUDE && any_redo(&pr.root);
         c.flip_flop_in_file = file != PRELUDE && any_flip_flop(&pr.root);
-        // (a deferred `def` has no `using`, and its `marks` are the file's: `compile_deferred`)
+        // (a deferred `def` has no `using`)
         if file != PRELUDE && !pr.part {
-            c.marks = pr.constants.iter().enumerate().filter(|(_, b)| MARK_NAMES.contains(&&b[..])).map(|(i, _)| i as Cst).collect();
             // The switches of docs/eval.md 7 questions 3 and 2.
             c.toplevel_binding = file == SCRIPT && (TOPLEVEL_BINDING_ALWAYS || pr.constants.iter().any(|b| b == b"TOPLEVEL_BINDING"));
             // (`send(name, m)` may be a `using` if the file has the name as a literal)
@@ -689,12 +705,13 @@ impl<'a> Compiler<'a> {
         // A send in code that nothing reaches was dropped by the builder: its site stays unused.
         let unused = SendSite { mid: Sym(0), args: Default::default(), form: SiteForm::Call, fcall: false, block: SiteBlock::None, splat: Splat::No, kw: crate::code::KwCode::NONE };
         let sites = tables.sites.into_iter().map(|s| s.unwrap_or(unused)).collect();
-        Unit { file, path: path.to_string(), main, first_func, funcs, maps, infos, codes, first_site, sites, first_class_def: tables.first_class_def, class_defs: tables.class_defs, first_ivc: tables.first_ivc, nivcs: tables.nivcs, first_string, strings: c.new_strings, kw_lists: c.kw_lists, once: c.once || !c.regexps.is_empty(), regexps: c.regexps, arrays: c.arrays, warnings: c.warnings, sigs: c.sigs, scopes, refined: c.refined_funcs, marks: if c.deferred.is_empty() { Vec::new() } else { c.marks }, deferred: c.deferred, source: None }
+        Unit { file, path: path.to_string(), main, first_func, funcs, maps, infos, codes, first_site, sites, first_class_def: tables.first_class_def, class_defs: tables.class_defs, first_ivc: tables.first_ivc, nivcs: tables.nivcs, first_string, strings: c.new_strings, kw_lists: c.kw_lists, once: c.once || !c.regexps.is_empty(), regexps: c.regexps, arrays: c.arrays, warnings: c.warnings, sigs: c.sigs, scopes, refined: c.refined_funcs, settings: c.settings, deferred: c.deferred, source: None }
     }
 }
 
 struct Compiler<'a> {
     pr: &'a ParseResult,
+    settings: Settings,
     /// The file being compiled (its index in `Vm::files`).
     file: u32,
     /// Emit the `opt_*` instructions (`compile_unit`).
@@ -733,9 +750,6 @@ struct Compiler<'a> {
     redo_in_file: bool,
     /// The file has a flip-flop (the prelude has none: looking for it there would cost every run).
     flip_flop_in_file: bool,
-    /// The names of `MARK_NAMES` the file has (the prelude: none): a function with such a call
-    /// keeps all its locals in its environment (docs/eval.md 2.3).
-    marks: Vec<Cst>,
     /// The top level has a `BEGIN { }` (the prelude has none).
     begin_in_file: bool,
     /// The receivers and arguments (or constant scope) of the targets of a multiple assignment,
@@ -766,8 +780,6 @@ struct Compiler<'a> {
     using_in_file: bool,
     /// The file has a literal `:using` or `"using"`.
     dynamic_using: bool,
-    /// The prelude or an `<internal:...>` source: `|__pv|` / `|__mv|` blocks pack (`FuncInfo::pack`).
-    internal: bool,
     /// `Unit::deferred`.
     deferred: HashMap<u32, DeferredDef>,
     /// The next function is one of them: only its parameters are compiled.
@@ -996,7 +1008,7 @@ impl<'a> Compiler<'a> {
         let eval_top = std::mem::take(&mut self.eval_top);
         let deferring = std::mem::take(&mut self.deferring);
         let binds = eval_top
-            || !for_body && !self.marks.is_empty() && body.into_iter().chain(params.iter().flat_map(|p| p.default.into_iter().chain(p.keywords.iter().filter_map(|k| k.1)))).any(|n| self.has_mark(n))
+            || !for_body && !self.settings.marks.is_empty() && body.into_iter().chain(params.iter().flat_map(|p| p.default.into_iter().chain(p.keywords.iter().filter_map(|k| k.1)))).any(|n| self.has_mark(n))
             || self.toplevel_binding && scope == Scope::Method && self.scope_ids.is_empty()
             || self.proc_binding && !for_body && body.is_some_and(has_block);
         if binds {
@@ -1076,7 +1088,7 @@ impl<'a> Compiler<'a> {
         };
         let block_param = scope == Scope::Block && params.last().is_some_and(|p| p.kind == ParamKind::Block);
         let pack = match params {
-            [p] if self.internal && scope == Scope::Block && p.kind == ParamKind::Positional && p.default.is_none() && p.pattern.is_none() => p.name.map(|c| self.name(c)),
+            [p] if self.settings.internal && scope == Scope::Block && p.kind == ParamKind::Positional && p.default.is_none() && p.pattern.is_none() => p.name.map(|c| self.name(c)),
             _ => None,
         };
         let (pack, values) = (matches!(pack, Some("__pv" | "__mv")), pack == Some("__mv"));
@@ -1160,7 +1172,7 @@ impl<'a> Compiler<'a> {
                 None => {
                     let var = cx.temp();
                     // (a variable of the core library keeps nothing: its analysis would cost every start)
-                    if !self.internal {
+                    if !self.settings.internal {
                         cx.b.name_var(var);
                     }
                     cx.vars.insert(l, var);
@@ -1453,7 +1465,7 @@ impl<'a> Compiler<'a> {
     fn has_mark(&self, n: &Node) -> bool {
         match &n.kind {
             Kind::DefNode { .. } | Kind::ClassNode { .. } | Kind::ModuleNode { .. } | Kind::SingletonClassNode { .. } => false,
-            Kind::CallNode { receiver, name, arguments, block, .. } if self.marks.contains(name) => {
+            Kind::CallNode { receiver, name, arguments, block, .. } if self.settings.marks.contains(name) => {
                 let marked = if self.pr.constants[*name as usize] == *b"binding" { receiver.is_none() && arguments.is_none() && block.is_none() } else { arguments.is_some() };
                 marked || n.any_child(&mut |c| self.has_mark(c))
             }
@@ -1959,7 +1971,7 @@ impl<'a> Compiler<'a> {
                         Some(v) => self.expr(cx, v)?,
                         None => self.anonymous(cx, e, ANON_KWREST)?,
                     };
-                    if self.internal && value.is_some() {
+                    if self.settings.internal && value.is_some() {
                         // (never nil there, and the test costs every startup)
                         self.send(cx, h, intern("update"), &[v], false, false, BlockArg::None);
                     } else {
