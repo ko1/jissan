@@ -1,5 +1,9 @@
 # 済みの記録
 
+## 2026-12-25 path-1（Pathname）
+
+- [x] rails 束 5: Pathname（`pathname_builtin.rb` は CRuby の file そのまま + C の部分を `pathname.rb`（Ruby）で。`require "pathname"` で CRuby の `lib/pathname.rb` の前に読む。`Pathname` の裸の参照でも作る）。`Ractor`（main の 1 つだけ）、`GC.stat`、`ObjectSpace.each_object(Class / Module)` も。残りは todo「path-1 の残り」。tests/rb `pathname_random`（`PATHNAME_N=20000` まで CRuby と同じ）・`pathname_fs`・`ractor_main`・`gc_stat_objspace`。
+
 `docs/todo.md` の整理で、済みの項目をここへ移す（文面は変えない。元の節見出しの下に、新しい順）。
 
 ## 2026-12-25 call-1（呼び出しの重い形。docs/lazy-core.md・docs/keywords.md）

@@ -1756,3 +1756,18 @@ module Kernel
     end
   end
 end
+
+module GC
+  # The keys garuby has a value for (it has one kind of collection, a copying one of everything; no minor collections).
+  # CRuby's heap_live_slots and the like are not here: asking one with a Symbol is an ArgumentError.
+  def self.stat(key = nil)
+    count, allocated, live = __gc_stats
+    h = {count: count, major_gc_count: count, minor_gc_count: 0, total_allocated_bytes: allocated, heap_live_bytes: live}
+    case key
+    when nil then h
+    when Hash then key.update(h)
+    when Symbol then h.fetch(key) { raise ArgumentError, "unknown key: #{key}" }
+    else raise TypeError, "non-hash or symbol given"
+    end
+  end
+end

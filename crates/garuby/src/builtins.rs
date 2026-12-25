@@ -4265,6 +4265,17 @@ fn gc_module(vm: &mut Vm) {
         Ok(Value::NIL)
     });
     vm.def(meta, "count", 0, |vm, _| Ok(Value::fixnum(vm.heap.stats().collections as i64).unwrap()));
+    // [collections, bytes allocated, bytes the last collection kept]: GC.stat (ext.rb) names them
+    vm.def_private(ClassId::KERNEL, "__gc_stats", 0, |vm, _| {
+        let s = vm.heap.stats();
+        let v = [s.collections as i64, s.total_bytes as i64, s.live_bytes as i64].map(|n| Value::fixnum(n).unwrap());
+        Ok(vm.new_array(v.to_vec()))
+    });
+    // every class and module (singleton classes too), for ObjectSpace.each_object (objspace.rb)
+    vm.def_private(ClassId::KERNEL, "__all_classes", 0, |vm, _| {
+        let all: Vec<Value> = (0..vm.classes.len()).filter(|&i| !vm.classes[i].is_free()).map(|i| Value::class(ClassId(i as u32))).collect();
+        Ok(vm.new_array(all))
+    });
 }
 
 fn warning(vm: &mut Vm) {
