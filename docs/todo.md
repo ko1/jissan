@@ -81,14 +81,33 @@
 
 - [ ] **呼び出しの重い形を軽くする（束 call-1 の残り、opus 1 本）**: 53 種の操作の命令数を CRuby・YJIT と並べた表（trials/2026-12-25-garuby-callkinds、826f879 と、その下の `after-call1.tsv`。loop の分を含む、garuby / `--jit` / CRuby / YJIT）。負けの大きいもの:
   - `super`（docs/super.md の表の後、引数 1 つで 941 / 668 / 798 / 377）: 機械語から直接は呼ばない。`Callee` に「self の class」の guard と `Holder` の印の付いた frame が要る。refinement が 1 つでもあると表を使わない（要る例は見つかっていない）
-  - Hash literal 2,915 / 2,823 / 167 / 45（YJIT では値を使わないので消えている可能性がある）、`h[:sym]` 1,226 / 1,140 / 378 / 156、`Thread.current[:x]` 1,876 / 1,566 / 667 / 162: 割り当てと探索のどこが重いかを perf で
+  - Hash の残り（docs/hash.md。`h.merge(j)` 6,016 命令、CRuby 1,844。`Thread.current[:x]` 1,257、CRuby 686）: `merge` を Rust に、`Thread#[]` は `Thread.current` と 2 回の send
+  - `Thread.current[:x]` が Fiber ごとでない（前から。actual: 別の Fiber からも同じ値、expected: nil）。review の h_edge
+  - `Hash#values_at` は 4,422 命令（CRuby 754）、要素 1 つの `update` は 3,138（CRuby 1,000）。review の計測、12-25
+  - `Hash#initialize_copy` を直に呼んでも中身が替わらない（前から。CRuby では `replace` と同じ。`{a: 1}.__send__(:initialize_copy, {b: 2})` は actual `{a: 1}`、expected `{b: 2}`）
+  - 利用者の `hash` が組み込みの値の `hash` を返しても、その値と同じ鍵にならない（前から。`class W; def hash = "a".hash; def eql?(o) = o == "a"; end; {"a" => 1}[W.new]` は actual nil、expected 1）。組み込みの種類は `key_hash` をそのまま、利用者のは返した数を混ぜて使うため
+  - `Hash#assoc`・`Array#assoc` が、同じ object を `==` で比べる（前から。`n = Float::NAN; {n => 1}.assoc(n)` は actual nil、expected `[NaN, 1]`。boot-1、12-25）
+  - Array・Hash のサブクラスが上書きした `hash` / `eql?` を、鍵にしたときに呼ばない（前から。`class A < Array; def hash = 1; def eql?(o) = true; end; {A[1] => 1}[A[2]]` は actual nil、expected 1）。`super` で組み込みに戻る道（`key_hash_as::<OWN>` の `eql?` 版）が要る
   - block literal を渡す、省略できる引数やキーワードのある method は、機械語から native に呼ばない（`bind_site` は block の無い呼び出しだけ）。`**rest` のある method も
   - 引き渡しの残り（docs/keywords.md 6。`f(...)` に位置引数 1 つで約 2,160 命令、CRuby 約 1,000。キーワード 1 つも渡すと 2,641 と 1,249）: `*rest` の Array。`*r, **o, &b` にキーワードを渡す形（約 8,480 と 3,330）は Hash の写し
   - 条件は docs/current_goals.md「特定のベンチマークだけに合わせた調整はしない」。前後の表と、別に書かれたプログラムでの効きを出す
+- [ ] `[P2][M]` 要旨: `tools/jitfuzz/odd_args.sh`（組み込みの全 method に変な値を渡して CRuby と比べる、12-25）で残る違い。panic は 1,002 method で 0。`(1..).to_set { 1 }` が終わらない（expected RangeError）。値の違いは Hash・Set・Array が 4,024 行、ほかの 17 種が 11,879 行（String 4,980・Enumerable 1,053・Kernel 1,025 が多い）で、1 行ずつは見ていない。表は trials 2026-12-25-garuby-odd-args。多いのは変換の失敗の文面と、途中で変えた後の中身。`--jit` と GC stress でも 1 回流す
+- [ ] `[P1][S]` 要旨: CRuby master にあって garuby に無い method（`odd_args` で見つかった、12-25）。4.0.10 にもある **`Array#filter!`**・`Range#overlap?`・`Range#bsearch`・`Symbol#intern`・`Object#public_method` は小さく、すぐ足せる。master で入った新しいもの: `Range#clamp`・`Integer#bit_count`、`String#bit_*`（8 つ）・`bitwise_*`（8 つ）、`Proc#source_range`・`syntax_tree`
+- [ ] `[P2][M]` 要旨: 組み込みに変な値を渡したときの違い、多い順に 20 種類（`odd_args` 12-25、行数は i17 の素の実行。全部の表は trials 2026-12-25-garuby-odd-args の `kinds-*.md`。actual / expected）
+  - `Hash#==`・`eql?`・`Array#==`: 相手が `to_hash` / `to_ary` に応える object でも false / 相手の `==` を尋ねる（約 210 行）
+  - 変換の失敗の文面: 「no implicit conversion of X into Integer」/「can't convert X into Integer (X#to_int gives nil)」（287 + 245 行。`Array#max`・`min`・`pop`・`shift`・`String#sum`）。逆向き（185 + 200 行。`Array#[]`・`slice`・`String#[]`: `to_int` が String や Array を返すとき「no implicit conversion of String into Integer」）
+  - `hash` が nil を返す鍵: 「no implicit conversion from nil to integer」/「no implicit conversion of nil into Integer」（92 行）、NaN を返す鍵: TypeError / FloatDomainError（92 行）
+  - 「#<X> is not a symbol nor a string」/「can't convert X into String (X#to_str gives 1)」（86 + 288 行。`inject`・`define_singleton_method`・`instance_variable_defined?`）
+  - 「(X#to_str gives TrueClass)」/「gives true」（126 行、15 method）
+  - 引数を受け取れない: `Hash#any?(pattern)`・`Array#each_entry`・`each_with_index`・`reverse_each` に引数・`Hash#transform_keys(hash)`（323 + 361 行。`transform_keys` の Hash の形は普通に使う）
+  - `String#strip`・`lstrip`・`rstrip` の文字の指定: NotImplementedError（786 行）。`String#tr(hash)`（226 行）
+  - `Set#disjoint?`・`intersect?` に Set でないもの: NoMethodError / ArgumentError「value must be enumerable」（148 行）。`Set#to_set` に引数: ArgumentError にならない
+  - `Array#insert`・`Hash#assoc`: 変換できない引数で例外が出ない（127 行）
+  - `default_proc=` の文面（70 行）、`Array#join`・`*` の「can't convert to String」（59 行）、`Symbol#upcase` などの「invalid option」（244 行）、`Integer#allbits?` などの「can't be coerced」（180 行）
+  - `Array#pop`・`shift`・`max`・`min` で変換の途中に受け手を変える形（86 行）
 - [ ] `[P2][S]` 要旨: `eval("using M", binding)` の後、その file に書いた `def` と式に refinement が黙って効かない（load-1 の review 12-25、7df177e でも同じ）。`module M; refine(Integer) { def rq = :rq }; end; eval("using M", binding); def f = 1.rq; f` が actual NoMethodError・expected `:rq`。docs/refinements.md 2 の「黙って効かない、にはしない」と合わない（NotImplementedError にするか、効かせる）。
 - [ ] `[P3][S]` 要旨: load-1 の review（12-25）で見つかった前からの違い。(a) `alias_method` した method を持つ module の `import_methods` は expected ArgumentError「Can't import method which is not defined with Ruby code: Mx#b」・actual 通る。(b) 同じ文字列の `eval "END { .. }"` を 2 回すると expected 2 回走る・actual 1 回（eval の cache）。(c) `define_method(:mm, Mo.instance_method(:mm))` した method の frame の label は expected `Mo#mm`・actual `K#mm`。
 - [ ] `[P3][S]` 要旨: 要素を探す method が `==`・`eql?`・`hash` を聞く回数と相手が、CRuby と違うもの（load-1 12-25、前から。`index`・`rindex`・`include?`・`Array#==` ほかは同じ: tests/rb `array_eq_asked_1225`）。`find_index` は同じ object にも `==` を聞く（expected 聞かずに見つかる）、`Array#|` は `eql?` を聞かない、`uniq` の `hash` の回数、`Hash#value?`・`key`・`rassoc`・`Array#assoc`・`Array#<=>` の一部。
-- [ ] `[P2][S]` 要旨: `def hash = super` が終わらず SystemStackError（18c96de・7df177e で再現、load-1 12-25。CRuby は Integer）。call4 の branch（5f64fc3）では起きないので、それが入ったら確かめて閉じる。
 - [ ] `[P3][M]` 要旨: 読み込みの残り（load-1 12-25、docs/lazy-compile.md）。(a) 約 2,900 個を超える値が同時に生きる Hash の literal は、割り当て器が 400 万組まで数えてあきらめる（`dup_array` のような形が無い）。(b) `--jit` でないときも BASSAN（Rails の環境で 29 MB）を持っている。使うのは `import_methods` の写しだけ。(c) prism の側の約 1/3 は serialize（activerecord と mail で約 1/3）。(d) 整数が何千も並ぶ配列は、1 個ずつ AST の node になる（mail の残り 959 M の 3 割）
 - [ ] `[P3][S]` 要旨: 初めて使うときに読む組み込みの表（docs/lazy-core.md）に、Rational・Complex・encoding の stub と File・Dir・Time・IO・Encoding・ENV の `method_missing` を移す。stub は alias すると stub の写しになり、`respond_to?` は file を読む。 IO・File では、それが最初の操作だと誤る（6b0620f から、12-25）: `class IO; alias old_read read; end`・`File.instance_method(:size)` は actual NameError、expected ある。`IO.public_method_defined?(:read)` は actual false、expected true。`$stdout.method(:puts).owner` は actual Kernel、expected IO。`Kernel.respond_to?(:spawn)` は actual false、expected true。
 - [ ] `[P3][S]` 要旨: Ruby で書いた組み込みの中で上がる変換の TypeError が `<internal:…>` の行と補助の method を指す（call-1 の review 12-25、c682bec から）。`[1].each_slice("a") { }` の backtrace の先頭が actual `<internal:prelude>:299:in 'Kernel#__conv'`、expected `x.rb:1:in 'Enumerable#each_slice'`。引数の数の誤りは `Vm::leave_unentered` が呼ぶ側の行に直している。同じことを `fill_backtrace`（先頭から続く内部の frame を 1 つにまとめる）でできるか見る。

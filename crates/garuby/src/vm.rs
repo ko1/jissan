@@ -950,6 +950,8 @@ pub struct Vm<'p> {
     raise_sym: Sym,
     missing_sym: Sym,
     pub(crate) hash_sym: Sym,
+    /// `$__thread_current` and `@__locals` (`Thread.current[:x]`).
+    pub(crate) thread_syms: [Sym; 2],
     pub(crate) eql_sym: Sym,
     /// `Kernel#send`, `BasicObject#__send__` (`call_site` calls what they name itself).
     send_syms: [Sym; 2],
@@ -1085,6 +1087,7 @@ impl<'p> Vm<'p> {
             raise_sym: intern("raise"),
             missing_sym: intern("method_missing"),
             hash_sym: intern("hash"),
+            thread_syms: [intern("$__thread_current"), intern("@__locals")],
             eql_sym: intern("eql?"),
             send_syms: [intern("send"), intern("__send__")],
             send_cache: vec![SendCache { serial: 0, class: NO_CLASS, name: Sym(0), method: None, vis: Visibility::Public }; SEND_CACHE],
@@ -4824,7 +4827,7 @@ impl<'p> Vm<'p> {
         let names = self.kw_lists[names as usize];
         let first = a.top() - names.len();
         let outer = std::mem::replace(&mut self.ec.sp, a.top());
-        let h = self.new_hash();
+        let h = self.new_hash_for(names.len());
         let r = self.push_root(h);
         for (i, &name) in names.iter().enumerate() {
             let v = self.ec.regs[first + i];
@@ -7411,7 +7414,7 @@ impl<'p> Vm<'p> {
             Op::NewHash(d, start, len) => {
                 // Each insertion may run Ruby code (a key's `hash`): the Hash is rooted, and the
                 // keys and values are read from the registers each time.
-                let h = self.new_hash();
+                let h = self.new_hash_for(len as usize / 2);
                 let r = self.push_root(h);
                 let mut result = Ok(());
                 for pair in pool[start as usize..(start + len) as usize].chunks(2) {
@@ -7563,14 +7566,7 @@ impl<'p> Vm<'p> {
         let from = self.push_root(h);
         let to = self.new_hash();
         self.push_root(to);
-        let mut i = 0;
-        let mut done = Ok(());
-        while done.is_ok() && let Some(e) = self.hash(self.root(from)).unwrap().entry_at(i) {
-            if let Some((k, v)) = e {
-                done = self.hash_set(self.root(from + 1), k, v, top);
-            }
-            i += 1;
-        }
+        let done = self.walking(from, |vm| vm.put_all(from, from + 1, true, top));
         let to = self.pop_root();
         self.pop_root();
         done.map(|()| to)
@@ -7580,10 +7576,7 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     fn super_hash(&mut self, h: Value) -> Value {
-        let Some(old) = self.hash(h) else { return self.new_hash() };
-        let mut copy = old.clone();
-        (copy.default, copy.default_proc) = (Value::NIL, Value::NIL);
-        self.new_external(ClassId::HASH, copy)
+        if h == Value::NIL { self.new_hash() } else { self.bare_copy(h) }
     }
 
     /// `**x` of the value in register `r`, neither a Hash nor nil: its `to_hash`.
@@ -7680,6 +7673,13 @@ impl<'p> Vm<'p> {
             self.jit_profile(op, site, r, self.ec.regs[base + arg.unwrap_or(0) as usize]);
         }
         let m = self.site_method(r, site, base);
+        if let (Op::OptAref(..), Method::Builtin(f, ..)) = (op, m)
+            && std::ptr::fn_addr_eq(f, crate::hash::hash_aref as Builtin)
+            && let Some(v) = self.hash_quick(r, self.ec.regs[base + arg.unwrap_or(0) as usize])
+        {
+            self.ec.regs[base + d as usize] = v;
+            return Ok(false);
+        }
         let args = [bassan::Value(arg.unwrap_or(0))];
         self.call_site(m, r, &args[..arg.is_some() as usize], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, Splat::No, KwCode::NONE)
     }

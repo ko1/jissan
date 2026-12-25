@@ -687,6 +687,7 @@ class Symbol
   # (`__s` is the builtin to_s: the program may have one of its own)
   def id2name = __s
   def empty? = __s.empty?
+  def slice(*args) = __s[*args]
   def length = __s.length
   def succ = __s.succ.to_sym
   alias next succ
@@ -1311,22 +1312,11 @@ class Hash
   # Copies the entries, the default (or default proc) and compare_by_identity of `other`.
   def replace(other)
     __check_frozen
+    other = __conv(other, 4)
+    __check_frozen
     return self if equal?(other)
     raise RuntimeError, "can't replace hash during iteration" if __iterating?
-    unless other.is_a?(Hash)
-      raise TypeError, "no implicit conversion of #{other.nil? || other == true || other == false ? other.inspect : other.class} into Hash" unless other.respond_to?(:to_hash)
-      other = other.to_hash
-    end
-    clear
-    compare_by_identity if other.compare_by_identity?
-    other.each { |k, v| self[k] = v }
-    pr = other.default_proc
-    if pr
-      self.default_proc = pr
-    else
-      self.default = other.default
-    end
-    self
+    __take(other)
   end
 
   def default_proc=(pr)
@@ -1340,46 +1330,58 @@ class Hash
     __set_default_proc(pr)
     pr
   end
-  def select!(&b)
-    return __enum(:select!, :size) unless b
+  def select!
+    return __enum(:select!, :size) unless block_given?
     __check_frozen
     n = size
-    keep_if(&b)
+    __sweep(1) { |k, v| yield(k, v) }
     n == size ? nil : self
   end
 
-  def reject!(&b)
-    return __enum(:reject!, :size) unless b
+  def reject!
+    return __enum(:reject!, :size) unless block_given?
     __check_frozen
     n = size
-    delete_if(&b)
+    __sweep(0) { |k, v| yield(k, v) }
     n == size ? nil : self
   end
 
   def transform_values!
     return __enum(:transform_values!, :size) unless block_given?
     __check_frozen
-    keys.each { |k| self[k] = yield(self[k]) }
+    __sweep(2) { |_, v| yield(v) }
     self
   end
 
-  def transform_keys!(map = nil, &b)
-    return __enum(:transform_keys!, :size) unless map || b
+  # One pair after the other, as CRuby: the block sees the Hash half done.
+  def transform_keys!(map = (none = true), &b)
+    return __enum(:transform_keys!, :size) if none && !b
+    map = none ? nil : __conv(map, 4)
     __check_frozen
-    pairs = to_a
-    clear
-    pairs.each { |k, v| self[map&.key?(k) ? map[k] : (b ? b.call(k) : k)] = v }
+    put = {}
+    __sweep_pairs.each do |k, v|
+      n = if map && map.__has(k) then map.__get(k) elsif b then b.call(k) else k end
+      put.__has(k) || __del(k)
+      __put(n, v)
+      put.__put(n, nil)
+    end
     self
+  end
+
+  private def __sweep_pairs
+    a = []
+    __sweep(3) { |k, v| a << [k, v] }
+    a
   end
 
   def slice(*ks)
-    h = {}
-    ks.each { |k| h[k] = self[k] if key?(k) }
+    h = __empty
+    ks.each { |k| h.__pick(k, self) }
     h
   end
 
   def except(*ks)
-    h = dup
+    h = __copy
     ks.each { |k| h.delete(k) }
     h
   end
@@ -1390,21 +1392,21 @@ class Hash
   end
 
   def rassoc(v)
-    each { |k, x| return [k, x] if x == v }
+    each { |k, x| return [k, x] if x.equal?(v) || x == v }
     nil
   end
 
   def delete_if
     return __enum(:delete_if, :size) unless block_given?
     __check_frozen
-    each { |k, v| delete(k) if yield(k, v) }
+    __sweep(0) { |k, v| yield(k, v) }
     self
   end
 
   def keep_if
     return __enum(:keep_if, :size) unless block_given?
     __check_frozen
-    each { |k, v| delete(k) unless yield(k, v) }
+    __sweep(1) { |k, v| yield(k, v) }
     self
   end
 
@@ -1416,7 +1418,7 @@ class Hash
   end
 
   def values_at(*keys)
-    keys.map { |k| self[k] }
+    keys.map { |k| __aref(k) }
   end
 
   def <=(other)
@@ -1449,9 +1451,36 @@ class Hash
     keys.map { |k| fetch(k, &b) }
   end
 
+  def compact!
+    __check_frozen
+    n = size
+    __sweep(0) { |_, v| nil.equal?(v) }
+    n == size ? nil : self
+  end
+
+  def filter!
+    return __enum(:filter!, :size) unless block_given?
+    __check_frozen
+    n = size
+    __sweep(1) { |k, v| yield(k, v) }
+    n == size ? nil : self
+  end
+
+  def to_hash = self
+
+  def value?(x)
+    __sweep(3) { |_, v| return true if v.equal?(x) || v == x }
+    false
+  end
+
+  def has_value?(x)
+    __sweep(3) { |_, v| return true if v.equal?(x) || v == x }
+    false
+  end
+
   def compact
-    h = dup
-    h.delete_if { |k, v| v.nil? }
+    h = __dup
+    h.__sweep(0) { |_, v| nil.equal?(v) }
     h
   end
 end
@@ -1630,23 +1659,8 @@ class LoadError
   end
 end
 
-class Symbol
-  def empty? = to_s.empty?
-  def slice(*args) = to_s[*args]
-end
-
 class Array
   def to_ary = self
-end
-
-class Hash
-  def to_hash = self
-
-  def compact!
-    n = size
-    reject! { |_, v| v.nil? }
-    n == size ? nil : self
-  end
 end
 
 class Thread

@@ -1,0 +1,167 @@
+-- 1 eql? false closes the column up: the key is still found
+[12, 11, 205]
+[12, 205, [0, 8, 9, 10, 11], :new]
+[12, 11, false]
+[20, 19, 205]
+[20, 205, [0, 16, 17, 18, 19], :new]
+[20, 19, false]
+[40, 39, 205]
+[40, 205, [0, 36, 37, 38, 39], :new]
+[40, 39, false]
+[60, 59, 205]
+[60, 205, [0, 56, 57, 58, 59], :new]
+[60, 59, false]
+-- 2 update while the hash of a key changes the other one / self
+[RuntimeError, "can't add a new key into hash during iteration"]
+4
+6
+[RuntimeError, "can't add a new key into hash during iteration"]
+2
+[RuntimeError, "can't add a new key into hash during iteration"]
+2
+-- 3 inspect / == / eql? / hash change the Hash they walk
+[RuntimeError, "can't add a new key into hash during iteration"]
+[RuntimeError, "can't add a new key into hash during iteration"]
+[RuntimeError, "can't add a new key into hash during iteration"]
+2
+[RuntimeError, "can't add a new key into hash during iteration"]
+2
+[RuntimeError, "can't add a new key into hash during iteration"]
+2
+-- 4 value? key index of NaN and ==
+true
+true
+:a
+[:a, NaN]
+[:a, NaN]
+true
+asked
+asked
+true
+true
+true
+true
+{b: 3}
+nil
+{b: 3}
+{b: 3}
+[[:b, 3]]
+Su
+{b: 3}
+{b: 3}
+{b: 3}
+{b: 3}
+{b: 1}
+-- 5 exceptions while rehash / replace / to_h / compact!
+[RuntimeError, "no"]
+12
+[FrozenError, "can't modify frozen Hash: {a: nil}"]
+[FrozenError, "can't modify frozen Hash: {}"]
+[FrozenError, "can't modify frozen Hash: {a: 1}"]
+[FrozenError, "can't modify frozen Hash: {a: nil}"]
+{}
+{}
+[RuntimeError, "can't replace hash during iteration"]
+{}
+[RuntimeError, "can't add a new key into hash during iteration"]
+{}
+-- 6 keys changed after
+nil
+nil
+nil
+12
+12
+3
+12
+11
+5
+1
+0
+1
+nil
+3
+3
+3
+1
+2
+3
+nil
+-- 7 the queue, delete and put again: right at the end
+31
+[3000, 2969]
+[3030, 2999]
+true
+31
+2999
+31
+{}
+[:first, 1]
+[:first, 1]
+[0, 0]
+nil
+{}
+[:a, 1]
+[RuntimeError, "can't add a new key into hash during iteration"]
+3
+:a
+[RuntimeError, "can't add a new key into hash during iteration"]
+1
+:b
+:c
+Hash
+[RuntimeError, "can't add a new key into hash during iteration"]
+-- 8 WeakMap WeakKeyMap Struct Data Set opts
+true
+20
+17
+[0, 0, 12, :k12, 9]
+13
+:nine
+13
+false
+[ArgumentError, "unknown keywords: :k0, :k2, :k3, :k4, :k5, :k6, :k7, :k8, :k10, :k12"]
+[1, 9, 11]
+[ArgumentError, "missing keyword: :k9"]
+:k3
+:k12
+5
+195
+[195, 196, 197, 198, 199]
+nil
+Set[195, 196, 197, 198, 199, 1]
+[RuntimeError, "can't add a new item into set during iteration"]
+Set[]
+Set[]
+Set[2, 4, 6, 8, 10, 12, 14, 16, 18, 20]
+Set[2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 1]
+Set[4, 6, 8, 10, 12, 14, 16, 18, 20, 3]
+true
+1
+-- 9 Thread.current[], keys
+1
+2
+1
+nil
+"1212"
+13
+"aa"
+"33"
+5
+5
+2
+5
+nil
+[:d, :y]
+[:d, 1]
+nil
+[:d, :y]
+[:d, 1]
+nil
+[:d, :y]
+[:d, 1]
+[:aref, 3]
+[:aref, nil]
+[:aref, 3]
+[:aref, nil]
+[:aref, 3]
+[:aref, nil]

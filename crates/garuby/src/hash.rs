@@ -1,4 +1,5 @@
-//! Hash: entries in insertion order, and an index from the hash of a key to its entries.
+//! Hash: entries in insertion order; more than `SMALL` of them have an index, a table of their positions by the hash of
+//! the key (docs/hash.md).
 //!
 //! The hash of a key is computed in Rust for Integers, Symbols, Strings and Arrays of them, and
 //! from the object id for an object (ids do not change when objects move, heap/).  An object
@@ -12,14 +13,25 @@ use crate::regexp::RegexpData;
 use crate::insn::intern;
 use crate::value::{ClassId, Kind, Value, symbol_inspect};
 use crate::vm::{Args, Builtin, Method, NO_BLOCK, Result, Vm, err};
-use std::collections::HashMap;
+
+/// As many entries are looked through one after the other.
+const SMALL: usize = 8;
+const GONE: u32 = u32::MAX;
 
 #[derive(Debug, Clone)]
 pub struct RHash {
     /// (key, value, hash of the key); a deleted entry has the key `Value::UNDEF`.
     entries: Vec<(Value, Value, u64)>,
-    index: HashMap<u64, Vec<u32>>,
+    /// Empty, or (a power of two) by open addressing the positions + 1 of the entries, 0: free, `GONE`: of an entry that was
+    /// deleted, which the next one put there takes.
+    index: Vec<u32>,
+    /// The places of `index` that are not free: at most half of them, or a search would not end.
+    filled: usize,
     live: usize,
+    /// No entry before this one is live.
+    head: usize,
+    /// Changes with every new, deleted or moved entry: what ran Ruby code looks at it before it uses a position from before.
+    moves: u32,
     pub default: Value,
     /// `Hash.new { |h, k| }`: a Proc called for a missing key (nil if none).
     pub default_proc: Value,
@@ -48,12 +60,12 @@ impl Clone for IterLev {
 }
 
 impl Default for RHash {
-    fn default() -> Self { RHash { entries: Vec::new(), index: HashMap::new(), live: 0, default: Value::NIL, default_proc: Value::NIL, identity: false, iter_lev: IterLev(0), keywords: Keywords(false) } }
+    fn default() -> Self { RHash { entries: Vec::new(), index: Vec::new(), filled: 0, live: 0, head: 0, moves: 0, default: Value::NIL, default_proc: Value::NIL, identity: false, iter_lev: IterLev(0), keywords: Keywords(false) } }
 }
 
 impl RHash {
     /// The bytes it counts for in the GC's accounting (heap/).
-    pub fn bytes(&self) -> usize { self.entries.capacity() * size_of::<(Value, Value, u64)>() + self.index.capacity() * (size_of::<(u64, Vec<u32>)>() + size_of::<u32>()) }
+    pub fn bytes(&self) -> usize { self.entries.capacity() * size_of::<(Value, Value, u64)>() + self.index.capacity() * size_of::<u32>() }
 
     pub fn len(&self) -> usize { self.live }
     pub fn is_empty(&self) -> bool { self.live == 0 }
@@ -67,11 +79,14 @@ impl RHash {
     /// The value of the key `name`.
     pub(crate) fn symbol_value(&self, name: crate::insn::Sym) -> Option<Value> {
         let k = Value::symbol(name);
-        self.entries.iter().find(|e| e.0 == k).map(|e| e.1)
+        if self.index.is_empty() || self.identity {
+            return self.entries.iter().find(|e| e.0 == k).map(|e| e.1);
+        }
+        self.candidates(mix(k.raw())).find(|&i| self.entries[i].0 == k).map(|i| self.entries[i].1)
     }
 
     /// The live entries, in order.
-    pub fn pairs(&self) -> impl Iterator<Item = (Value, Value)> + '_ { self.entries.iter().filter(|e| e.0 != Value::UNDEF).map(|e| (e.0, e.1)) }
+    pub fn pairs(&self) -> impl Iterator<Item = (Value, Value)> + '_ { self.entries[self.head..].iter().filter(|e| e.0 != Value::UNDEF).map(|e| (e.0, e.1)) }
 
     /// Entry `i` (a position in `entries`, deleted ones included) if it is live.
     fn entry(&self, i: usize) -> Option<(Value, Value)> { self.entries.get(i).filter(|e| e.0 != Value::UNDEF).map(|e| (e.0, e.1)) }
@@ -88,30 +103,157 @@ impl RHash {
     }
 
     fn insert(&mut self, key: Value, value: Value, hash: u64) {
+        self.moves = self.moves.wrapping_add(1);
+        if self.entries.len() == self.entries.capacity() && self.entries.len() >= SMALL && 2 * self.live <= self.entries.len() && !self.iterating() {
+            self.close_up();
+        }
         self.entries.push((key, value, hash));
-        self.index.entry(hash).or_default().push(self.entries.len() as u32 - 1);
         self.live += 1;
+        let n = self.entries.len();
+        // (few again, there may still be a table)
+        if n > SMALL || !self.index.is_empty() {
+            // (`n` does not grow while the last one comes and goes, the marks do)
+            if self.index.len() < 2 * n.max(self.filled + 1) { self.make_index() } else { self.put(hash, n - 1) }
+        }
+    }
+
+    /// Drops the deleted entries: only while nothing iterates by position.
+    #[cold]
+    #[inline(never)]
+    fn close_up(&mut self) {
+        self.entries.retain(|e| e.0 != Value::UNDEF);
+        self.head = 0;
+        self.moves = self.moves.wrapping_add(1);
+        self.make_index();
+    }
+
+    /// The table of all live entries, at most half full until there are twice as many.
+    #[cold]
+    #[inline(never)]
+    fn make_index(&mut self) {
+        self.index.clear();
+        self.filled = 0;
+        if self.entries.len() <= SMALL {
+            return;
+        }
+        self.index.resize((4 * self.entries.len()).next_power_of_two(), 0);
+        for i in self.head..self.entries.len() {
+            if self.entries[i].0 != Value::UNDEF {
+                self.put(self.entries[i].2, i);
+            }
+        }
+    }
+
+    fn put(&mut self, hash: u64, i: usize) {
+        let mask = self.index.len() - 1;
+        let mut at = hash as usize & mask;
+        while self.index[at] != 0 && self.index[at] != GONE {
+            at = (at + 1) & mask;
+        }
+        self.filled += (self.index[at] == 0) as usize;
+        self.index[at] = u32::try_from(i + 1).ok().filter(|&x| x != GONE).expect("a Hash of 2^32 entries");
+    }
+
+    /// The place of the key `k`, if that takes no Ruby code: `k` is a Symbol or another immediate but a Float.  Err: it may.
+    #[inline]
+    fn quick(&self, k: Value) -> std::result::Result<Option<usize>, ()> {
+        // (a Symbol and nil have a class whose `hash` a Hash does not ask, as CRuby)
+        if k.is_object() || !(k.is_fixnum() || matches!(k.kind(), Kind::Symbol(_))) {
+            return Err(());
+        }
+        for i in self.candidates(mix(k.raw())) {
+            if self.entries[i].0 == k {
+                return Ok(Some(i));
+            }
+            // (an object of the same hash is asked)
+            if self.entries[i].0.is_object() {
+                return Err(());
+            }
+        }
+        Ok(None)
+    }
+
+    /// The live entries whose key has the hash `hash`.
+    #[inline]
+    fn candidates(&self, hash: u64) -> impl Iterator<Item = usize> + '_ {
+        let mask = self.index.len().wrapping_sub(1);
+        let mut at = if self.index.is_empty() { 0 } else { hash as usize & mask };
+        std::iter::from_fn(move || {
+            if self.index.is_empty() {
+                while let Some(e) = self.entries.get(at) {
+                    at += 1;
+                    if e.2 == hash && e.0 != Value::UNDEF {
+                        return Some(at - 1);
+                    }
+                }
+                return None;
+            }
+            loop {
+                // (at most half full: there is a free one)
+                let i = self.index[at];
+                at = (at + 1) & mask;
+                if i == GONE {
+                    continue;
+                }
+                let i = i.checked_sub(1)? as usize;
+                if self.entries[i].2 == hash {
+                    return Some(i);
+                }
+            }
+        })
     }
 
     fn remove(&mut self, i: usize) -> Value {
-        let (_, v, h) = self.entries[i];
+        self.moves = self.moves.wrapping_add(1);
+        let v = self.entries[i].1;
+        if !self.index.is_empty() {
+            let mask = self.index.len() - 1;
+            let mut at = self.entries[i].2 as usize & mask;
+            while self.index[at] as usize != i + 1 {
+                at = (at + 1) & mask;
+            }
+            self.index[at] = GONE;
+            // Free, if no way goes on from it; then so are the marks before it.
+            if self.index[(at + 1) & mask] == 0 {
+                while self.index[at] == GONE {
+                    self.index[at] = 0;
+                    self.filled -= 1;
+                    at = at.wrapping_sub(1) & mask;
+                }
+            }
+        }
         self.entries[i].0 = Value::UNDEF;
         self.entries[i].1 = Value::NIL;
-        if let Some(list) = self.index.get_mut(&h) {
-            list.retain(|&j| j as usize != i);
-        }
         self.live -= 1;
         if self.live == 0 {
-            self.entries.clear();
-            self.index.clear();
+            self.clear();
+        } else if i == self.head {
+            // (there is a live one)
+            while self.entries[self.head].0 == Value::UNDEF {
+                self.head += 1;
+            }
+        }
+        // The deleted ones at the end go at once, no other entry moves; those between when there are many, if none iterates.
+        while self.entries.last().is_some_and(|e| e.0 == Value::UNDEF) {
+            self.entries.pop();
+        }
+        if self.entries.len() > 64 && 4 * self.live < self.entries.len() && !self.iterating() {
+            self.close_up();
         }
         v
+    }
+
+    /// The entries of `new`; the rest of this one stays.
+    fn take_entries(&mut self, new: RHash) {
+        (self.entries, self.index, self.filled, self.live, self.head, self.identity) = (new.entries, new.index, new.filled, new.live, new.head, new.identity);
+        self.moves = self.moves.wrapping_add(1);
     }
 
     pub fn clear(&mut self) {
         self.entries.clear();
         self.index.clear();
-        self.live = 0;
+        (self.filled, self.live, self.head) = (0, 0, 0);
+        self.moves = self.moves.wrapping_add(1);
     }
 }
 
@@ -146,6 +288,9 @@ fn str_hash(s: Str) -> u64 {
 impl Vm<'_> {
     pub(crate) fn new_hash(&mut self) -> Value { self.new_external(ClassId::HASH, RHash::default()) }
 
+    /// An empty one with room for `n` entries.
+    pub(crate) fn new_hash_for(&mut self, n: usize) -> Value { self.new_external(ClassId::HASH, RHash { entries: Vec::with_capacity(n), ..RHash::default() }) }
+
     pub(crate) fn hash(&self, v: Value) -> Option<&RHash> {
         self.heap.external::<RHash>(v)
     }
@@ -155,7 +300,10 @@ impl Vm<'_> {
     }
 
     /// The hash of a key, as `Hash` uses it (and `#hash` returns).
-    pub(crate) fn key_hash(&mut self, k: Value, top: usize) -> Result<u64> {
+    pub(crate) fn key_hash(&mut self, k: Value, top: usize) -> Result<u64> { self.key_hash_as::<false>(k, top) }
+
+    /// `OWN`: what Kernel#hash is (`super` in the `hash` of a program): the object's own, no `hash` is called for it.
+    pub(crate) fn key_hash_as<const OWN: bool>(&mut self, k: Value, top: usize) -> Result<u64> {
         gc_point!(self, k);
         // A Float by its value, -0.0 as 0.0 (they are eql?).
         if let Some(d) = self.float_of(k) {
@@ -179,7 +327,8 @@ impl Vm<'_> {
             return Ok(mix(crate::regexp::md_hash(self, m)));
         }
         if self.heap.range(k).is_some() && self.class_of(k) == ClassId::RANGE {
-            return self.range_hash(k, top);
+            // (as a subclass's, by way of Range#hash)
+            return Ok(mix(self.range_hash(k, top)? >> 2));
         }
         if self.array(k).is_some() {
             let walk = hash_rec_enter(self, k);
@@ -199,11 +348,11 @@ impl Vm<'_> {
             let recursed = hash_rec_leave(self, matches!(walk, HashWalk::Outermost));
             return if recursed { Ok(mix(0)) } else { result };
         }
-        self.key_hash_other(k, top)
+        if OWN { Ok(mix(self.heap.identity(k) as u64)) } else { self.key_hash_other(k, top) }
     }
 
     /// `Range#hash`: from the begin, the end and the exclusion flag, as `eql?` compares them.
-    fn range_hash(&mut self, k: Value, top: usize) -> Result<u64> {
+    pub(crate) fn range_hash(&mut self, k: Value, top: usize) -> Result<u64> {
         let r = self.push_root(k);
         let Some((b, _, excl)) = self.heap.range(k) else { unreachable!("not a Range") };
         let result = self.key_hash(b, top).and_then(|bh| {
@@ -218,9 +367,15 @@ impl Vm<'_> {
     fn hash_contents_hash(&mut self, k: Value, top: usize) -> Result<u64> {
         self.check_native_stack()?;
         let r = self.push_root(k);
-        let mut h: u64 = self.hash(k).unwrap().len() as u64;
+        let result = self.walking(r, |vm| vm.hash_contents(r, top));
+        self.pop_root();
+        result.map(mix)
+    }
+
+    fn hash_contents(&mut self, r: usize, top: usize) -> Result<u64> {
+        let mut h: u64 = self.hash(self.root(r)).unwrap().len() as u64;
         let mut i = 0;
-        let result = loop {
+        loop {
             let hh = self.hash(self.root(r)).unwrap();
             if i >= hh.entries.len() {
                 break Ok(h);
@@ -239,9 +394,7 @@ impl Vm<'_> {
                 (Ok(kh), Ok(vh)) => h = h.wrapping_add(mix(kh.wrapping_mul(31).wrapping_add(vh))),
                 (Err(e), _) | (_, Err(e)) => break Err(e),
             }
-        };
-        self.pop_root();
-        result.map(mix)
+        }
     }
 
     /// The hash of an Array from its elements (`Array#hash`; `key_hash` adds the recursion check).
@@ -266,7 +419,7 @@ impl Vm<'_> {
         let hash = self.hash_sym;
         match self.send_lookup(self.class_of(k), hash) {
             None => Ok(mix(self.heap.identity(k) as u64)),
-            Some(Method::Builtin(_, _, _, m)) if m == hash && self.heap.method(k).is_none() => Ok(mix(self.heap.identity(k) as u64)),
+            Some(Method::Builtin(_, _, ClassId::KERNEL | ClassId::BASIC_OBJECT, m)) if m == hash => Ok(mix(self.heap.identity(k) as u64)),
             Some(_) => {
                 let h = self.send(k, hash, &[], top)?;
                 if let Some(b) = self.bignum_of(h) {
@@ -319,7 +472,12 @@ impl Vm<'_> {
             for i in 0..n {
                 let (x, y) = (self.array(self.root(ra)).unwrap()[i], self.array(self.root(rb)).unwrap()[i]);
                 match self.key_eql(x, y, top) {
-                    Ok(true) => {}
+                    // (an `eql?` may have changed one: as long as before, or not eql?, as CRuby)
+                    Ok(true) if self.array(self.root(ra)).unwrap().len() == n && self.array(self.root(rb)).unwrap().len() == n => {}
+                    Ok(true) => {
+                        result = Ok(false);
+                        break;
+                    }
                     other => {
                         result = other;
                         break;
@@ -338,7 +496,10 @@ impl Vm<'_> {
             if rec_enter(self, Rec::Eql, a, b) {
                 return Ok(true);
             }
-            let r = self.hash_eql_entries(a, b, top);
+            let (ra, rb) = (self.push_root(a), self.push_root(b));
+            let r = self.walking(ra, |vm| vm.hash_eql_entries(ra, rb, top));
+            self.pop_root();
+            self.pop_root();
             rec_leave(self);
             return r;
         }
@@ -348,16 +509,15 @@ impl Vm<'_> {
         let eql = self.eql_sym;
         match self.send_lookup(self.class_of(a), eql) {
             None => Ok(false),
-            Some(Method::Builtin(_, _, _, m)) if m == eql && self.heap.method(a).is_none() => Ok(false),
+            Some(Method::Builtin(_, _, ClassId::KERNEL | ClassId::BASIC_OBJECT, m)) if m == eql => Ok(false),
             Some(_) => Ok(self.send(a, eql, &[b], top)?.truthy()),
         }
     }
 
-    /// Every entry of `a` is in `b` with an `eql?` value.
-    fn hash_eql_entries(&mut self, a: Value, b: Value, top: usize) -> Result<bool> {
-        let (ra, rb) = (self.push_root(a), self.push_root(b));
+    /// Every entry of the Hash at root `ra` is in that at `rb` with an `eql?` value.
+    fn hash_eql_entries(&mut self, ra: usize, rb: usize, top: usize) -> Result<bool> {
         let mut i = 0;
-        let result = loop {
+        loop {
             let h = self.hash(self.root(ra)).unwrap();
             if i >= h.entries.len() {
                 break Ok(true);
@@ -377,16 +537,13 @@ impl Vm<'_> {
                 Ok(None) => break Ok(false),
                 Err(e) => break Err(e),
             }
-        };
-        self.pop_root();
-        self.pop_root();
-        result
+        }
     }
 
     /// The position of the entry of `k` in Hash `h`.
     fn hash_find(&mut self, h: Value, k: Value, top: usize) -> Result<Option<usize>> {
         let (rh, rk) = (self.push_root(h), self.push_root(k));
-        let result = self.hash_find_rooted(rh, rk, top);
+        let result = self.hash_find_rooted(rh, rk, top).map(|r| r.0);
         self.pop_root();
         self.pop_root();
         result
@@ -395,36 +552,100 @@ impl Vm<'_> {
     /// The hash of a key in a `compare_by_identity` Hash (no Ruby code runs).
     fn identity_hash(&self, k: Value) -> u64 { if k.is_object() { mix(self.heap.identity(k) as u64) } else { mix(k.raw()) } }
 
-    fn hash_find_rooted(&mut self, rh: usize, rk: usize, top: usize) -> Result<Option<usize>> {
+    /// `hash_find` of the roots `rh` and `rk`, and the hash of the key.
+    fn hash_find_rooted(&mut self, rh: usize, rk: usize, top: usize) -> Result<(Option<usize>, u64)> {
         gc_point!(self);
         if self.hash(self.root(rh)).unwrap().identity {
-            let k = self.root(rk);
-            let kh = self.identity_hash(k);
-            let h = self.hash(self.root(rh)).unwrap();
-            return Ok(h.index.get(&kh).and_then(|l| l.iter().map(|&i| i as usize).find(|&i| h.entry(i).is_some_and(|e| e.0 == k))));
+            return Ok(self.identity_find(rh, rk));
         }
-        'again: loop {
-            let kh = self.key_hash(self.root(rk), top)?;
-            let candidates = self.hash(self.root(rh)).unwrap().index.get(&kh).cloned().unwrap_or_default();
-            for i in candidates {
-                let Some((key, _)) = self.hash(self.root(rh)).unwrap().entry(i as usize) else { continue };
-                let rkey = self.push_root(key);
-                let same = self.key_eql(key, self.root(rk), top);
-                let key = self.root(rkey);
-                self.pop_root();
-                if same? {
-                    // `eql?` may have changed the Hash: search again unless the entry is still there.
-                    if self.hash(self.root(rh)).unwrap().entry(i as usize).is_none_or(|e| e.0 != key) {
-                        continue 'again;
-                    }
-                    return Ok(Some(i as usize));
-                }
+        let kh = self.key_hash(self.root(rk), top)?;
+        let h = self.hash(self.root(rh)).unwrap();
+        let first = h.candidates(kh).next();
+        match first {
+            None if !h.identity => Ok((None, kh)),
+            Some(i) if h.entries[i].0 == self.root(rk) => Ok((Some(i), kh)),
+            _ => {
+                let asked = self.ec.roots.len();
+                let r = self.hash_ask(rh, rk, kh, top);
+                self.ec.roots.truncate(asked);
+                r
             }
-            return Ok(None);
         }
     }
 
+    /// The key at root `rk` is the object of an entry.
+    fn identity_find(&self, rh: usize, rk: usize) -> (Option<usize>, u64) {
+        let (h, k) = (self.hash(self.root(rh)).unwrap(), self.root(rk));
+        let kh = self.identity_hash(k);
+        (h.candidates(kh).find(|&i| h.entries[i].0 == k), kh)
+    }
+
+    /// Asks the keys of the hash `kh` by `eql?`, which may change the Hash: then the candidates are taken anew.  The keys asked
+    /// stay on the roots (the caller drops them) and are asked once, so an `eql?` that always changes the Hash ends too.
+    fn hash_ask(&mut self, rh: usize, rk: usize, kh: u64, top: usize) -> Result<(Option<usize>, u64)> {
+        let asked = self.ec.roots.len();
+        'again: loop {
+            let h = self.hash(self.root(rh)).unwrap();
+            if h.identity {
+                return Ok(self.identity_find(rh, rk));
+            }
+            let moves = h.moves;
+            let mut found = h.candidates(kh).filter(|&i| self.ec.roots.len() == asked || !self.ec.roots[asked..].contains(&h.entries[i].0));
+            let Some(first) = found.next() else { return Ok((None, kh)) };
+            // (most often there is no other one, and no allocation)
+            let others: Vec<usize> = found.collect();
+            for i in std::iter::once(first).chain(others) {
+                let key = self.hash(self.root(rh)).unwrap().entries[i].0;
+                let r = self.push_root(key);
+                // (the one looked for is asked, as CRuby)
+                let same = key == self.root(rk) || self.key_eql(self.root(rk), key, top)?;
+                let (h, key) = (self.hash(self.root(rh)).unwrap(), self.root(r));
+                if h.moves == moves {
+                    if same {
+                        return Ok((Some(i), kh));
+                    }
+                    continue;
+                }
+                if same && !h.identity && let Some(i) = h.candidates(kh).find(|&i| h.entries[i].0 == key) {
+                    return Ok((Some(i), kh));
+                }
+                continue 'again;
+            }
+            return Ok((None, kh));
+        }
+    }
+
+    /// Runs `f`, which goes through the Hash at root `r` by position and may run Ruby code: no new key meanwhile (CRuby's
+    /// rb_hash_foreach), so the positions stay.
+    pub(crate) fn walking<T>(&mut self, r: usize, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        self.hash_mut(self.root(r)).iter_lev.0 += 1;
+        let x = f(self);
+        self.hash_mut(self.root(r)).iter_lev.0 -= 1;
+        x
+    }
+
+    /// A plain Hash of the entries of `h` (no `hash` is called), `compare_by_identity` as it, without its default.
+    pub(crate) fn bare_copy(&mut self, h: Value) -> Value {
+        let mut copy = self.hash(h).unwrap().clone();
+        (copy.default, copy.default_proc) = (Value::NIL, Value::NIL);
+        self.new_external(ClassId::HASH, copy)
+    }
+
+    /// `h[k]` of a builtin `Hash#[]` that finds the key and runs no Ruby code.
+    #[inline]
+    pub(crate) fn hash_quick(&self, h: Value, k: Value) -> Option<Value> {
+        let h = if k.is_object() { return None } else { self.hash(h)? };
+        h.quick(k).ok()?.map(|i| h.entries[i].1)
+    }
+
     pub(crate) fn hash_get(&mut self, h: Value, k: Value, top: usize) -> Result<Option<Value>> {
+        if !k.is_object() && let Ok(found) = self.hash(h).unwrap().quick(k) {
+            return Ok(found.map(|i| self.hash(h).unwrap().entries[i].1));
+        }
+        // (as CRuby: no `hash` for an empty one, but `delete` asks)
+        if self.hash(h).unwrap().is_empty() {
+            return Ok(None);
+        }
         let r = self.push_root(h);
         let found = self.hash_find(h, k, top);
         let h = self.root(r);
@@ -438,28 +659,43 @@ impl Vm<'_> {
     /// `COPY`: a String key is copied; `SET`: Set's message for a new key during iteration.
     /// Const parameters: plain arguments cost `Hash#[]=` about 10 instructions (not inlined).
     pub(crate) fn hash_set_as<const COPY: bool, const SET: bool>(&mut self, h: Value, k: Value, v: Value, top: usize) -> Result<()> {
+        if !k.is_object() && let Ok(found) = self.hash(h).unwrap().quick(k) {
+            let h = self.hash_mut(h);
+            if let Some(i) = found {
+                h.entries[i].1 = v;
+                return Ok(());
+            }
+            if h.iterating() {
+                return adding_while_iterating(SET);
+            }
+            let before = h.bytes();
+            h.insert(k, v, mix(k.raw()));
+            let grown = h.bytes() - before.min(h.bytes());
+            if grown > 0 {
+                self.heap.charge(grown);
+            }
+            return Ok(());
+        }
         let (rh, rk, rv) = (self.push_root(h), self.push_root(k), self.push_root(v));
         let result = (|| {
-            if let Some(i) = self.hash_find_rooted(rh, rk, top)? {
+            let (found, kh) = self.hash_find_rooted(rh, rk, top)?;
+            // (`hash` and `eql?` may have frozen it; a Set does not look)
+            if !SET {
+                self.check_frozen(self.root(rh))?;
+            }
+            if let Some(i) = found {
                 let v = self.root(rv);
                 self.hash_mut(self.root(rh)).entries[i].1 = v;
                 return Ok(());
             }
             let identity = self.hash(self.root(rh)).unwrap().identity;
-            let kh = if identity { self.identity_hash(self.root(rk)) } else { self.key_hash(self.root(rk), top)? };
-            // A String key is a frozen copy unless it is frozen already (CRuby's rb_hash_key_str).
+            // A String key is a frozen copy unless it is frozen already or of a subclass (CRuby's rb_hash_key_str).
             let k = self.root(rk);
             let key = match self.string_bytes(k) {
-                Some(b) if COPY && !identity && !self.is_frozen(k) => {
+                Some(b) if COPY && !identity && !self.is_frozen(k) && self.real_class(self.class_of(k)) == ClassId::STRING => {
                     let n = b.len();
                     let c = self.new_string_part(ClassId::STRING, k, 0, n, true);
-                    // A subclass instance stays one, and (as in CRuby) is not frozen.
-                    let class = self.real_class(self.class_of(self.root(rk)));
-                    if class == ClassId::STRING {
-                        self.freeze(c);
-                    } else {
-                        self.heap.set_class(c, class);
-                    }
+                    self.freeze(c);
                     c
                 }
                 _ => k,
@@ -478,6 +714,18 @@ impl Vm<'_> {
         })();
         self.ec.roots.truncate(rh);
         result
+    }
+
+    /// The entries of the Hash at root `from`, which is `walking`, into that at `to`.
+    pub(crate) fn put_all(&mut self, from: usize, to: usize, copy: bool, top: usize) -> Result<()> {
+        let mut i = 0;
+        while let Some(e) = self.hash(self.root(from)).unwrap().entry_at(i) {
+            if let Some((k, v)) = e {
+                if copy { self.hash_set(self.root(to), k, v, top)? } else { self.hash_set_as::<false, false>(self.root(to), k, v, top)? }
+            }
+            i += 1;
+        }
+        Ok(())
     }
 
     pub(crate) fn hash_delete(&mut self, h: Value, k: Value, top: usize) -> Result<Option<Value>> {
@@ -526,7 +774,7 @@ pub(crate) fn dig(vm: &mut Vm, a: &Args, getter: fn(&mut Vm, Args) -> Result) ->
     vm.send(v, dig, &rest, a.top())
 }
 
-fn hash_aref(vm: &mut Vm, a: Args) -> Result {
+pub(crate) fn hash_aref(vm: &mut Vm, a: Args) -> Result {
     let (h, k) = (vm.recv(&a), vm.arg(&a, 0));
     if let Some(v) = vm.hash_get(h, k, a.top())? {
         return Ok(v);
@@ -675,6 +923,73 @@ pub fn define(vm: &mut Vm) {
         Ok(Value::NIL)
     });
     vm.def(class, "[]", 1, hash_aref);
+    // The entries of a Hash put into this one (`update` without a block).
+    vm.def(class, "__put_all", 1, |vm, a| {
+        // (`to_hash` may have frozen this one)
+        if !vm.hash(hash_arg(vm, &a)?).unwrap().is_empty() {
+            vm.recv_mut(&a)?;
+        }
+        let (to, from) = (vm.push_root(vm.recv(&a)), vm.push_root(vm.arg(&a, 0)));
+        let r = vm.walking(from, |vm| vm.put_all(from, to, true, a.top()));
+        vm.pop_root();
+        vm.pop_root();
+        r.map(|()| Value::NIL)
+    });
+    // `__sweep(what) { |k, v| }`: the block for each entry, which `what` 0 deletes if that is true, 1 unless; 2 makes it the
+    // value; 3 nothing.  By position: no `hash` and no `eql?`.
+    vm.def(class, "__sweep", 1, |vm, a| {
+        let what = vm.arg(&a, 0).as_fixnum();
+        let r = vm.push_root(vm.recv(&a));
+        let x = vm.walking(r, |vm| {
+            let mut i = vm.hash(vm.recv(&a)).unwrap().head;
+            while let Some(e) = vm.hash(vm.recv(&a)).unwrap().entry_at(i) {
+                if let Some((k, v)) = e {
+                    let x = vm.yield_block(&a, &[k, v])?;
+                    if !(what == 2 || what < 2 && x.truthy() == (what == 0)) {
+                        i += 1;
+                        continue;
+                    }
+                    // (the block may have frozen it: `x` stays, nothing is allocated unless it is an error)
+                    let h = vm.recv_mut(&a)?;
+                    let h = vm.hash_mut(h);
+                    // (deleted by the block)
+                    if h.entry(i).is_some() {
+                        if what == 2 { h.entries[i].1 = x } else { h.remove(i); }
+                    }
+                }
+                i += 1;
+            }
+            Ok(Value::NIL)
+        });
+        vm.pop_root();
+        x
+    });
+    // The entry of a key in the other Hash, if it has one, into this one (`slice`).
+    vm.def(class, "__pick", 2, |vm, a| {
+        if vm.hash(vm.arg(&a, 1)).is_none() {
+            return err(ClassId::TYPE_ERROR, "not a Hash");
+        }
+        if let Some(v) = vm.hash_get(vm.arg(&a, 1), vm.arg(&a, 0), a.top())? {
+            vm.hash_set(vm.recv(&a), vm.arg(&a, 0), v, a.top())?;
+        }
+        Ok(Value::NIL)
+    });
+    // The entries and the default of `other` instead of these (`replace`).
+    vm.def_private(class, "__take", 1, |vm, a| {
+        let new = vm.hash(hash_arg(vm, &a)?).unwrap().clone();
+        let h = vm.recv_mut(&a)?;
+        let old = vm.hash_mut(h);
+        (old.default, old.default_proc) = (new.default, new.default_proc);
+        old.take_entries(new);
+        Ok(vm.recv(&a))
+    });
+    vm.def(class, "__copy", 0, |vm, a| Ok(vm.bare_copy(vm.recv(&a))));
+    vm.def_private(class, "__aref", 1, hash_aref);
+    // `delete` for `transform_keys!`: no block, whatever a subclass has.
+    vm.def_private(class, "__del", 1, |vm, a| {
+        vm.recv_mut(&a)?;
+        vm.hash_delete(vm.recv(&a), vm.arg(&a, 0), a.top()).map(|_| Value::NIL)
+    });
     let store: Builtin = |vm, a| {
         vm.recv_mut(&a)?;
         let (h, k, v) = (vm.recv(&a), vm.arg(&a, 0), vm.arg(&a, 1));
@@ -683,6 +998,14 @@ pub fn define(vm: &mut Vm) {
     };
     vm.def(class, "[]=", 2, store);
     vm.def(class, "store", 2, store);
+    // A new Hash for some entries of this one: `compare_by_identity` as it, no default.
+    vm.def_private(class, "__empty", 0, |vm, a| {
+        let identity = vm.hash(vm.recv(&a)).unwrap().identity;
+        Ok(vm.new_external(ClassId::HASH, RHash { identity, ..RHash::default() }))
+    });
+    vm.def(class, "__put", 2, store);
+    vm.def(class, "__get", 1, |vm, a| Ok(vm.hash_get(vm.recv(&a), vm.arg(&a, 0), a.top())?.unwrap_or(Value::NIL)));
+    vm.def(class, "__has", 1, |vm, a| Ok(Value::bool(vm.hash_get(vm.recv(&a), vm.arg(&a, 0), a.top())?.is_some())));
     vm.def(class, "fetch", -1, |vm, a| {
         if !(1..=2).contains(&a.argc) {
             return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 1..2)", a.argc));
@@ -723,7 +1046,10 @@ pub fn define(vm: &mut Vm) {
         vm.recv_mut(&a)?;
         // By the entry's position: no #hash / #eql? call, so no Ruby runs between the read and the remove.
         let h = vm.hash(vm.recv(&a)).unwrap();
-        let Some(i) = h.entries.iter().position(|e| e.0 != Value::UNDEF) else { return Ok(Value::NIL) };
+        let i = h.head;
+        if h.is_empty() {
+            return Ok(Value::NIL);
+        }
         let (k, v) = (h.entries[i].0, h.entries[i].1);
         let pair = vm.new_array(vec![k, v]);
         vm.hash_mut(vm.recv(&a)).remove(i);
@@ -824,7 +1150,7 @@ pub fn define(vm: &mut Vm) {
     }
     #[inline(always)]
     fn each_entries(vm: &mut Vm, a: &Args, what: u8) -> Result {
-        let mut i = 0;
+        let mut i = vm.hash(vm.recv(a)).unwrap().head;
         loop {
             let h = vm.hash(vm.recv(a)).unwrap();
             if i >= h.entries.len() {
@@ -853,21 +1179,17 @@ pub fn define(vm: &mut Vm) {
         if vm.hash(vm.recv(&a)).unwrap().iterating() {
             return err(ClassId::RUNTIME_ERROR, "rehash during iteration");
         }
-        // The entries in a rooted Array while `hash` / `eql?` may run; the keys are kept, not copied.
-        let flat: Vec<Value> = vm.hash(vm.recv(&a)).unwrap().pairs().flat_map(|(k, v)| [k, v]).collect();
-        let n = flat.len();
-        let list = vm.new_array(flat);
-        let r = vm.push_root(list);
-        vm.hash_mut(vm.recv(&a)).clear();
-        let result = (|| {
-            for i in (0..n).step_by(2) {
-                let (k, v) = { let l = vm.array(vm.root(r)).unwrap(); (l[i], l[i + 1]) };
-                vm.hash_set_as::<false, false>(vm.recv(&a), k, v, a.top())?;
-            }
-            Ok(vm.recv(&a))
-        })();
+        // Into another one first: a `hash` or `eql?` may look at this one, or raise.
+        let h = vm.bare_copy(vm.recv(&a));
+        vm.hash_mut(h).clear();
+        let (to, from) = (vm.push_root(h), vm.push_root(vm.recv(&a)));
+        let r = vm.walking(from, |vm| vm.put_all(from, to, false, a.top()));
         vm.pop_root();
-        result
+        let h = vm.pop_root();
+        r?;
+        let new = std::mem::take(vm.hash_mut(h));
+        vm.hash_mut(vm.recv(&a)).take_entries(new);
+        Ok(vm.recv(&a))
     });
     vm.def(class, "__iterating?", 0, |vm, a| Ok(Value::bool(vm.hash(vm.recv(&a)).unwrap().iterating())));
     // `__iter { }`: the block runs as if inside `each` (for methods that iterate a snapshot, prelude.rb / set.rb).
@@ -886,7 +1208,9 @@ pub fn define(vm: &mut Vm) {
         if rec_enter(vm, Rec::Inspect, vm.recv(&a), Value::NIL) {
             return Ok(vm.new_ascii(b"{...}"));
         }
-        let r = inspect_entries(vm, a);
+        let h = vm.push_root(vm.recv(&a));
+        let r = vm.walking(h, |vm| inspect_entries(vm, a));
+        vm.pop_root();
         rec_leave(vm);
         r
     };
@@ -905,7 +1229,9 @@ pub fn define(vm: &mut Vm) {
         if rec_enter(vm, Rec::Eq, vm.recv(&a), o) {
             return Ok(Value::TRUE);
         }
-        let r = equal_entries(vm, a);
+        let h = vm.push_root(vm.recv(&a));
+        let r = vm.walking(h, |vm| equal_entries(vm, a));
+        vm.pop_root();
         rec_leave(vm);
         r
     });
@@ -926,6 +1252,7 @@ pub fn define(vm: &mut Vm) {
         crate::builtins::subclass_dup(vm, &a, copy)
     };
     vm.def(class, "dup", 0, dup);
+    vm.def_private(class, "__dup", 0, dup);
     // A plain Hash copy for the methods written in Ruby that walk a snapshot (a subclass's `each` is not theirs to call).
     vm.def(class, "__dup0", 0, |vm, a| {
         let copy = vm.hash(vm.recv(&a)).unwrap().clone();
@@ -946,13 +1273,11 @@ pub fn define(vm: &mut Vm) {
         let hashes: Vec<u64> = vm.hash(h).unwrap().entries.iter().map(|e| if e.0 == Value::UNDEF { 0 } else { vm.identity_hash(e.0) }).collect();
         let rh = vm.hash_mut(h);
         rh.identity = true;
-        rh.index.clear();
-        for (i, (e, kh)) in rh.entries.iter_mut().zip(hashes).enumerate() {
-            if e.0 != Value::UNDEF {
-                e.2 = kh;
-                rh.index.entry(kh).or_default().push(i as u32);
-            }
+        rh.moves = rh.moves.wrapping_add(1);
+        for (e, kh) in rh.entries.iter_mut().zip(hashes) {
+            e.2 = kh;
         }
+        rh.make_index();
         Ok(h)
     });
     vm.def(class, "compare_by_identity?", 0, |vm, a| Ok(Value::bool(vm.hash(vm.recv(&a)).unwrap().identity)));
@@ -960,6 +1285,14 @@ pub fn define(vm: &mut Vm) {
 
 
 fn inspect_entries(vm: &mut Vm, a: Args) -> Result {
+    let rv = vm.push_root(Value::NIL);
+    let r = inspect_entries_rooted(vm, a, rv);
+    vm.ec.roots.truncate(rv);
+    r
+}
+
+/// `rv`: a root for the value of an entry (the `inspect` of the key may delete it, or move it).
+fn inspect_entries_rooted(vm: &mut Vm, a: Args, rv: usize) -> Result {
     let mut out = Pieces::default();
     out.text("{");
     let mut i = 0;
@@ -969,7 +1302,8 @@ fn inspect_entries(vm: &mut Vm, a: Args) -> Result {
         if i >= h.entries.len() {
             break;
         }
-        if let Some((k, _)) = h.entry(i) {
+        if let Some((k, v)) = h.entry(i) {
+            vm.ec.roots[rv] = v;
             if !first {
                 out.text(", ");
             }
@@ -1001,9 +1335,7 @@ fn inspect_entries(vm: &mut Vm, a: Args) -> Result {
                     out.text(" => ");
                 }
             }
-            // The value is read after the key's `inspect`, which may have moved it.
-            let v = vm.hash(vm.recv(&a)).unwrap().entry(i).map_or(Value::NIL, |e| e.1);
-            let s = vm.send(v, intern("inspect"), &[], a.top())?;
+            let s = vm.send(vm.root(rv), intern("inspect"), &[], a.top())?;
             out.inspected(vm, s, a.top())?;
         }
         i += 1;
@@ -1036,4 +1368,74 @@ fn equal_entries(vm: &mut Vm, a: Args) -> Result {
         i += 1;
     }
     Ok(Value::TRUE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a search relies on: half of the places are free, as many as `filled` says are not, and each live entry is found.
+    fn sound(h: &RHash) {
+        assert_eq!(h.live, h.entries.iter().filter(|e| e.0 != Value::UNDEF).count());
+        assert!(h.entries[..h.head].iter().all(|e| e.0 == Value::UNDEF) && h.entries.last().is_none_or(|e| e.0 != Value::UNDEF));
+        assert!(h.index.is_empty() || h.index.len().is_power_of_two() && 2 * h.filled <= h.index.len());
+        assert_eq!(h.filled, h.index.iter().filter(|&&x| x != 0).count());
+        assert_eq!(h.index.is_empty(), h.index.iter().all(|&x| x == 0) && h.index.is_empty());
+        for (i, e) in h.entries.iter().enumerate().filter(|(_, e)| e.0 != Value::UNDEF) {
+            assert_eq!(h.candidates(e.2).filter(|&j| j == i).count(), 1);
+        }
+    }
+
+    /// Entries in and out in every order, with few and many of one hash, against a list.
+    #[test]
+    fn the_index() {
+        let mut x: u64 = 1;
+        let mut rnd = |n: usize| {
+            x = mix(x);
+            x as usize % n
+        };
+        for (keys, hashes) in [(3, 3), (9, 1), (12, 12), (12, 2), (40, 40), (40, 5), (200, 200), (100_000, 100_000)] {
+            for what in 0..4 {
+                let (mut h, mut list): (RHash, Vec<usize>) = (RHash::default(), Vec::new());
+                let hash = |k: usize| mix((k % hashes) as u64);
+                let at = |h: &RHash, k: usize| h.candidates(hash(k)).find(|&i| h.entries[i].0 == Value::fixnum(k as i64).unwrap());
+                for step in 0..3000 {
+                    let k = rnd(keys);
+                    let place = at(&h, k);
+                    assert_eq!(place.is_some(), list.contains(&k));
+                    let iterating = step % 50 > 40;
+                    h.iter_lev.0 = iterating as _;
+                    // (0: any, 1: the last goes, 2: the first, 3: few stay)
+                    match (rnd(4), place) {
+                        (0..=1, None) if !iterating => {
+                            h.insert(Value::fixnum(k as i64).unwrap(), Value::NIL, hash(k));
+                            list.push(k);
+                            if what == 1 && rnd(2) == 0 {
+                                let i = at(&h, k).unwrap();
+                                h.remove(i);
+                                list.pop();
+                            }
+                        }
+                        (_, Some(i)) => {
+                            h.remove(i);
+                            list.retain(|&y| y != k);
+                        }
+                        _ if what == 2 && !list.is_empty() => {
+                            h.remove(h.head);
+                            list.remove(0);
+                        }
+                        _ if what == 3 && list.len() > 5 => {
+                            let k = list.remove(rnd(list.len()));
+                            let i = at(&h, k).unwrap();
+                            h.remove(i);
+                        }
+                        _ => {}
+                    }
+                    let keys: Vec<Value> = h.pairs().map(|p| p.0).collect();
+                    assert_eq!(keys, list.iter().map(|&k| Value::fixnum(k as i64).unwrap()).collect::<Vec<_>>());
+                    sound(&h);
+                }
+            }
+        }
+    }
 }
