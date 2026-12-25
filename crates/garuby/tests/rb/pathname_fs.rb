@@ -6,7 +6,7 @@ def t(label)
   r = r.to_s if Pathname === r
   puts "#{label}: #{r.inspect}"
 rescue => e
-  puts "#{label}: #{e.class}: #{e.message.gsub(/\/tmp\/\S*/, "<dir>")}"
+  puts "#{label}: #{e.class}: #{e.message.gsub(/#{Regexp.escape(Dir.tmpdir)}\/\S*/, "<dir>")}"
 end
 Pathname.mktmpdir do |dir|
   d = dir
