@@ -1,0 +1,13 @@
+true
+true
+{a: 1}
+{b: 2}
+nil
+{c: 3}
+nil
+nil
+nil
+nil
+can't convert Bad into Hash (Bad#to_hash gives Integer)
+Hash
+500

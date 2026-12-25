@@ -286,7 +286,7 @@ tools/gate.sh --list full                                # 段の一覧
 | `cargo` | `cargo test --release` | ○ | ○ | ○ | ○ | ○ |
 | `checksum` | Optcarrot を `--jit` 有り無しで | ○ | ○ | ○ | ○ | ○ |
 | `rbcheck` | tests/rb 全部を閾値 1・3・30 と `GARUBY_JIT_CHECK=1` で | | ○ | | ○ |  |
-| `cext` | C 拡張の試験を 6 通り、2 回の review の再現（`cext/test/review/`、460 件）を 4 通り、C++ の拡張、json + racc と、段 2 の拡張 7 種（`cext/test/stage2/`、99 行）、段 3 の 5 種（`cext/test/stage3/`、端末ありを含む）を 4 通りで。捨てた文書や stream で memory が増えないこと（`stage3/memory.rb`）。検査 build があれば、それでも | ○ | ○ | ○ | ○ | ○ |
+| `cext` | C 拡張の試験を 6 通り、2 回の review の再現（`cext/test/review/`、460 件）を 4 通り、C++ の拡張、json + racc と、段 2 の拡張 7 種（`cext/test/stage2/`、99 行）、段 3 の 5 種（`cext/test/stage3/`、端末ありを含む）、socket（`cext/test/stage3b/`、222 行）を 4 通りで。捨てた文書や stream で memory が増えないこと（`stage3/memory.rb`）。検査 build があれば、それでも | ○ | ○ | ○ | ○ | ○ |
 | `gcbuild`・`gcmodes` | 検査 build を作り、`gc_root_*`・`jit_*` を 7 通りで（`jit_array_leaf` は検査 build だと 300 秒で終わらないので、そこだけ外す） | | | ○ | ○ |  |
 | `mt-plain` | make test（素） | `--cat` | ○ | ○ | ○ | ○ |
 | `mt-jit30` | 同（閾値 30 + `GARUBY_JIT_CHECK=1`） | `--cat` | ○ | | ○ |  |

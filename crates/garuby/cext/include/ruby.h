@@ -92,7 +92,7 @@ __attribute__((used)) const int garuby_cext_abi_1 = 1;
 #define HAVE_STRUCT_TM_TM_ZONE 1
 #define HAVE_RUBY_RACTOR_H 1
 /* CRuby's ruby.h says which ruby/ headers exist; yajl picks its encoding code by
- * HAVE_RUBY_ENCODING_H.  fiber_scheduler / memory_view / thread_native / atomic are left
+ * HAVE_RUBY_ENCODING_H.  fiber_scheduler / memory_view / atomic are left
  * out: garuby has not their APIs, and an extension guarding on them falls back. */
 #define HAVE_RUBY_DEBUG_H       1
 #define HAVE_RUBY_DEFINES_H     1
@@ -108,6 +108,7 @@ __attribute__((used)) const int garuby_cext_abi_1 = 1;
 #define HAVE_RUBY_RUBY_H        1
 #define HAVE_RUBY_ST_H          1
 #define HAVE_RUBY_THREAD_H      1
+#define HAVE_RUBY_THREAD_NATIVE_H 1
 
 typedef uintptr_t VALUE;
 typedef intptr_t  SIGNED_VALUE;
