@@ -8,18 +8,34 @@
 use crate::code::LowerMap;
 use crate::insn::Insn;
 use bassan::{Assign, Inst, BitSet, Block, BlockData, Edge, Func, Term, Value};
-use std::collections::HashMap;
+use std::collections::HashSet;
+
+type HashMap<K, V> = crate::insn::FxMap<K, V>;
 
 /// A place that `Held::walk` comes to.
 #[derive(Clone, Copy)]
 pub enum At {
-    /// A value is written: a parameter, by an instruction, a `Try`'s exception.  What the variables had before; and after,
-    /// with what is assigned at once.
+    /// A value is written: a parameter, by an instruction, a `Try`'s exception.
     Def(usize),
     /// The value of a `Try`: as `Def`, if it does not raise.
     TryDef(usize),
     /// Before instruction `.1` of block `.0` (or its terminator).
     Point(usize, usize),
+}
+
+/// What the variables have at a point: by variable (its number in `Held::vars`), a pair, `NONE`, or `MANY`: more than one
+/// where ways meet, which are in the map.
+#[derive(Clone)]
+pub struct Now {
+    one: Vec<u32>,
+    many: HashMap<usize, Vec<usize>>,
+}
+
+const NONE: u32 = u32::MAX;
+const MANY: u32 = u32::MAX - 1;
+
+impl Now {
+    fn pairs(&self) -> impl Iterator<Item = usize> + '_ { self.one.iter().filter(|&&p| p < MANY).map(|&p| p as usize).chain(self.many.values().flatten().copied()) }
 }
 
 pub struct Held<'f> {
@@ -29,10 +45,18 @@ pub struct Held<'f> {
     pairs: Vec<(u32, usize)>,
     id: HashMap<(u32, usize), usize>,
     of_var: HashMap<u32, Vec<usize>>,
+    /// By variable: its number.
+    vars: HashMap<u32, usize>,
+    /// Of each of `Func::assigns`: the variable's number, and the pair it gives (`NONE`: a literal; `MANY`: it is no
+    /// assignment, as the parameter is not written).
+    each: Vec<(u32, u32)>,
     /// By block: its part of `Func::assigns`.
     evs: Vec<std::ops::Range<usize>>,
     /// By block: what they have where it is entered.
     into: Vec<BitSet>,
+    /// By block: what its assignments take from the variables, and give them at its end.
+    kill: Vec<BitSet>,
+    gives: Vec<BitSet>,
 }
 
 /// The literals: no object that a variable could keep.
@@ -49,10 +73,12 @@ impl<'f> Held<'f> {
             return None;
         }
         let lit = literals(f);
-        let mut h = Held { f, live, pairs: Vec::new(), id: HashMap::new(), of_var: HashMap::new(), evs: vec![0..0; f.blocks.len()], into: Vec::new() };
+        let mut h = Held { f, live, pairs: Vec::new(), id: HashMap::default(), of_var: HashMap::default(), vars: HashMap::default(), each: Vec::new(), evs: vec![0..0; f.blocks.len()], into: Vec::new(), kill: Vec::new(), gives: Vec::new() };
         let mut param = vec![false; f.num_values as usize];
         f.blocks.iter().skip(1).flat_map(|b| &b.params).for_each(|p| param[p.index()] = true);
         for (i, a) in f.assigns.iter().enumerate() {
+            let n = h.vars.len();
+            h.vars.entry(a.var).or_insert(n);
             let r = &mut h.evs[a.block.index()];
             *r = if r.end == 0 { i..i + 1 } else { r.start..i + 1 };
             let v = a.value.index();
@@ -65,12 +91,45 @@ impl<'f> Held<'f> {
         if h.pairs.is_empty() {
             return None;
         }
+        let mut block_of = vec![u32::MAX; f.num_values as usize];
+        f.blocks.iter().enumerate().skip(1).for_each(|(bi, b)| b.params.iter().for_each(|p| block_of[p.index()] = bi as u32));
+        h.each = f
+            .assigns
+            .iter()
+            .map(|a| {
+                let v = a.value.index();
+                let p = match h.id.get(&(a.var, v)) {
+                    Some(&p) => p as u32,
+                    None if !live[v] && block_of[v] == a.block.0 => MANY,
+                    None => NONE,
+                };
+                (h.vars[&a.var] as u32, p)
+            })
+            .collect();
+        let mut of: Vec<&[usize]> = vec![&[]; h.vars.len()];
+        h.of_var.iter().for_each(|(v, ps)| of[h.vars[v]] = ps);
         h.into = vec![BitSet::new(h.pairs.len()); f.blocks.len()];
+        let mut seen_var = vec![usize::MAX; h.vars.len()];
+        for bi in 0..f.blocks.len() {
+            let (mut kill, mut gives) = (BitSet::new(h.pairs.len()), BitSet::new(h.pairs.len()));
+            // (the last of each variable is what it gives)
+            for &(n, p) in h.each[h.evs[bi].clone()].iter().rev().filter(|e| e.1 != MANY) {
+                if seen_var[n as usize] != bi {
+                    seen_var[n as usize] = bi;
+                    of[n as usize].iter().for_each(|&q| kill.insert(q));
+                    if p != NONE {
+                        gives.insert(p as usize);
+                    }
+                }
+            }
+            h.kill.push(kill);
+            h.gives.push(gives);
+        }
         let mut todo = std::collections::BTreeSet::from([0]);
         let mut seen = vec![false; f.blocks.len()];
         while let Some(bi) = todo.pop_first() {
             seen[bi] = true;
-            let out = h.walk(bi, &|_| None, &mut |_, _, _| {});
+            let out = h.out(bi);
             for e in f.blocks[bi].term.edges() {
                 let to = e.block.index();
                 if h.into[to].union_with(&out) || !seen[to] {
@@ -83,90 +142,142 @@ impl<'f> Held<'f> {
 
     /// What is assigned at `at` of the block: a literal, or a parameter that is not written, only takes a place.  (The
     /// variable of a parameter that is not written has what came in: that is what `forced` made sure of.)
-    fn assign(&self, bi: usize, at: usize, now: &mut BitSet) {
-        for a in self.at(bi, at) {
-            let id = self.id.get(&(a.var, a.value.index()));
-            if id.is_none() && !self.live[a.value.index()] && self.f.blocks[bi].params.contains(&a.value) {
+    /// `gone`: the values that no variable has any more.
+    fn assign(&self, bi: usize, at: usize, now: &mut Now, gone: &mut Vec<usize>) {
+        gone.clear();
+        for i in self.at(bi, at) {
+            let (n, p) = self.each[i];
+            if p == MANY {
                 continue;
             }
-            self.of_var.get(&a.var).into_iter().flatten().for_each(|&p| now.remove(p));
-            id.inspect(|&&p| now.insert(p));
+            let n = n as usize;
+            match std::mem::replace(&mut now.one[n], p) {
+                NONE => {}
+                MANY => gone.extend(now.many.remove(&n).into_iter().flatten().map(|p| self.value(p))),
+                p => gone.push(self.value(p as usize)),
+            }
         }
+        if gone.is_empty() {
+            return;
+        }
+        gone.retain(|&v| !self.values(now).any(|x| x == v));
+        gone.sort_unstable();
+        gone.dedup();
     }
 
-    fn at(&self, bi: usize, at: usize) -> impl Iterator<Item = &'f Assign> + '_ { self.f.assigns[self.evs[bi].clone()].iter().filter(move |a| a.at as usize == at) }
+    /// The assignments at `at` of the block.
+    fn at(&self, bi: usize, at: usize) -> std::ops::Range<usize> {
+        let r = self.evs[bi].clone();
+        let all = &self.f.assigns[r.clone()];
+        let from = all.partition_point(|a| (a.at as usize) < at);
+        let to = from + all[from..].partition_point(|a| a.at as usize == at);
+        r.start + from..r.start + to
+    }
 
-    /// The value of a member of a set.
-    pub fn value(&self, p: usize) -> usize { self.pairs[p].1 }
-
-    /// The values that no variable has any more.
-    pub fn gone(&self, before: &BitSet, after: &BitSet) -> Vec<usize> { before.iter().filter(|&p| !after.contains(p)).map(|p| self.value(p)).filter(|&v| !after.iter().any(|p| self.value(p) == v)).collect() }
-
-    /// Goes through block `bi`; `each(where, before, after)`.  Returns what the variables have at its end.
-    /// `writes`: the value that an instruction writes (none if it is not emitted).
-    pub fn walk(&self, bi: usize, writes: &dyn Fn(&Insn) -> Option<Value>, each: &mut dyn FnMut(At, &BitSet, &BitSet)) -> BitSet {
-        let b = &self.f.blocks[bi];
-        let mut now = self.into[bi].clone();
-        for k in 0..=b.insts.len() {
-            let has = self.at(bi, k).next().is_some();
-            let before = has.then(|| now.clone());
-            if has {
-                self.assign(bi, k, &mut now);
-            }
-            let before = before.as_ref().unwrap_or(&now);
-            if k == 0 {
-                b.params.iter().filter(|p| self.live[p.index()]).for_each(|p| each(At::Def(p.index()), before, &now));
-            } else if let Some(d) = writes(&b.insts[k - 1]) {
-                each(At::Def(d.index()), before, &now);
-            }
-            each(At::Point(bi, k), &now, &now);
-        }
-        if let Term::Try { inst, to } = &b.term {
-            // (either may be written; on the exception's path a variable still has what it had)
-            each(At::Def(self.f.blocks[to[1].block.index()].params[0].index()), &now, &now);
-            if let Some(d) = inst.def() {
-                let mut then = now.clone();
-                self.assign(to[0].block.index(), 0, &mut then);
-                each(At::TryDef(d.index()), &now, &then);
+    fn now(&self, s: &BitSet) -> Now {
+        let mut now = Now { one: vec![NONE; self.vars.len()], many: HashMap::default() };
+        for p in s.iter() {
+            let n = self.vars[&self.pairs[p].0];
+            match now.one[n] {
+                NONE => now.one[n] = p as u32,
+                MANY => now.many.get_mut(&n).expect("it has more than one").push(p),
+                q => {
+                    now.one[n] = MANY;
+                    now.many.insert(n, vec![q as usize, p]);
+                }
             }
         }
         now
     }
 
+    /// What they have at the end of block `bi`.
+    fn out(&self, bi: usize) -> BitSet {
+        let mut s = self.into[bi].clone();
+        s.subtract(&self.kill[bi]);
+        s.union_with(&self.gives[bi]);
+        s
+    }
+
+    /// The values that the variables have (one more than once if several have it).
+    pub fn values<'n>(&'n self, now: &'n Now) -> impl Iterator<Item = usize> + 'n { now.pairs().map(|p| self.value(p)) }
+
+    fn has(&self, now: &Now, p: usize) -> bool { now.pairs().any(|q| q == p) }
+
+    /// The value of a member of a set.
+    pub fn value(&self, p: usize) -> usize { self.pairs[p].1 }
+
+
+    /// Goes through block `bi`; `each(where, the values that go with what is assigned there, what the variables have then)`.
+    /// `writes`: the value that an instruction writes (none if it is not emitted).
+    pub fn walk(&self, bi: usize, writes: &dyn Fn(&Insn) -> Option<Value>, each: &mut dyn FnMut(At, &[usize], &Now)) {
+        let b = &self.f.blocks[bi];
+        let mut now = self.now(&self.into[bi]);
+        let mut gone = Vec::new();
+        for k in 0..=b.insts.len() {
+            self.assign(bi, k, &mut now, &mut gone);
+            if k == 0 {
+                b.params.iter().filter(|p| self.live[p.index()]).for_each(|p| each(At::Def(p.index()), &gone, &now));
+            } else if let Some(d) = writes(&b.insts[k - 1]) {
+                each(At::Def(d.index()), &gone, &now);
+            }
+            each(At::Point(bi, k), &[], &now);
+        }
+        if let Term::Try { inst, to } = &b.term {
+            // (either may be written; on the exception's path a variable still has what it had)
+            each(At::Def(self.f.blocks[to[1].block.index()].params[0].index()), &[], &now);
+            if let Some(d) = inst.def() {
+                let mut then = now.clone();
+                self.assign(to[0].block.index(), 0, &mut then, &mut gone);
+                each(At::TryDef(d.index()), &gone, &then);
+            }
+        }
+    }
+
     /// Goes through all blocks.
-    pub fn walk_all(&self, writes: &dyn Fn(&Insn) -> Option<Value>, each: &mut dyn FnMut(At, &BitSet, &BitSet)) { (0..self.f.blocks.len()).for_each(|bi| _ = self.walk(bi, writes, each)) }
+    pub fn walk_all(&self, writes: &dyn Fn(&Insn) -> Option<Value>, each: &mut dyn FnMut(At, &[usize], &Now)) { (0..self.f.blocks.len()).for_each(|bi| self.walk(bi, writes, each)) }
 }
 
 /// The parameters that nothing reads and whose variable would lose its object: `x = c ? a : b` (the arguments are not
 /// what `x` has), and one that a variable is assigned later.  (Else the arguments are kept, as the variable's.)
 fn forced(f: &Func<Insn>, live: &[bool]) -> Vec<Value> {
-    let mut dead: HashMap<Value, (usize, usize)> = HashMap::new();
+    let mut dead: Vec<(usize, usize)> = vec![(0, 0); f.num_values as usize];
+    let mut any = false;
     for (bi, b) in f.blocks.iter().enumerate().skip(1) {
-        b.params.iter().enumerate().filter(|(_, p)| !live[p.index()]).for_each(|(i, &p)| _ = dead.insert(p, (bi, i)));
+        b.params.iter().enumerate().filter(|(_, p)| !live[p.index()]).for_each(|(i, &p)| (dead[p.index()], any) = ((bi, i), true));
     }
-    if dead.is_empty() {
+    if !any {
         return Vec::new();
     }
     let lit = literals(f);
     let h = Held::new(f, live);
     let outs: Vec<BitSet> = match &h {
-        Some(h) => (0..f.blocks.len()).map(|bi| h.walk(bi, &|_| None, &mut |_, _, _| {})).collect(),
+        Some(h) => (0..f.blocks.len()).map(|bi| h.out(bi)).collect(),
         None => Vec::new(),
     };
-    let mut found = Vec::new();
+    let mut found = std::collections::BTreeSet::new();
+    let mut preds: Vec<Vec<(usize, usize)>> = vec![Vec::new(); f.blocks.len()];
+    f.blocks.iter().enumerate().for_each(|(p, b)| b.term.edges().iter().enumerate().for_each(|(k, e)| preds[e.block.index()].push((p, k))));
     for a in f.assigns.iter() {
-        let Some(&(bi, i)) = dead.get(&a.value) else { continue };
+        let (bi, i) = dead[a.value.index()];
+        if bi == 0 {
+            continue;
+        }
         let kept = |b: usize, e: &Edge, fixed: usize| {
             let arg = e.args.get(&f.pool)[i - fixed].index();
             let has = |v: Option<usize>| h.as_ref().is_some_and(|h| h.of_var.get(&a.var).into_iter().flatten().any(|&p| outs[b].contains(p) && v.is_none_or(|v| h.pairs[p].1 == v)));
             if lit[arg] { !has(None) } else { has(Some(arg)) }
         };
-        let all = a.block.index() == bi && a.at == 0 && f.blocks.iter().enumerate().all(|(p, b)| b.term.edges().iter().enumerate().all(|(k, e)| e.block.index() != bi || kept(p, e, (matches!(b.term, Term::Try { .. }) && k == 1) as usize)));
-        if !all && !found.contains(&a.value) {
-            found.push(a.value);
+        let all = a.block.index() == bi
+            && a.at == 0
+            && preds[bi].iter().all(|&(p, k)| {
+                let term = &f.blocks[p].term;
+                kept(p, &term.edges()[k], (matches!(term, Term::Try { .. }) && k == 1) as usize)
+            });
+        if !all {
+            found.insert(a.value.0);
         }
     }
-    found
+    found.into_iter().map(Value).collect()
 }
 
 /// The assignments of a value that is written again while the variable still has it (`prev = cur` in a loop, `prev` read
@@ -176,13 +287,13 @@ fn overwritten(f: &Func<Insn>, live: &[bool]) -> Vec<(Block, u32, u32, Value)> {
     let made = made_by_try(f);
     let at_def = |a: &Assign| at_def(f, &made, a);
     let pair = |a: &Assign| h.id.get(&(a.var, a.value.index())).copied();
-    let mut late: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut late: HashMap<usize, Vec<usize>> = HashMap::default();
     f.assigns.iter().filter(|a| !at_def(a)).filter_map(pair).for_each(|p| late.entry(h.value(p)).or_default().push(p));
     f.assigns.iter().filter(|a| at_def(a)).filter_map(pair).for_each(|p| late.entry(h.value(p)).or_default().retain(|&q| q != p));
     let mut lost: Vec<usize> = Vec::new();
     h.walk_all(&|i| i.def(), &mut |at, _, after| {
         if let At::Def(d) | At::TryDef(d) = at && let Some(ps) = late.get(&d) {
-            lost.extend(ps.iter().filter(|&&p| after.contains(p)));
+            lost.extend(ps.iter().filter(|&&p| h.has(after, p)));
         }
     });
     let of = |a: &Assign| !at_def(a) && pair(a).is_some_and(|p| lost.contains(&p));
@@ -288,8 +399,8 @@ pub fn find_clears(f: &mut Func<Insn>) {
     let mut more: Vec<(usize, usize)> = Vec::new();
     if let Some(h) = Held::new(f, &live) {
         for (bi, b) in f.blocks.iter().enumerate() {
-            h.walk(bi, &|i| i.def(), &mut |at, before, after| {
-                if let At::Def(d) = at && lit[d] && h.gone(before, after).len() > 1 {
+            h.walk(bi, &|i| i.def(), &mut |at, gone, _| {
+                if let At::Def(d) = at && lit[d] && gone.len() > 1 {
                     let k = b.insts.iter().position(|i| i.def() == Some(Value(d as u32))).expect("a literal is an instruction");
                     more.push((bi, k));
                 }
@@ -305,8 +416,8 @@ pub fn find_clears(f: &mut Func<Insn>) {
     let lit = literals(f);
     let mut found = Vec::new();
     if let Some(h) = Held::new(f, &live) {
-        h.walk_all(&|i| i.def(), &mut |at, before, after| {
-            if let At::Def(d) = at && lit[d] && !h.gone(before, after).is_empty() {
+        h.walk_all(&|i| i.def(), &mut |at, gone, _| {
+            if let At::Def(d) = at && lit[d] && !gone.is_empty() {
                 found.push(Value(d as u32));
             }
         });
@@ -329,7 +440,7 @@ pub fn named_values(f: &Func<Insn>) -> Vec<bool> {
 /// The assignments that are not where the value is made (`x = begin; f; ensure; g; end`): they read it there, or it may be
 /// gone by then.  By (block, instruction).
 pub fn reads(f: &Func<Insn>) -> HashMap<(usize, usize), Vec<Value>> {
-    let mut m: HashMap<(usize, usize), Vec<Value>> = HashMap::new();
+    let mut m: HashMap<(usize, usize), Vec<Value>> = HashMap::default();
     if f.assigns.is_empty() {
         return m;
     }
@@ -344,7 +455,7 @@ pub fn reads(f: &Func<Insn>) -> HashMap<(usize, usize), Vec<Value>> {
 /// By point: the values that wait for one of `reads`.
 fn waiting(f: &Func<Insn>) -> HashMap<(usize, usize), Vec<Value>> {
     let at = reads(f);
-    let mut found = HashMap::new();
+    let mut found = HashMap::default();
     if at.is_empty() {
         return found;
     }
@@ -402,8 +513,8 @@ pub const ONE_WAY: &str = "a variable has an object on one way only";
 /// For a callee in line, whose frame an exit makes from values: what its variables have before instruction `.1` of
 /// block `.0`, for those `wanted` and the values to `keep` (that have a register and may be references).  Err: a variable that has an object on one way there only, or
 /// from the turn before: no value says it.
-pub fn at_points(f: &Func<Insn>, live: &[bool], keep: &dyn Fn(usize) -> bool, wanted: &std::collections::HashSet<(usize, usize)>) -> Result<HashMap<(usize, usize), Vec<Value>>, String> {
-    let mut found = HashMap::new();
+pub fn at_points(f: &Func<Insn>, live: &[bool], keep: &dyn Fn(usize) -> bool, wanted: &HashSet<(usize, usize)>) -> Result<HashMap<(usize, usize), Vec<Value>>, String> {
+    let mut found = HashMap::default();
     let Some(h) = Held::new(f, live) else { return Ok(found) };
     let cfg = bassan::Cfg::new(f);
     let mut def = vec![(0usize, 0usize); f.num_values as usize];
@@ -422,7 +533,7 @@ pub fn at_points(f: &Func<Insn>, live: &[bool], keep: &dyn Fn(usize) -> bool, wa
             return;
         }
         let mut vals: Vec<Value> = wait.get(&(bi, i)).into_iter().flatten().copied().filter(|v| keep(v.index())).collect();
-        for v in after.iter().map(|p| h.value(p)).filter(|&v| keep(v)) {
+        for v in h.values(after).filter(|&v| keep(v)) {
             let (db, di) = def[v];
             bad |= if db == bi { di > i } else { !cfg.dominates(Block(db as u32), Block(bi as u32)) };
             if !vals.contains(&Value(v as u32)) {
@@ -469,7 +580,7 @@ pub fn joined(f: &Func<Insn>, map: &LowerMap) -> Option<(Func<Insn>, LowerMap)> 
             }
         }
         if new.is_empty() {
-            let outs: Vec<BitSet> = (0..f.blocks.len()).map(|bi| h.walk(bi, &|_| None, &mut |_, _, _| {})).collect();
+            let outs: Vec<BitSet> = (0..f.blocks.len()).map(|bi| h.out(bi)).collect();
             let has = |b: usize, var: u32| h.of_var[&var].iter().filter(|&&p| outs[b].contains(p)).map(|&p| Value(h.value(p) as u32)).find(|v| reg[v.index()] != crate::code::NO_REG).unwrap_or(nothing);
             let mut args: Vec<Vec<Vec<Value>>> = Vec::new();
             for (bi, b) in f.blocks.iter().enumerate() {

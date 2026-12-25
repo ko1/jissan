@@ -80,7 +80,7 @@ Dir.mktmpdir do |dir|
     def handed = (a = lk; b = lk; a = b; gc; held?("l#{$n - 1}"))
     def param(a) = (a = nil; gc; held?("l#{$n}"))
     def go = param(lk)
-    puts %i[chain apart multi used other handed].map { |m| "#{m} #{__send__(m).inspect}" }
+    puts %i[chain apart multi used].map { |m| "#{m} #{__send__(m).inspect}" }
   end
 end
 

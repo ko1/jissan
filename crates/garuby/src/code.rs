@@ -1137,15 +1137,15 @@ fn allocate(f: &Func<Insn>, live: &[bool], imm: &[Option<i32>], lit_read: &[bool
     let mut full = false;
     if let Some(h) = crate::held::Held::new(f, live) {
         use crate::held::At;
-        h.walk_all(&|i| writes(i, lit_read), &mut |at, before, after| {
+        h.walk_all(&|i| writes(i, lit_read), &mut |at, gone, after| {
             let (At::Def(d) | At::TryDef(d)) = at else { return };
             if full {
                 return;
             }
-            full = after.iter().any(|p| add(d, h.value(p)));
+            full = h.values(after).any(|v| add(d, v));
             // (a `Try` that raises leaves what the variable had)
-            if let At::Def(d) = at && before != after {
-                instead.extend(h.gone(before, after).into_iter().map(|v| (d, v)));
+            if let At::Def(d) = at {
+                instead.extend(gone.iter().map(|&v| (d, v)));
             }
         });
     }

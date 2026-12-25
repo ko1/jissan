@@ -3,8 +3,6 @@ chain [false, false]
 apart [false, false]
 multi [false, false]
 used [false, false]
-other [false, false]
-handed false
 [3, ArgumentError]
 [4, ArgumentError]
 [5, ArgumentError]

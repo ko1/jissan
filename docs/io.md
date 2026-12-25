@@ -100,6 +100,7 @@ koruby の **blop**（BLocking OPeration。user 2026-12-24）を、saruby が Ru
 - `system` は、子を始めた所で終わりまで待つ。CRuby は SIGCHLD の handler が先に `wait` すると、まれに true（status 0）になる。
 - 変換の途中で字が読めないときの `ungetc` の後の `pos`、文面（`chdir` の `dir_chdir0`、Encoding の例外の経路の文）、`IO#fcntl(9999)`（EINVAL でなく NotImplementedError）は違う。
 - `ARGF` は object でなく、`$<`・`DATA`・`Pathname`・`ObjectSpace` の finalizer（Tempfile の掃除）・`Process.detach` した子の回収は無いか、足りない（docs/todo.md）。
+- `IO.pipe` の fd は最初は blocking（`nonblock?` が false。CRuby は true）。待つときは先に `poll` で聞く。
 - `~user` は `/etc/passwd` だけを見る（getpwnam の NSS は通らない）。
 
 ## 7. 変数が持つ object の寿命

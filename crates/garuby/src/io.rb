@@ -890,20 +890,6 @@ class IO
     end
     __io_wait(self, ev == 0 ? 1 : ev, IO.__time(time)) && self
   end
-
-  # (io/nonblock, io/wait)
-  def nonblock? = __io_fcntl(self, 3, 0) & 0o4000 != 0
-  def nonblock=(on)
-    f = __io_fcntl(self, 3, 0)
-    __io_fcntl(self, 4, on ? f | 0o4000 : f & ~0o4000)
-  end
-  def nonblock(on = true)
-    was = nonblock?
-    self.nonblock = on
-    yield self
-  ensure
-    self.nonblock = was
-  end
 end
 
 class File < IO
