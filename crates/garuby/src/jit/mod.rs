@@ -1058,7 +1058,7 @@ impl<'p> Vm<'p> {
             eprint!("; kassan of func{}{}\n{k}", f.0, head.map_or(String::new(), |h| format!(", the loop at {h}")));
         }
         if self.jit.opts.opt && self.jit.opts.inline {
-            self.jit_inline(&mut k, f.0);
+            self.jit_inline(&mut k, f.0, &map.named);
             self.jit.inlined.1 += k.clones.iter().filter(|c| c.0 > 0).count() as u32;
             if dump & DUMP_KASSAN != 0 && !k.clones.is_empty() {
                 eprint!("; inlined into func{}\n{k}", f.0);

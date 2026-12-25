@@ -104,13 +104,20 @@ fi
 two="digest escape bigdecimal date psych openssl"
 port=$(ls -d "${SQLITE3_GEM:-/none}" "$HOME"/.rbenv/versions/*/lib/ruby/gems/*/gems/sqlite3-*/ports 2> /dev/null | sort -V | tail -1); port=${port%/ports}
 if [ -n "$port" ] && RUBY=$ruby "$here/../build-ext.sh" "$out/cruby2" sqlite3 > "$out/build-sqlite3.txt" 2>&1; then two="$two sqlite3"; else echo "cext: no sqlite3 gem to build from"; fi
-if "$here/../build-ext.sh" "$out/ext2" $two > "$out/build-ext2.txt" 2>&1; then
+# (each by itself: one that does not build here must not leave the others untried)
+: > "$out/build-ext2.txt"; built=
+for t in socket zlib etc $two; do
+  if "$here/../build-ext.sh" "$out/ext2" $t > "$out/build-$t.txt" 2>&1; then built="$built $t"; else fail "$t does not build: $(grep -m1 error "$out/build-$t.txt")"; fi
+  cat "$out/build-$t.txt" >> "$out/build-ext2.txt"
+done
+two=$(for t in $two; do case " $built " in *" $t "*) echo $t;; esac; done | tr '\n' ' ')
+if [ -n "$two" ]; then
   bd=$(ls -d "${GEMS:-$(echo "$HOME"/ruby/install/master/lib/ruby/gems/*/gems)}"/bigdecimal-[0-9]*/lib | sort -V | tail -1)
   for t in $two; do cap 60 "$ruby" -I "$out/cruby2" -I "$bd" -I "$port/lib" "$here/stage2/$t.rb" > "$out/$t.cruby" 2>&1 || fail "stage2 $t stops under CRuby"; done
   ext2() {
     local n=$1 t d; shift
     for t in $two; do
-      cap "${LIMIT:-300}" env GARUBY_GC_QUIET=1 GARUBY_EXTDIR="$out/ext2" "$@" "$g" -I "$bd" -I "$port/lib" -I "$here/stage2/stub" "$here/stage2/$t.rb" > "$out/$t.$n" 2>&1 || fail "stage2 $t $n: exit $?: $(tail -1 "$out/$t.$n" | cut -c1-200)"
+      cap "${LIMIT:-300}" env GARUBY_GC_QUIET=1 GARUBY_EXTDIR="$out/ext2" "$@" "$g" -I "$bd" -I "$port/lib" "$here/stage2/$t.rb" > "$out/$t.$n" 2>&1 || fail "stage2 $t $n: exit $?: $(tail -1 "$out/$t.$n" | cut -c1-200)"
       d=$(diff "$out/$t.cruby" "$out/$t.$n" | grep '^[<>]' | cut -c3- | names | sed "s/^/$t /" | LC_ALL=C comm -13 <(grep -v '^#' "$here/known-diff.txt" | names) -)
       [ -z "$d" ] || fail "stage2 $n differs in: $(echo $d)"
     done
@@ -121,9 +128,30 @@ if "$here/../build-ext.sh" "$out/ext2" $two > "$out/build-ext2.txt" 2>&1; then
   ext2 small-poison GARUBY_GC_THRESHOLD_MIN=4096 GARUBY_GC_POISON=1
   ext2 stress-ranges GARUBY_GC_STRESS=17 GARUBY_GC_BACKING=fresh-ranges
   [ -z "${CHECKING:-}" ] || ext2 calls GARUBY_GC_STRESS=101 GARUBY_GC_STRESS_CALLS=1 GARUBY_GC_BACKING=fresh-ranges
-else
-  fail "a stage 2 extension does not build: $(grep -m1 error "$out/build-ext2.txt")"
 fi
+
+# socket, and what is built on it (stage3b/; apps.rb needs openssl and zlib too): only 127.0.0.1, ::1 and UNIX sockets.  The other side is a child process, CRuby.
+case " $built " in *" socket "*)
+  export CHILD_RUBY=$ruby
+  for t in addr conn apps block fuzz; do cap 60 "$ruby" "$here/stage3b/$t.rb" > "$out/$t.cruby" 2> "$out/$t.cruby.err" < /dev/null || fail "stage3b $t stops under CRuby"; done
+  ext3b() {
+    local n=$1 t d; shift
+    for t in addr conn apps block fuzz; do
+      cap "${LIMIT:-300}" env GARUBY_GC_QUIET=1 GARUBY_EXTDIR="$out/ext2" "$@" "$g" "$here/stage3b/$t.rb" > "$out/$t.$n" 2> "$out/$t.$n.err" < /dev/null || fail "stage3b $t $n: exit $?: $(tail -1 "$out/$t.$n.err" | cut -c1-200)"
+      d=$(diff "$out/$t.cruby" "$out/$t.$n" | grep '^[<>]' | cut -c3- | names | sed "s/^/$t /" | LC_ALL=C comm -13 <(grep -v '^#' "$here/known-diff.txt" | names) -)
+      [ -z "$d" ] || fail "stage3b $n differs in: $(echo $d | cut -c1-300)"
+    done
+    echo "cext stage3b $n: $(cat "$out/addr.$n" "$out/conn.$n" "$out/apps.$n" "$out/block.$n" "$out/fuzz.$n" | wc -l) lines of addr conn apps block fuzz"
+  }
+  ext3b plain
+  ext3b jit GARUBY_JIT=1 GARUBY_JIT_THRESHOLD=1
+  ext3b small-poison GARUBY_GC_THRESHOLD_MIN=4096 GARUBY_GC_POISON=1
+  ext3b stress-ranges FEW=1 GARUBY_GC_STRESS=17 GARUBY_GC_BACKING=fresh-ranges
+  # (a collection at each call: conn takes 3 to 4 minutes, zlib 6, on a machine with nothing else)
+  [ -z "${CHECKING:-}" ] || LIMIT=${LIMIT:-1200} ext3b calls FEW=1 GARUBY_GC_STRESS=101 GARUBY_GC_STRESS_CALLS=1 GARUBY_GC_BACKING=fresh-ranges
+  ;;
+*) echo "cext: stage3b (socket) did NOT run" ;;
+esac
 
 # etc, io/nonblock, io/console (also with a terminal, by script(1)), zlib, and nokogiri where a gem and the sources of its libraries are
 # (stage3/; racc as the gem has it for CRuby: its messages are not those of its Ruby version).  What they write to stderr is not compared: zlib's warnings of what a collection finds open.
@@ -169,7 +197,7 @@ if "$here/../build-ext.sh" "$out/ext3" racc etc io-nonblock io-console zlib > "$
   [ "$(tail -1 "$out/memory")" = done ] || fail "stage3 memory: stopped: $(tail -1 "$out/memory.err" | cut -c1-200)"
   d=$(grep -vE ': ok$|^done$' "$out/memory"); [ -z "$d" ] || fail "stage3 memory: $(echo $d)"
   echo "cext stage3 memory: $(grep -c ': ok$' "$out/memory") kinds"
-  [ -z "${CHECKING:-}" ] || ext3 calls DROP=100 GARUBY_GC_STRESS=101 GARUBY_GC_STRESS_CALLS=1 GARUBY_GC_BACKING=fresh-ranges
+  [ -z "${CHECKING:-}" ] || LIMIT=${LIMIT:-1200} ext3 calls DROP=100 GARUBY_GC_STRESS=101 GARUBY_GC_STRESS_CALLS=1 GARUBY_GC_BACKING=fresh-ranges
 else
   fail "a stage 3 extension does not build: $(grep -m1 error "$out/build-ext3.txt")"
 fi

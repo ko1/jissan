@@ -43,6 +43,11 @@ const OPTIONS: u32 = 131072;
 const CR: u32 = 262144;
 /// `xml: :text`: what `OPTIONS` does to a text that stays in its encoding.
 const XML: u32 = 524288;
+/// Of a socket: `do_not_reverse_lookup`, and the family once it was asked for (ext/socket's FMODE_*).
+const NO_LOOKUP: u32 = 1 << 24;
+const UNIX: u32 = 1 << 21;
+const INET: u32 = 1 << 22;
+const INET6: u32 = 1 << 23;
 
 /// CRuby's IO_RBUF_CAPA_MIN and IO_WBUF_CAPA_MIN.  Seen by who shares the descriptor.
 const BUF: usize = 8192;
@@ -305,14 +310,78 @@ fn raw_time(fd: i32) -> Option<Duration> {
     (t[12] & 2 == 0 && t[17 + 6] == 0).then(|| Duration::from_millis(100 * t[17 + 5] as u64))
 }
 
-/// `struct rb_io_t` for C extensions: 0 the descriptor (-1: none), 1 the mode (FMODE_*), 2 how much was read ahead.
+/// The bits of `mode` that C sees, and sets, as FMODE_*.
+const C_MODE: [(u32, i64); 10] = [(READABLE, 1), (WRITABLE, 2), (BINMODE, 4), (SYNC, 8), (TTY, 0x10), (APPEND, 0x40), (NO_LOOKUP, 0x100), (UNIX, 0x20_0000), (INET, 0x40_0000), (INET6, 0x80_0000)];
+/// FMODE_EXTERNAL: not AUTOCLOSE.
+const C_EXTERNAL: i64 = 0x1_0000;
+
+/// `struct rb_io_t` for C extensions (docs/cext.md 10.1): 0 the descriptor (-1: none), 1 the mode (FMODE_*), 2 how much
+/// was read ahead, 3 how much is not written yet, 4 as 2, but only bytes, 5 is it initialized.
 pub(crate) fn for_c(vm: &Vm, v: Value, what: i32) -> Option<i64> {
     let d = vm.heap.external::<IoData>(v)?;
     Some(match what {
         0 => if d.is(INITED) && !d.is(CLOSED) { d.fd as i64 } else { -1 },
-        1 => [(READABLE, 1), (WRITABLE, 2), (BINMODE, 4), (SYNC, 8), (TTY, 0x10), (APPEND, 0x40)].iter().filter(|m| d.is(m.0)).map(|m| m.1).sum::<i64>() | if d.wfd >= 0 { 0x20 } else { 0 } | if d.is(AUTOCLOSE) { 0 } else { 0x10000 },
+        1 => C_MODE.iter().filter(|m| d.is(m.0)).map(|m| m.1).sum::<i64>() | if d.wfd >= 0 { 0x20 } else { 0 } | if d.is(AUTOCLOSE) { 0 } else { C_EXTERNAL },
+        3 => d.wbuf.len() as i64,
+        4 => d.unread() as i64,
+        5 => d.is(INITED) as i64,
         _ => d.waiting() as i64,
     })
+}
+
+/// What C wrote there: 0 the descriptor is `n` (it is the IO's to close), 1 the bits `n` of the mode are the other way,
+/// 2 `n` bytes of what was read ahead are taken; 3: the IO is new and has no descriptor yet (`MakeOpenFile`).
+pub(crate) fn from_c(vm: &mut Vm, v: Value, what: i32, n: i64) {
+    let Some(d) = vm.heap.external_mut::<IoData>(v) else { return };
+    match what {
+        0 => {
+            d.fd = n as i32;
+            d.set(CLOSED, n < 0);
+            if n >= 0 {
+                d.look();
+            }
+        }
+        1 => {
+            d.mode ^= C_MODE.iter().filter(|m| n & m.1 != 0).map(|m| m.0).sum::<u32>();
+            if n & C_EXTERNAL != 0 {
+                d.mode ^= AUTOCLOSE;
+            }
+        }
+        2 => _ = d.take((n.max(0) as usize).min(d.unread())),
+        _ => {
+            *d = IoData::default();
+            d.mode = INITED | CLOSED | AUTOCLOSE;
+        }
+    }
+}
+
+pub(crate) fn set_path_from_c(vm: &mut Vm, v: Value, path: Option<Vec<u8>>) {
+    if let Some(d) = vm.heap.external_mut::<IoData>(v) {
+        d.path = path;
+    }
+}
+
+/// 0 the path, or nil, 1 the bytes that were read ahead.
+pub(crate) fn string_for_c(vm: &mut Vm, v: Value, what: i32) -> Value {
+    let Some(d) = vm.heap.external::<IoData>(v) else { return Value::NIL };
+    let b = if what == 0 { d.path.clone() } else { Some(d.ahead().to_vec()) };
+    str_or_nil(vm, b)
+}
+
+/// Waits for descriptors, for at most `usec` (negative: for ever): what is there of each, or nil.
+pub(crate) fn poll_for_c(vm: &mut Vm, fds: Vec<crate::signal_os::PollFd>, usec: i64, top: usize) -> Result {
+    let deadline = u64::try_from(usec).ok().map(|t| Instant::now() + Duration::from_micros(t));
+    let (op, r) = vm.blop_wait(Op::Poll(fds), deadline, top)?;
+    let Op::Poll(fds) = op else { unreachable!("the operation given") };
+    match r {
+        Ok(0) => Ok(Value::NIL),
+        Ok(_) => {
+            let r = fds.iter().map(|f| fix(f.revents() as i64)).collect();
+            Ok(vm.new_array(r))
+        }
+        Err(sys::EBADF) => io_error(vm, "stream closed in another thread"),
+        Err(e) => errno_error(vm, e as i64, None, None),
+    }
 }
 
 /// The data of `v`; an IOError if it is not initialized (`IO.allocate`), closed, or not for `need` (0, `READABLE`, `WRITABLE`).
@@ -1321,22 +1390,26 @@ pub fn define_helpers(vm: &mut Vm) {
             Err(e) => errno_error(vm, crate::blop::errno_of(e) as i64, None, None),
         }
     });
-    // __io_wait(io, events, seconds or nil): the events that are there, or nil when the time is over.
+    // __io_wait(io, events, seconds or nil): the events that are there (perhaps not those asked for), nil when the time is
+    // over, true if what was read ahead is enough.
     vm.def_private(k, "__io_wait", 3, |vm, a| {
         let events = int(vm, &a, 1)? as i16;
         let time = seconds(vm, vm.arg(&a, 2))?;
         let d = open_io(vm, vm.arg(&a, 0), 0)?;
         let time = time.or(d.timeout);
         if events & 1 != 0 && d.waiting() > 0 {
-            return Ok(fix(1));
+            return Ok(Value::TRUE);
         }
         let fd = if events == 4 { d.wfd() } else { d.fd };
         let (op, r) = vm.blop_wait(Op::poll1(fd, events), time.map(|t| Instant::now() + t), a.top())?;
         let Op::Poll(f) = op else { unreachable!("the operation given") };
         match r {
             Ok(0) => Ok(Value::NIL),
-            // (its end and an error are readable and writable)
-            Ok(_) => Ok(fix((if f[0].revents() & !events != 0 { events } else { f[0].revents() & events }) as i64)),
+            // (a hang up is readable, an error writable too, whatever was asked for)
+            Ok(_) => match f[0].revents() {
+                r if r & 32 != 0 => errno_error(vm, sys::EBADF as i64, None, None),
+                r => Ok(fix((r & 7 | if r & 24 != 0 { 1 } else { 0 } | if r & 8 != 0 { 4 } else { 0 }) as i64)),
+            },
             Err(sys::EBADF) => io_error(vm, "stream closed in another thread"),
             Err(e) => errno_error(vm, e as i64, None, None),
         }
@@ -1763,10 +1836,8 @@ pub fn define_helpers(vm: &mut Vm) {
     vm.def_private(k, "__io_reopen_io", 2, |vm, a| {
         // (what was read ahead goes back: the position is the program's, and `io` has it from now on too)
         vm.io_settle(a.at(1), false, a.top())?;
-        if !vm.heap.external::<IoData>(vm.arg(&a, 0)).is_some_and(|d| d.is(CLOSED)) {
-            open_io(vm, vm.arg(&a, 0), 0)?;
-            vm.io_flush(a.at(0), a.top())?;
-        }
+        open_io(vm, vm.arg(&a, 0), 0)?;
+        vm.io_flush(a.at(0), a.top())?;
         let o = open_io(vm, vm.arg(&a, 1), 0)?;
         let pos = sys::seek(o.fd, 0, 1).map(|p| p - o.unread() as i64);
         let (from, wfrom) = (o.fd, o.wfd);
@@ -1843,13 +1914,17 @@ pub fn define_helpers(vm: &mut Vm) {
             let _ = sys::close_fd(std::mem::replace(&mut d.wfd, -1));
         }
         d.drop_ahead();
-        let keep = if new { STD | AUTOCLOSE } else { STD | AUTOCLOSE | SYNC | BINMODE | UNIVERSAL | CRLF };
+        let keep = if new { STD | AUTOCLOSE } else { STD | AUTOCLOSE | SYNC | BINMODE | UNIVERSAL | CRLF | NO_LOOKUP };
         if new {
             (d.ext, d.int) = (None, None);
         }
         d.mode = d.mode & keep | mode_of(flags) | INITED;
         d.path = Some(path.into_bytes());
         d.look();
+        // (as CRuby: a closed one has no mode left to keep)
+        if shut && !new {
+            d.set(READABLE | WRITABLE, false);
+        }
         Ok(Value::NIL)
     });
     vm.def_private(k, "__io_waiting", 1, |vm, a| Ok(Value::bool(!open_io(vm, vm.arg(&a, 0), WRITABLE)?.wbuf.is_empty())));

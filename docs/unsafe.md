@@ -282,7 +282,7 @@ io-2（docs/io.md）の前 115（int-1 の後）→ 後は下の 6 章。
 
 設計は docs/cext.md。`unsafe` はこの 1 ファイルだけで、C から呼ばれる関数の本体（`api.rs`）、呼び出し・登録・T_DATA（`mod.rs`）、handle の表（`heap/handles.rs`）は safe。
 
-**この層には、Rust の外にも検査されないコードがある**: `cext/gcext.c`（約 2,300 行の C）と、拡張そのもの。拡張は渡された番地に何でも書けるので、読んだ時点で garuby のメモリ安全性は拡張を信じることになる（CRuby と同じ）。`gcext.c` には object の配置を書かず、heap の中は必ず `api.rs` の関数で触る。
+**この層には、Rust の外にも検査されないコードがある**: `cext/gcext.c`（約 2,700 行の C）と、拡張そのもの。拡張は渡された番地に何でも書けるので、読んだ時点で garuby のメモリ安全性は拡張を信じることになる（CRuby と同じ）。`gcext.c` には object の配置を書かず、heap の中は必ず `api.rs` の関数で触る。
 
 番号はコードのコメント（`// unsafe N:`）と同じ。
 
@@ -298,7 +298,7 @@ io-2（docs/io.md）の前 115（int-1 の後）→ 後は下の 6 章。
 | 9 | `tracer` | 回収中の `Collector` を得る（`rb_gc_mark`、`dmark` の中の型と struct の読み取り） | 生ポインタの参照外し | `dmark` に list を作らせ、戻ってから印を付ける | A: 印ごとに 1 語の追加と `Vec` の伸び。可能だが、得るものは `unsafe` 1 つ |
 | 10・15 | `trace`・`free` | 拡張の `dmark` / `dfree` を呼ぶ | #3 と同じ | — | — |
 | 11・12・13 | `open`・`symbol` | `dlopen`・`dlerror`・`dlsym` | FFI | `libloading` crate | A: `unsafe` が crate の中に移るだけ |
-| 14 | `swap` | C の thread-local 2 つ（いちばん内側の setjmp と `rb_exec_recursive` の列）を入れ替える（Fiber の切り替え） | FFI | — | — |
+| 14 | `swap` | C の thread-local 3 つ（いちばん内側の setjmp、`rb_exec_recursive` の列、`rb_io_t` の写しの列）を入れ替える（Fiber の切り替え） | FFI | — | — |
 
 ### 6.1 守らせていること / いないこと
 

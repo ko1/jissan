@@ -12,6 +12,12 @@
 
 `docs/todo.md` の整理で、済みの項目をここへ移す（文面は変えない。元の節見出しの下に、新しい順）。
 
+## 2026-12-25 sock-1（C 拡張、段 3 の (b)。docs/cext.md 8.6・10）
+
+- [x] `[P1][L]` 要旨: rails 束 4、CRuby の C API の互換層（user 2026-12-24「B いきましょう　koruby と同じ感じでいいかな」、docs/rails-plan.md「C 拡張」）。段 1（仕組みと racc・json）は 2639bdc で入った。段 2（sqlite3・bigdecimal・digest・psych・date・openssl・escape）は cext2 で動いた（docs/cext.md 8.4）。strscan は Onigmo の構造体を使うので作らない。段 3: nokogiri・etc・zlib・io/console・socket。要る関数の数は trials の `tables/capi-cumulative.tsv`。 段 3 の (a)(c)（etc・zlib・io/console・io/nonblock・nokogiri）は cext3 で動いた（docs/cext.md 8.5）。段 3 の (b)（socket）は sock-1。`ext/socket` をソースのまま build し、shimgate が拡張の骨組みなしで一致した。strscan・stringio・monitor は garuby のもの
+- [x] `Hash.try_convert`（net/http が呼ぶ。t/hand `garuby_hash_try_convert_1225`）、`rb_get_path` の NUL と ASCII 互換の検査、`rb_io_open_descriptor` が fd の向きを確かめない（CRuby と同じ）、`rb_thread_call_without_gvl` が errno を残す。
+- [x] sock-1 の review（9ab50c8、12-25）が見つけたもの: 先読みの写しが古い（`read_nonblock` が actual "abc"・expected "xyz"）、上書きした `close` への再帰、blocking の `MSG_WAITALL`、`rb_io_read_pending`、`numberof` の警告、`rb_wait_for_single_fd` の hang up、`rb_io_open_descriptor` の fd と path。garuby 本体: `Errno::X.new(nil, "f").message`、閉じた IO の `reopen`、`binding` より前の `Binding`、`IO#wait` の返り値（t/hand `garuby_reopen_closed_1225`）。
+
 ## 2026-12-25 load-1（ソースの読み込み。docs/lazy-compile.md）
 
 - [x] **ソースの読み込みを軽くする**: 呼ばない 1,400 method（9,800 行）を読むのに garuby 288 M 命令・CRuby 98 M（trials/2026-12-25-garuby-callkinds）。Rails は 1,804 file・34.9 万行を読む。案: method と block の本体の compile（AST → BASSAN → lower → allocate）を、初めて呼ばれるときまで延ばす。構文の誤りは prism が先に出すので変わらない。確かめること: AST を持ち続けるメモリ（または source から読み直す）、compile の時に出す警告の順番、`--dump`、GC の root、機械語の compile との関係

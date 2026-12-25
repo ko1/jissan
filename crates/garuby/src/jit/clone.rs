@@ -59,6 +59,8 @@ struct Inliner {
     outer_lex: Lexical,
     /// The calls of the function compiled that are to be inlined.
     chosen: Vec<u32>,
+    /// `LowerMap::named` of that function.
+    named: Vec<bool>,
 }
 
 /// The function of `c` that is a program's: an iterator's block.
@@ -71,11 +73,11 @@ fn body_of(c: &Callee) -> u32 {
 
 impl Vm<'_> {
     /// Splices the callees of `k`, the KASSAN of `func`, that are worth it.
-    pub(crate) fn jit_inline(&mut self, k: &mut Kfunc, func: u32) {
+    pub(crate) fn jit_inline(&mut self, k: &mut Kfunc, func: u32, named: &[bool]) {
         let (cref, block) = (self.cur().cref, self.codes[func as usize].block_level > 0);
         // (as `jit_sites`)
         let lex = Lexical { cref, guard: Some(block), none: !block && !self.jit_one_scope(func, cref) };
-        let mut s = Inliner { made: HashMap::new(), path: vec![func], left: MAX_ADDED, this: true, outer_this: false, lex, outer_lex: lex, chosen: Vec::new() };
+        let mut s = Inliner { made: HashMap::new(), path: vec![func], left: MAX_ADDED, this: true, outer_this: false, lex, outer_lex: lex, chosen: Vec::new(), named: named.to_vec() };
         // A clone saves about the same whatever its size: the small ones first.
         let mut sizes: Vec<(usize, u32)> = Vec::new();
         for i in k.f.blocks.iter().flat_map(|b| &b.insts) {
@@ -108,7 +110,7 @@ impl Vm<'_> {
         while bi < k.f.blocks.len() {
             let mut from = 0;
             while let Some(at) = k.f.blocks[bi].insts[from..].iter().position(|i| matches!(i, Kassan::Call { .. })).map(|i| i + from) {
-                let Kassan::Call { call, .. } = k.f.blocks[bi].insts[at] else { unreachable!("a call") };
+                let Kassan::Call { call, dst, .. } = k.f.blocks[bi].insts[at] else { unreachable!("a call") };
                 let c = k.calls[call as usize];
                 if root && !s.chosen.contains(&call) {
                     from = at + 1;
@@ -116,7 +118,7 @@ impl Vm<'_> {
                 }
                 let r = self.jit_clone(&c, s).and_then(|ck| {
                     let counter = if root { Some(self.jit_counter(body_of(&c)).ok_or("no counter")?) } else { None };
-                    inline::splice(k, bi, at, &c, &ck, counter)
+                    inline::splice(k, bi, at, &c, &ck, counter, root && s.named.get(dst.index()) == Some(&true))
                 });
                 match r {
                     Ok(()) => {

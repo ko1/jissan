@@ -80,7 +80,8 @@ st_static() {
   a=$(ruby "$T/tools/check_todo.rb" | tail -1) || { echo "todo: $a"; return 1; }
   b=$(ruby "$T/tools/check_bassan_doc.rb" | tail -1) || { echo "bassan doc: $b"; return 1; }
   c=$(ruby "$T/tools/gc_audit.rb" --check | tail -1) || { echo "gc_audit: $c"; return 1; }
-  echo "$a; $c; unsafe lines $(grep -rn unsafe "$T"/crates/*/src | wc -l)"
+  b=$(ruby "$T/tools/check_cext_hooked.rb" "$T" | tail -3) || { echo "cext hooked: $b"; return 1; }
+  echo "$a; $c; $b; unsafe lines $(grep -rn unsafe "$T"/crates/*/src | wc -l)"
 }
 st_build() {
   (cd "$T" && heavy cargo build --release) > "$D/out/build.txt" 2>&1 || { echo "build failed: out/build.txt"; return 1; }
