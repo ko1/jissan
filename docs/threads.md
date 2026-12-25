@@ -135,7 +135,33 @@ Mutex・ConditionVariable・Queue・SizedQueue・Monitor は Rust で書く: 途
 | `thread_next`（走れる Thread が無い） | 実行の列 | signal → main を起こす。`disarm` の後にもう一度 signal | pump の中 | tick は `forget_tick`、deadlock |
 | `pass_on`（timer の thread） | — | — | `sigwait` | 相手が Ruby か C か |
 
-## 10. 試験
+## 10. 印の表と番犬
+
+止まる不具合は 5 回とも、印を「立てる・見る・消す」の順の取り違えだった。**決まり: 印を消したら、消す前に立っていたものを全部、Ruby のコードが走り出す前に見直す。見ないうちに走らせるなら、立て直す。**
+
+| 印 | 立てる | 消す | 消した後に見直す | 忘れると |
+|---|---|---|---|---|
+| `came`（`PENDING`）と arm（`SMALL`・`OPS`・`jit_limit`・`flag`） | signal の handler（`arrived`・`tick`）、`poke` | `disarm`: `ints_at` と `thread_next` だけ | `COUNT`・`TICK`・積まれた割り込み・finalizer・走れる Thread。`disarm` 自身が、消す間に来たものを `again` で見る | 検査が来ない。機械語の loop も抜けない |
+| `COUNT`（signal の数） | `arrived` | `take`（main が 1 つずつ） | handler を呼ぶ前に `show_tick`。`hold(false)` が残りを見て arm する | handler が走らない |
+| `TICK` | `tick`（timer の handler、`leave_c`、断られた切り替えの再試行） | `forget_tick` だけ（`tick_at` と一緒に消す） | fd と期限（`Blop::look`）、`drain_woken`、持ち時間、最後に `thread_timer` で次を仕掛ける | 見ないまま別の Thread に移ると、二度と切り替わらない（12-25、signal と同時に来た tick） |
+| `tick_at`（timer の予定） | `thread_tick_at` | `forget_tick`（鳴ったとき） | — | 残ると、次を仕掛けない（12-25） |
+| `held`（handler の中。context ごと） | `hold(true)` | `hold(false)` | `COUNT` | ほかの signal が待ち続ける |
+| `tries`・`held`・`again`（断られた切り替え） | `thread_ints` | 切り替えたか割り込みを届けたとき（`again` は次の検査で） | — | `held` を早く消すと 200 ms の守りが効かない。`again` の代わりに `tries` を見ると、fd を誰も見ない（12-25） |
+| `ints`（ほかの Thread が送ったもの） | `thread_send`（相手が待っていれば起こす。自分なら `poke`） | `thread_deliver` | 残りがあれば `int_again`。`hard`・finalizer・mask を抜けるときも `int_again`。切り替えた先で残っていれば `poke` | 届かない |
+| `due`（finalizer） | 回収の終わり（`poke`） | `run_finalizers` | `show_tick`、終わったら `int_again` | 走らない |
+| blop の完了（`Slab::complete` → `woken`） | `look`・`pump`・`wake_at`・cancel | `drain_woken` → `thread_wake` | `park` が `done` から見直す | 済んだのに眠る |
+| `PLACE`（C の中か） | `enter_c`、timer の thread（`SENT`・`LATE`） | `leave_c`、`on_timer` | `LATE` なら `tick` | C の間に鳴った tick が消える |
+
+**番犬**（`watch.rs`）: `GARUBY_THREAD_WATCH=1` で、検査 build ではいつも。見つけたら全部の印と全 Thread の様子を書いて、status 99 で終わる。
+
+- **誰も印を見ない**: 走れる Thread がほかに居るか、timer の予定が過ぎているのに、`came` が下りていて、interpreter の thread が自分の CPU 時間で 300 ms 使っても、検査も切り替えも起きない。検査が来ないのだから、VM の中からは見えない。timer の native thread が 50 ms ごとに外から見て、signal で検査を起こして聞く。CPU 時間で測るので、機械が混んでいても誤らない。
+- **済んだのに眠る**: 待っている Thread のいちばん内側の blop が完了している（pump で眠る前と、tick の検査で見る）。
+- **fd を見ない**: tick が続けて 200 回、`Blop::look` を通らない。
+- **切り替わらない**: ほかに走れる Thread が居るまま tick が 60,000 回（鳴らし直しは 50 μs ごとなので、約 3 秒）。
+- timer を作る前（待つ Thread だけで、誰も計算していないとき）は、外からの見張りが無い。
+- 効くことは、印を 1 つずつ壊した build で確かめた（`show_tick` を抜く、`tick_at` を残す、`look` を飛ばす、起こすのを落とす、時間切れを見ない。5 つとも見つかり、壊さなければ何も言わない）。
+
+## 11. 試験
 
 - `GARUBY_THREAD_STRESS=<seed>`: 検査の所ごとに、乱数で切り替える（相手も乱数で選ぶ）。`GARUBY_INT_STRESS` と同じく、interpreter の検査はいつも遅い道を通る。
 - CRuby の `test/ruby/test_thread*.rb` は `tools/upstream/mini_unit.rb`（test/unit の小さい代わり）で流す。

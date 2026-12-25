@@ -51,7 +51,13 @@ pub fn pending() -> bool { PENDING.get(0) != 0 }
 pub fn came() -> bool { PENDING.get(0) & CAME != 0 }
 
 // (each is one store: a signal between a read and a write would be lost)
-fn set_came(on: bool) { PENDING.set(0, QUIET.load(Relaxed) | on as u32 * CAME); }
+fn set_came(on: bool) {
+    PENDING.set(0, QUIET.load(Relaxed) | on as u32 * CAME);
+    SHOWN.store(on, Relaxed);
+}
+/// `came()`, for the watchdog on another thread (`PENDING` is only for the one that runs the VM).
+static SHOWN: AtomicBool = AtomicBool::new(false);
+pub fn shown() -> bool { SHOWN.load(Relaxed) }
 
 /// A signal: called by the C handler, or by who stands for it.
 pub fn arrived(signo: usize) {
@@ -91,6 +97,12 @@ pub fn show_tick() {
     if ticked() {
         poke();
     }
+}
+
+/// All of them, for the watchdog.
+pub fn marks() -> String {
+    let counts: Vec<(usize, u32)> = COUNT.iter().enumerate().map(|(i, c)| (i, c.load(Relaxed))).filter(|c| c.1 > 0).collect();
+    format!("came {} tick {} held {} signals {counts:?}", came(), ticked(), held())
 }
 
 /// A signal waits to be dealt with.

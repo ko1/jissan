@@ -26,6 +26,8 @@ const TRIES: u32 = 100;
 const AGAIN: Duration = Duration::from_millis(1);
 /// So often in a row (twice the time slice): it is switched all the same, a method that `holds` or not.
 const HELD: u32 = 200;
+/// The watchdog: far more ticks than come in the longest time slice, `TRIES` and `HELD` included.
+const UNSWITCHED: u32 = 60_000;
 
 /// Does the method `name` of `<internal:file>` change its receiver, an argument or a table in more than one step?  Another
 /// Thread sees none of them half done, as in CRuby, where these are C (the table: docs/threads.md 3).
@@ -74,11 +76,13 @@ struct Thread {
     finalizes: bool,
     /// `$?` while it does not run.
     status: Value,
+    /// The operation it waits for (the innermost: a handler may wait in a wait).
+    parked: Option<Id>,
 }
 
 impl Thread {
     fn new(obj: Value, state: State) -> Self {
-        Thread { obj, state, fiber: 0, root: 0, born: 0, args: Vec::new(), kw: false, ints: VecDeque::new(), masks: Vec::new(), killed: false, hard: false, finalizes: false, status: Value::NIL }
+        Thread { obj, state, fiber: 0, root: 0, born: 0, args: Vec::new(), kw: false, ints: VecDeque::new(), masks: Vec::new(), killed: false, hard: false, finalizes: false, status: Value::NIL, parked: None }
     }
 }
 
@@ -149,6 +153,10 @@ pub(crate) struct Threads {
     held: u32,
     /// The tick that is due was made for such a try.
     again: bool,
+    /// The ticks since the descriptors were looked at (for the watchdog too).
+    unlooked: u32,
+    /// The ticks since the last switch while others could run (counted for the watchdog).
+    unswitched: u32,
     timer: Option<Timer>,
     /// When it fires.
     tick_at: Option<Instant>,
@@ -173,7 +181,7 @@ impl Threads {
     pub(crate) fn new() -> Self {
         let c = ClassId::OBJECT;
         let e = ClassId::STANDARD_ERROR;
-        Threads { list: vec![Thread::new(Value::NIL, State::Run)], cur: 0, live: 1, queue: VecDeque::new(), waiters: Vec::new(), waiting: Default::default(), next_waiter: 0, since: None, tries: 0, held: 0, again: false, timer: None, tick_at: None, stress: 0, report: true, abort: false, ignore_deadlock: false, class: c, location: c, mutex: c, monitor: c, error: e, closed_error: e, fatal: ClassId::EXCEPTION, names: None }
+        Threads { list: vec![Thread::new(Value::NIL, State::Run)], cur: 0, live: 1, queue: VecDeque::new(), waiters: Vec::new(), waiting: Default::default(), next_waiter: 0, since: None, tries: 0, held: 0, again: false, unlooked: 0, unswitched: 0, timer: None, tick_at: None, stress: 0, report: true, abort: false, ignore_deadlock: false, class: c, location: c, mutex: c, monitor: c, error: e, closed_error: e, fatal: ClassId::EXCEPTION, names: None }
     }
 
     pub(crate) fn current(&self) -> usize { self.cur }
@@ -183,6 +191,7 @@ impl Threads {
         if fired {
             self.tick_at = None;
         }
+        self.show();
         fired
     }
     pub(crate) fn made(&self) -> bool { self.names.is_some() }
@@ -207,6 +216,16 @@ impl Threads {
         (self.stress >> 16) as usize % below
     }
 
+    /// For the watchdog.
+    fn show(&self) {
+        if crate::watch::on() {
+            crate::watch::saw(self.queue.len(), self.tick_at);
+        }
+    }
+
+    /// The Thread running waits for `id`; what it waited for.
+    pub(crate) fn park(&mut self, id: Option<Id>) -> Option<Id> { std::mem::replace(&mut self.list[self.cur].parked, id) }
+
     /// Takes the next one to run out of the queue.
     fn pick(&mut self) -> Option<usize> {
         if self.queue.is_empty() {
@@ -227,6 +246,38 @@ impl Vm<'_> {
             interrupt::ask_always();
             interrupt::set_ops(&self.redefined);
         }
+        crate::watch::start();
+    }
+
+    /// The watchdog: what the scheduler can see itself, after `drain_woken`.
+    fn watch_look(&mut self) {
+        let done = |id| self.blop.as_ref().is_some_and(|b| b.finished(id));
+        if let Some(i) = self.threads.list.iter().position(|t| t.state == State::Wait && t.parked.is_some_and(done)) {
+            self.watch_stop(&format!("Thread {i} sleeps, and what it waits for is done"));
+        }
+        if self.threads.unlooked > 2 * TRIES {
+            self.watch_stop("tick after tick, and nobody looks at the descriptors");
+        }
+        if self.threads.unswitched > UNSWITCHED {
+            self.watch_stop("the time is over again and again, and no other Thread runs");
+        }
+    }
+
+    /// Shows everything and stops the process.
+    #[cold]
+    pub(super) fn watch_stop(&mut self, why: &str) -> ! {
+        let t = &self.threads;
+        let ago = |at: Option<Instant>| at.map(|a| (Instant::now().saturating_duration_since(a), a.saturating_duration_since(Instant::now())));
+        eprintln!("garuby: watch: {why}\n  marks: {}", interrupt::marks());
+        eprintln!("  running {} since {:?}, queue {:?}, timer (ago, to come) {:?}, tries {}, held {}, again {}, unswitched {}, core loads {}, may switch {}",
+            t.cur, ago(t.since).map(|x| x.0), t.queue, ago(t.tick_at), t.tries, t.held, t.again, t.unswitched, self.internal_load, self.may_switch());
+        for (i, x) in t.list.iter().enumerate().filter(|(_, x)| x.state != State::Free) {
+            let done = x.parked.map(|id| self.blop.as_ref().is_some_and(|b| b.finished(id)));
+            eprintln!("  Thread {i}: fiber {}, sent {}, masks {}, killed {}, hard {}, finalizes {}, waits for a done operation: {done:?}", x.fiber, x.ints.len(), x.masks.len(), x.killed, x.hard, x.finalizes);
+        }
+        let text = self.threads_text();
+        eprintln!("{text}");
+        std::process::exit(crate::watch::STATUS)
     }
 
     pub(crate) fn thread_err<T>(&self, msg: impl Into<String>) -> Result<T> { err(self.threads.error, msg) }
@@ -245,6 +296,7 @@ impl Vm<'_> {
             if self.threads.queue.len() == 1 {
                 self.thread_timer();
             }
+            self.threads.show();
         }
     }
 
@@ -308,6 +360,10 @@ impl Vm<'_> {
             }
             if !self.threads_have_hope() && self.threads_deadlock() {
                 continue;
+            }
+            if crate::watch::on() {
+                self.threads.show();
+                self.watch_look();
             }
             self.blop.get_or_insert_default().pump();
         }
@@ -374,6 +430,8 @@ impl Vm<'_> {
         self.threads.list[from].fiber = self.fibers.current();
         self.threads.cur = to;
         self.threads.since = Some(Instant::now());
+        self.threads.unswitched = 0;
+        self.threads.show();
         self.thread_timer();
         self.fiber_switch_thread(self.threads.list[to].fiber);
         if self.int_waits() {
@@ -424,6 +482,7 @@ impl Vm<'_> {
         if let Some(t) = &self.threads.timer {
             t.set(at.saturating_duration_since(now).max(Duration::from_micros(50)));
             self.threads.tick_at = Some(at);
+            self.threads.show();
         }
     }
 
@@ -452,12 +511,18 @@ impl Vm<'_> {
     pub(super) fn thread_ints(&mut self, blocking: bool) -> Result<()> {
         let tick = self.threads.forget_tick();
         // (a tick that only tries again: the descriptors were looked at just now)
+        self.threads.unlooked += tick as u32;
         if tick && !std::mem::take(&mut self.threads.again) {
+            self.threads.unlooked = 0;
             if let Some(b) = &mut self.blop {
                 b.look();
             }
         }
         self.drain_woken();
+        if tick && crate::watch::on() {
+            self.threads.unswitched += (!self.threads.queue.is_empty() && self.internal_load == 0) as u32;
+            self.watch_look();
+        }
         let me = self.threads.cur;
         let signal = me != 0 && interrupt::signals() && !self.main_holds();
         let over = tick && self.threads.since.is_none_or(|s| s.elapsed() >= self.quantum());

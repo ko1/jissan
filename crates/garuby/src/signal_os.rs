@@ -27,7 +27,7 @@ unsafe extern "C" {
     fn timer_settime(timer: usize, flags: c_int, new: *const [TimeSpec; 2], old: *mut [TimeSpec; 2]) -> c_int;
     fn gettid() -> c_int;
     fn tgkill(pid: c_int, tid: c_int, signo: c_int) -> c_int;
-    fn sigwait(set: *const [u64; 16], signo: *mut c_int) -> c_int;
+    fn sigtimedwait(set: *const [u64; 16], info: *mut u8, timeout: *const TimeSpec) -> c_int;
     fn ppoll(fds: *mut PollFd, n: u64, timeout: *const TimeSpec, mask: *const [u64; 16]) -> c_int;
 }
 
@@ -265,10 +265,15 @@ pub fn leave_c() {
 /// The timer's thread: hands each firing on to the interpreter's thread `tid`, or leaves it for `leave_c`.
 fn pass_on(tid: c_int) -> ! {
     let set: [u64; 16] = std::array::from_fn(|i| if i == 0 { 1 << (VTALRM - 1) } else { 0 });
-    let mut signo = 0;
+    let every = TimeSpec { sec: 0, nsec: crate::watch::EVERY.as_nanos() as i64 };
+    let limit = if crate::watch::on() { &raw const every } else { std::ptr::null() };
+    let mut watch = crate::watch::Watch::default();
     loop {
-        // S13: a set and a place for the number.
-        unsafe { sigwait(&set, &mut signo) };
+        // S13: a set, and a time or none.
+        let fired = unsafe { sigtimedwait(&set, std::ptr::null_mut(), limit) } == VTALRM;
+        if !fired && !(crate::watch::on() && watch.observe(tid, PLACE.load(SeqCst) == RUBY)) {
+            continue;
+        }
         if PLACE.compare_exchange(RUBY, SENT, SeqCst, SeqCst).is_ok() {
             // S14: three integers.
             unsafe { tgkill(std::process::id() as c_int, tid, VTALRM) };

@@ -347,6 +347,8 @@ impl Blop {
     pub(crate) fn has_hope(&self) -> bool { self.slab.fds != 0 || self.slab.timed != 0 }
     pub(crate) fn has_fds(&self) -> bool { self.slab.fds != 0 }
     pub(crate) fn next_deadline(&mut self) -> Option<Instant> { self.slab.first_deadline() }
+    /// (for the watchdog)
+    pub(crate) fn finished(&self, id: Id) -> bool { !self.slab.pending().any(|p| p.0 == id) }
     /// `id` waits, and its time ends.
     pub(crate) fn ends(&self, id: Id) -> bool { self.slab.pending().any(|p| p.0 == id && p.2.is_some()) }
     pub(crate) fn complete(&mut self, id: Id, r: Res) { self.slab.complete(id, r); }
@@ -442,7 +444,9 @@ impl Vm<'_> {
                 // (a handler, or another Thread, may have ended it)
                 continue;
             }
+            let outer = self.threads.park(Some(id));
             self.thread_block();
+            self.threads.park(outer);
         }
     }
 

@@ -1,6 +1,6 @@
 # run.rb --garuby BIN --out DIR [--modes a,b] [--jobs N] [--spin] FROM TO: the programs of gen.rb in many modes against CRuby.
 # Prints each seed and mode that differs, crashes or does not end (what the Threads wait for is in DIR/<seed>.<mode>.err),
-# and a line of counts.  Exit 1 if there was one.
+# (exit 99: the watchdog, docs/threads.md 10), and a line of counts.  Exit 1 if there was one.
 require "fileutils"
 garuby = out = nil
 modes = nil
@@ -62,7 +62,7 @@ jobs.times.map do
       fine = true
       modes.each do |m|
         o, e = "#{out}/#{s}.#{m}.out", "#{out}/#{s}.#{m}.err"
-        env = ALL.fetch(m).transform_values { |v| v == "SEED" ? s.to_s : v }.merge("GARUBY_GC_QUIET" => "1")
+        env = ALL.fetch(m).transform_values { |v| v == "SEED" ? s.to_s : v }.merge("GARUBY_GC_QUIET" => "1", "GARUBY_THREAD_WATCH" => "1")
         cap(env, garuby, f, o, e)
         st = $?
         same = File.binread(o) == want && !File.binread(e).include?("panicked at")

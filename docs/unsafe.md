@@ -249,7 +249,7 @@ io-2（docs/io.md）の前 115（int-1 の後）→ 後は下の 6 章。
 | S7 | `Shared` の `Sync` | `UnsafeCell` の static | インタプリタの loop が読む表 | `AtomicU8` / `AtomicU16` | **測った**: LLVM が atomic の読みを `test` のメモリ operand に畳まない。演算 1 つにつき +1 命令。atomic の版は全体で loop +2.6 %、gcd +2.0 %、fib +1.4 %、tak +1.1 %（呼び出しの検査と `check_ints` の置き方の分も入った値）、今の形は 4 本とも 0.001 % 以下。1 byte にするのは、2 byte の volatile も畳まれなかったため |
 | S8・S9 | `Shared::get` / `set` | volatile の読みと書き | 同上 | 同上 | 同上 |
 | S10〜S12 | `Timer` | `gettid`・`timer_create`・`timer_settime`（と S3 の `sigaction`） | 計算だけの Thread を止める時間切れ（docs/threads.md 4）。signal は interpreter の thread に届くので、`Shared` の前提（書くのは同じ thread）が保たれる | 2 本目の native thread が眠って印を立てる | `Shared` の表を別の thread から書くことになり、S7 で測った atomic の費用が全部の program にかかる。atomic の印 1 つだけにすると、loop の検査が増える |
-| S13・S14 | `pass_on` | `sigwait`・`tgkill` | C 拡張の中に timer の signal を届けない（docs/threads.md 4）: timer の signal は専用の thread が受け、interpreter の thread が Ruby か Rust に居るときだけ送る | C の呼び出しごとの `pthread_sigmask`（unsafe は増えないが、system call が毎回 2 回以上） | `sigwait` はその thread だけが待つ（作る前から全部 block してある） |
+| S13・S14 | `pass_on` | `sigtimedwait`・`tgkill` | C 拡張の中に timer の signal を届けない（docs/threads.md 4）: timer の signal は専用の thread が受け、interpreter の thread が Ruby か Rust に居るときだけ送る | C の呼び出しごとの `pthread_sigmask`（unsafe は増えないが、system call が毎回 2 回以上） | `sigtimedwait` はその thread だけが待つ（作る前から全部 block してある） |
 
 守らせていること: 添字は `assert!`、表への参照は作らない（値で読み書きする）、`connect` と `disconnect` は `Vm::run_main` の中だけ。
 守らせていないこと: `Shared` をインタプリタ以外の thread から触らないこと（触るのは `vm.rs`・`interrupt.rs` だけ）。S2 の `Words` は `&mut Vm` の中にあり、handler の `&Words` と重なる。中身が全部 atomic で、handler は同じ thread の命令の間で走るので動くが、Rust の借用の決まりの上では機械語が `Vm` を書くのと同じ扱い（3.3 の J4 と同じ根拠）。

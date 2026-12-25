@@ -65,6 +65,9 @@ impl Vm<'_> {
             return Ok(());
         }
         interrupt::disarm(&self.ints, &self.redefined);
+        if crate::watch::asked() {
+            self.watch_stop("asked by the timer's thread");
+        }
         let top = top.max(self.ec.sp);
         // The main Thread runs the handlers.
         if !interrupt::held() && self.threads.current() == 0 {

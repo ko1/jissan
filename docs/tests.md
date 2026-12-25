@@ -411,7 +411,8 @@ tools/gate.sh --list full                                # 段の一覧
 | `GARUBY_JIT_STATS=1`（`=2`） | 何を機械語にし、何回抜けたか。**JIT が本当に動いたかはこれで見る** |
 | `GARUBY_NO_OPT=1` | `opt_*` 命令を使わず、全部メソッド呼び出しにする |
 | `GARUBY_INT_STRESS=N` | N 回に 1 回、signal（63 番）が来たことにする。`trap(63)` があればそれを呼び、無ければ 1 回おきに GC。効いたかは `GARUBY_JIT_STATS=1` の `interrupts` の行で見る（docs/interrupts.md 7） |
-| `GARUBY_THREAD_STRESS=<seed>` | 割り込みの検査の所ごとに、3 回に 1 回、乱数で選んだ走れる Thread に切り替える（docs/threads.md 9）。検査はいつも遅い道を通る。機械語の loop は `GARUBY_INT_STRESS` を併せて指定したときだけ検査に来る |
+| `GARUBY_THREAD_STRESS=<seed>` | 割り込みの検査の所ごとに、3 回に 1 回、乱数で選んだ走れる Thread に切り替える（docs/threads.md 11）。検査はいつも遅い道を通る。機械語の loop は `GARUBY_INT_STRESS` を併せて指定したときだけ検査に来る |
+| `GARUBY_THREAD_WATCH=1` | Thread の番犬: 誰も見ない印・済んだのに眠る Thread・切り替わらない時間切れを見つけたら、様子を全部書いて status 99 で終わる（docs/threads.md 10）。検査 build ではいつも。`tools/threadfuzz` はいつも付ける |
 | `GARUBY_GC_STRESS=N` | N 回の割り当てごとに GC |
 | `GARUBY_GC_STRESS_CALLS=1` | 呼び出しの入口などでも GC（検査 build だけ。ほかの build は断る） |
 | `GARUBY_GC_BACKING=fresh-ranges` | 古い場所を読めなくする |
