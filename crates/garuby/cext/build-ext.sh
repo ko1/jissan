@@ -42,6 +42,9 @@ for e in "$@"; do
     zlib) d=$src/ext/zlib; "$here/build.sh" "$out" zlib "$d/zlib.c" -- "-I$d" '-DRUBY_EXTCONF_H="extconf.h"' -lz;;
     io-console) d=$src/ext/io/console; "$here/build.sh" "$out" io/console "$d/console.c" -- "-I$d" '-DRUBY_EXTCONF_H="extconf.h"';;
     io-nonblock) d=$src/ext/io/nonblock; "$here/build.sh" "$out" io/nonblock "$d/nonblock.c" -- "-I$d" '-DRUBY_EXTCONF_H="extconf.h"';;
+    socket)
+      d=$src/ext/socket; c=(); for f in init constants basicsocket socket ipsocket tcpsocket tcpserver sockssocket udpsocket unixsocket unixserver option ancdata raddrinfo ifaddr; do c+=("$d/$f.c"); done
+      "$here/build.sh" "$out" socket "${c[@]}" -- "-I$d" '-DRUBY_EXTCONF_H="extconf.h"' $([ -n "${RUBY:-}" ] || echo "-include ruby/garuby_socket.h") -lpthread;;
     nokogiri)
       # NOKOGIRI_GEM: the gem whose ext/ is built (its lib/ must be the one in use), of a platform or not; default: the newest here.
       # NOKOGIRI_PORTS: what build-nokogiri-ports.sh made (default: OUT/nokogiri-ports, made if it is not there).

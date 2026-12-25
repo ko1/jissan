@@ -1605,6 +1605,14 @@ class Array
 end
 
 class Hash
+  def self.try_convert(o)
+    return o if Hash === o
+    return nil unless o.respond_to?(:to_hash, true)
+    r = o.__send__(:to_hash)
+    return r if r.nil? || Hash === r
+    raise TypeError, "can't convert #{o.class} into Hash (#{o.class}#to_hash gives #{r.class})"
+  end
+
   def to_hash = self
 
   def compact!

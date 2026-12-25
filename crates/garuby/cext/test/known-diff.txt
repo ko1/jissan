@@ -115,3 +115,7 @@ zlib again_16_half_read: the words name UTF-16BE, not UTF-16 (docs/cext.md 7)
 zlib again_16_lone_low: the words name UTF-16LE (docs/cext.md 7)
 zlib again_32_big: the words name UTF-32BE (docs/cext.md 7)
 zlib again_16_replace: UTF-16 without a mark raises, also with invalid: :replace (docs/cext.md 7)
+# stage 3b (socket)
+addr ai_marshal: no Marshal
+conn sock_tcp_opts: Socket.tcp to a name makes a Thread for each address family (docs/todo.md)
+conn sock_tcp_refused: as above

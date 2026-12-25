@@ -1160,8 +1160,33 @@ VALUE rb_rescue2(VALUE (*b_proc)(VALUE), VALUE data1, VALUE (*r_proc)(VALUE, VAL
 VALUE rb_catch(const char *tag, rb_block_call_func_t func, VALUE data);
 VALUE rb_catch_obj(VALUE tag, rb_block_call_func_t func, VALUE data);
 
+/* ---- what CRuby's own extensions have from its internal headers ---- */
+typedef long rb_len_t;
+#define PRIdLEN "ld"
+#ifndef PRI_LL_PREFIX
+# define PRI_LL_PREFIX "ll"
+#endif
+#ifndef FLEX_ARY_LEN
+# define FLEX_ARY_LEN
+#endif
+#ifndef numberof
+# define numberof(a) ((int)(sizeof(a) / sizeof((a)[0])))
+#endif
+#ifndef RB_SSIZE2NUM
+# define RB_SSIZE2NUM(n) LONG2NUM((long)(n))
+#endif
+#ifndef RUBY_TYPED_THREAD_SAFE_FREE
+# define RUBY_TYPED_THREAD_SAFE_FREE 0
+#endif
+VALUE rb_check_to_integer(VALUE v, const char *method);
+VALUE rb_str_dump(VALUE str);
+void  rb_str_make_heap(VALUE str);
+/* a String that nobody changes while a system call reads it */
+VALUE rb_str_no_gvl_safe_acquire(VALUE str);
+void  rb_str_no_gvl_safe_release(VALUE str, VALUE tmp);
+
 /* ---- threads (garuby is single-OS-thread: these just call) -------------- */
-typedef void *rb_blocking_function_t(void *);
+typedef VALUE rb_blocking_function_t(void *);
 typedef void rb_unblock_function_t(void *);
 #define RUBY_UBF_IO ((rb_unblock_function_t *)-1)
 #define RUBY_UBF_PROCESS ((rb_unblock_function_t *)-1)
@@ -1173,6 +1198,13 @@ void *rb_nogvl(void *(*func)(void *), void *data1, rb_unblock_function_t *ubf, v
 #define RB_NOGVL_UBF_ASYNC_SAFE       0x2
 #define RB_NOGVL_OFFLOAD_SAFE         0x4
 #define RB_NOGVL_PENDING_INTR_FAIL    0x8
+void *rb_thread_call_without_gvl2(void *(*func)(void *), void *data1, rb_unblock_function_t *ubf, void *data2);
+/* for a thread that an extension made; nothing else of this header may be called there but ruby/thread_native.h */
+void *rb_thread_prevent_fork(void *(*func)(void *), void *data);
+void  rb_thread_register_exiting(void);
+/* no Fiber scheduler: always nil */
+VALUE rb_fiber_scheduler_current(void);
+VALUE rb_fiber_scheduler_address_resolve(VALUE scheduler, VALUE hostname);
 VALUE rb_mutex_new(void);
 VALUE rb_mutex_synchronize(VALUE mutex, VALUE (*func)(VALUE arg), VALUE arg);
 void  rb_thread_check_ints(void);
@@ -1182,10 +1214,35 @@ void  rb_thread_schedule(void);
 #define rb_intern_str(s) rb_to_id(s)
 
 /* ---- IO: enough for extensions that hand a socket's fd to a C library ---- */
-typedef struct rb_io { VALUE self; int fd; int mode; VALUE pathv; } rb_io_t;    /* (a copy: what C writes in it stays in it) */
-rb_io_t *rb_io_get_fptr(VALUE io);
-#define GetOpenFile(obj, fp) rb_io_check_closed((fp) = rb_io_get_fptr(obj))   /* fileno raises on a closed IO */
-#define RB_IO_POINTER(obj, fp) GetOpenFile((obj), (fp))
+struct rb_io_internal_buffer { char *ptr; int off, len, capa; };
+/* A copy of what the IO is, as long as the call that asked for it; what C writes in `fd`, `mode`, `pathv` and
+ * `rbuf.off` is the IO's from the next call of a function on (docs/cext.md 10.1).  `wbuf` has its `len` only. */
+typedef struct rb_io { VALUE self; int fd; int mode; VALUE pathv; struct rb_io_internal_buffer wbuf, rbuf; } rb_io_t;
+rb_io_t *rb_io_get_fptr(VALUE io);        /* NULL: not initialized */
+rb_io_t *rb_io_make_open_file(VALUE io);
+struct RFile { rb_io_t *fptr; };
+#define RFILE(obj) (&(struct RFile){ rb_io_get_fptr(obj) })
+#define MakeOpenFile(obj, fp) ((fp) = rb_io_make_open_file(obj))
+#define RB_IO_POINTER(obj, fp) rb_io_check_closed((fp) = rb_io_get_fptr(rb_io_taint_check(obj)))
+#define GetOpenFile RB_IO_POINTER
+void  rb_io_check_initialized(rb_io_t *fptr);
+void  rb_io_synchronized(rb_io_t *fptr);
+VALUE rb_io_ascii8bit_binmode(VALUE io);
+int   rb_io_mode(VALUE io);
+VALUE rb_io_blocking_region(rb_io_t *fptr, rb_blocking_function_t *func, void *arg);
+int   rb_io_oflags_fmode(int oflags);
+int   rb_gc_for_fd(int err);
+void  rb_fd_fix_cloexec(int fd);
+void  rb_maygvl_fd_fix_cloexec(int fd);
+int   rb_reserved_fd_p(int fd);
+enum rb_io_wait_readwrite { RB_IO_WAIT_READABLE, RB_IO_WAIT_WRITABLE };
+NORETURN(void rb_readwrite_syserr_fail(enum rb_io_wait_readwrite waiting, int err, const char *msg));
+NORETURN(void rb_readwrite_sys_fail(enum rb_io_wait_readwrite waiting, const char *msg));
+#define RUBY_FUNCTION_NAME_STRING __func__
+NORETURN(void rb_syserr_fail_path_in(const char *func, int err, VALUE path));
+NORETURN(void rb_sys_fail_path_in(const char *func, VALUE path));
+#define rb_syserr_fail_path(err, path) rb_syserr_fail_path_in(RUBY_FUNCTION_NAME_STRING, (err), (path))
+#define rb_sys_fail_path(path) rb_sys_fail_path_in(RUBY_FUNCTION_NAME_STRING, (path))
 void  rb_io_check_readable(rb_io_t *fptr);
 void  rb_io_check_writable(rb_io_t *fptr);
 void  rb_io_check_closed(rb_io_t *fptr);
@@ -1197,6 +1254,25 @@ enum rb_io_event { RUBY_IO_READABLE = 1, RUBY_IO_PRIORITY = 2, RUBY_IO_WRITABLE 
 #define RUBY_IO_TIMEOUT_DEFAULT Qnil
 VALUE rb_io_wait(VALUE io, VALUE events, VALUE timeout);
 VALUE rb_io_maybe_wait(int error, VALUE io, VALUE events, VALUE timeout);
+int   rb_io_maybe_wait_readable(int error, VALUE io, VALUE timeout);
+int   rb_io_maybe_wait_writable(int error, VALUE io, VALUE timeout);
+int   rb_io_wait_readable(int fd);
+int   rb_io_wait_writable(int fd);
+#define RB_WAITFD_IN  1
+#define RB_WAITFD_PRI 2
+#define RB_WAITFD_OUT 4
+int   rb_wait_for_single_fd(int fd, int events, struct timeval *timeout);
+typedef struct { int maxfd; fd_set *fdset; } rb_fdset_t;
+void  rb_fd_init(rb_fdset_t *set);
+void  rb_fd_term(rb_fdset_t *set);
+void  rb_fd_zero(rb_fdset_t *set);
+void  rb_fd_set(int fd, rb_fdset_t *set);
+void  rb_fd_clr(int fd, rb_fdset_t *set);
+int   rb_fd_isset(int fd, const rb_fdset_t *set);
+void  rb_fd_dup(rb_fdset_t *dst, const rb_fdset_t *src);
+#define rb_fd_ptr(set) ((set)->fdset)
+#define rb_fd_max(set) ((set)->maxfd)
+int   rb_thread_fd_select(int max, rb_fdset_t *read, rb_fdset_t *write, rb_fdset_t *except, struct timeval *timeout);
 VALUE rb_io_timeout(VALUE io);
 VALUE rb_io_path(VALUE io);
 VALUE rb_io_get_write_io(VALUE io);
@@ -1206,7 +1282,12 @@ int   rb_io_read_pending(rb_io_t *fptr);
 #define FMODE_READABLE  0x00000001
 #define FMODE_WRITABLE  0x00000002
 #define FMODE_READWRITE 0x00000003
+#define FMODE_BINMODE   0x00000004
 #define FMODE_SYNC      0x00000008
+#define FMODE_TTY       0x00000010
+#define FMODE_DUPLEX    0x00000020
+#define FMODE_APPEND    0x00000040
+#define FMODE_EXTERNAL  0x00010000
 struct rb_io_encoding;
 VALUE rb_io_open_descriptor(VALUE klass, int descriptor, int mode, VALUE path, VALUE timeout, struct rb_io_encoding *encoding);
 enum rb_io_mode { RUBY_FMODE_READABLE = FMODE_READABLE };

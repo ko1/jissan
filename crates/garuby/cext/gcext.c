@@ -5,10 +5,13 @@
  * same author). */
 #include <ruby.h>
 #include <ruby/re.h>
+#include <ruby/thread_native.h>
 #include <dlfcn.h>
 #include <malloc.h>
 #include <poll.h>
 #include <setjmp.h>
+#include <signal.h>
+#include <sys/socket.h>
 
 #define API __attribute__((visibility("default")))
 
@@ -118,6 +121,10 @@ struct gcx_data { const rb_data_type_t *type; void *data; RUBY_DATA_FUNC dmark, 
     X(VALUE, require, (const char *p, long n)) \
     X(void *, resolve, (const char *feature, long n, const char *symbol, long len)) \
     X(long, io, (VALUE v, int what)) \
+    X(void, io_set, (VALUE v, int what, long n)) \
+    X(void, io_set_path, (VALUE v, VALUE path)) \
+    X(VALUE, io_string, (VALUE v, int what)) \
+    X(VALUE, poll, (const VALUE *fds, long n, long usec)) \
     X(void, malloced, (long n))
 #define X(ret, name, args) ret (*name) args;
 static struct gcx_api { GCX_API(X) } const *api;
@@ -126,11 +133,89 @@ static struct gcx_api { GCX_API(X) } const *api;
 static const char api_names[] = GCX_API(X);
 #undef X
 
+/* ---- rb_io_t: copies of what IOs are (docs/cext.md 10.1) ----
+ * While Rust runs, the IO is as C wrote it; when C goes on, the copy is as the IO is.  So the functions of the table that
+ * may run Ruby are wrapped (`HOOKED`), and gcx_enter hands on what is written when an extension's function ends. */
+struct io_copy {
+    rb_io_t f;                  /* what C sees */
+    struct io_copy *prev;
+    int fd, mode, off;          /* what C was given: the differences from it are what C wrote */
+    long waiting;
+    VALUE pathv, ahead;
+};
+static __thread struct io_copy *ios;    /* of the fiber running, the innermost call's first; each lives in its call's buffers */
+static const struct gcx_api *rust;      /* the table as it is */
+
+static void
+io_out(void)
+{
+    for (struct io_copy *c = ios; c; c = c->prev) {
+        const VALUE io = c->f.self;
+        if (c->f.fd != c->fd) rust->io_set(io, 0, c->fd = c->f.fd);
+        if (c->f.mode != c->mode) { rust->io_set(io, 1, c->f.mode ^ c->mode); c->mode = c->f.mode; }
+        if (c->f.rbuf.off != c->off) { rust->io_set(io, 2, c->f.rbuf.off - c->off); c->off = c->f.rbuf.off; }
+        if (c->f.pathv != c->pathv) rust->io_set_path(io, c->pathv = c->f.pathv);
+    }
+}
+static void
+io_look(struct io_copy *c)
+{
+    const VALUE io = c->f.self;
+    c->f.fd = c->fd = (int)rust->io(io, 0);
+    c->f.mode = c->mode = (int)rust->io(io, 1);
+    c->f.wbuf.len = (int)rust->io(io, 3);
+    const long n = rust->io(io, 4);
+    if (n == c->waiting && c->f.rbuf.len == n) return;
+    c->waiting = n;
+    c->ahead = n > 0 ? rust->io_string(io, 1) : 0;
+    c->f.rbuf = (struct rb_io_internal_buffer){ .ptr = n > 0 ? rust->str_ptr(c->ahead, 0) : NULL, .len = (int)n };
+    c->off = 0;
+}
+/* the function whose copies are those after `had` ends */
+static inline void io_leave(struct io_copy *had) { if (RB_UNLIKELY(ios != NULL)) { io_out(); ios = had; } }
+static void io_in(void) { for (struct io_copy *c = ios; c; c = c->prev) io_look(c); }
+
+#define HOOKED(X) \
+    X(VALUE, send, (VALUE recv, ID id, long argc, const VALUE *argv, VALUE blk, int how), (recv, id, argc, argv, blk, how)) \
+    X(VALUE, core, (VALUE klass, VALUE recv, ID id, long argc, const VALUE *argv), (klass, recv, id, argc, argv)) \
+    X(VALUE, check_funcall, (VALUE recv, ID id, long argc, const VALUE *argv), (recv, id, argc, argv)) \
+    X(VALUE, responds, (VALUE recv, ID id, int private_too), (recv, id, private_too)) \
+    X(VALUE, yield_values, (long argc, const VALUE *argv, VALUE blk, int kw), (argc, argv, blk, kw)) \
+    X(VALUE, call_super, (long argc, const VALUE *argv, int kw), (argc, argv, kw)) \
+    X(VALUE, check_ints, (void), ()) \
+    X(VALUE, poll, (const VALUE *fds, long n, long usec), (fds, n, usec)) \
+    X(VALUE, require, (const char *p, long n), (p, n)) \
+    X(VALUE, allocate, (VALUE klass), (klass)) \
+    X(VALUE, constant_or_nil, (const char *p, long n), (p, n)) \
+    X(VALUE, define_module, (VALUE outer, ID id, VALUE super), (outer, id, super)) \
+    X(VALUE, mix, (VALUE klass, VALUE module, int prepend), (klass, module, prepend)) \
+    X(VALUE, def_method, (VALUE klass, ID id, void *f, int arity, int vis), (klass, id, f, arity, vis)) \
+    X(VALUE, undef_method, (VALUE klass, ID id), (klass, id)) \
+    X(VALUE, gvar_get, (ID id), (id)) \
+    X(VALUE, gvar_set, (ID id, VALUE v), (id, v))
+#define X(ret, name, params, args) \
+static ret hooked_##name params \
+{ \
+    if (RB_LIKELY(!ios)) return rust->name args; \
+    io_out(); \
+    ret const r = rust->name args; \
+    io_in(); \
+    return r; \
+}
+HOOKED(X)
+#undef X
+
 int
 gcx_init(const struct gcx_api *table, const char *names)
 {
+    static struct gcx_api hooked;
     if (strcmp(names, api_names) != 0) return 1;
-    api = table;
+    rust = table;
+    hooked = *table;
+#define X(ret, name, params, args) hooked.name = hooked_##name;
+    HOOKED(X)
+#undef X
+    api = &hooked;
     return 0;
 }
 
@@ -141,13 +226,14 @@ struct recursion { struct recursion *prev; VALUE (*func)(VALUE, VALUE, int); VAL
 static __thread struct gcx_jmp *top;             /* the innermost setjmp of the fiber running */
 static __thread struct recursion *recursions;    /* rb_exec_recursive's calls in it */
 
-struct gcx_fiber { struct gcx_jmp *top; struct recursion *recursions; };
+struct gcx_fiber { struct gcx_jmp *top; struct recursion *recursions; struct io_copy *ios; };
 void
 gcx_swap(struct gcx_fiber *f)
 {
-    const struct gcx_fiber now = { top, recursions };
+    const struct gcx_fiber now = { top, recursions, ios };
     top = f->top;
     recursions = f->recursions;
+    ios = f->ios;
     *f = now;
 }
 
@@ -275,12 +361,15 @@ int
 gcx_enter(void *f, int arity, int argc, VALUE *argv, VALUE self, VALUE *out)
 {
     struct gcx_jmp j;
+    struct io_copy *const had = ios;
     if (TRY(j)) {
         *out = call_fn(f, arity, argc, argv, self);
         END(j);
+        io_leave(had);
         return 0;
     }
     END(j);
+    io_leave(had);
     return 1;
 }
 
@@ -2096,14 +2185,24 @@ rb_io_print(int argc, const VALUE *argv, VALUE io)
     if (!NIL_P(end)) rb_io_write(io, end);
     return Qnil;
 }
-API VALUE rb_get_path(VALUE v) { if (RB_TYPE_P(v, T_STRING)) return v; const VALUE p = rb_check_funcall(v, rb_intern("to_path"), 0, NULL); VALUE s = UNDEF_P(p) ? v : p; return rb_string_value(&s); }
+API VALUE
+rb_get_path(VALUE v)
+{
+    const VALUE p = RB_TYPE_P(v, T_STRING) ? v : rb_check_funcall(v, rb_intern("to_path"), 0, NULL);
+    VALUE s = UNDEF_P(p) ? v : p;
+    StringValue(s);
+    rb_encoding *const e = rb_enc_get(s);
+    if (!rb_enc_asciicompat(e)) rb_raise(rb_eEncCompatError, "path name must be ASCII-compatible (%s): %"PRIsVALUE, rb_enc_name(e), rb_str_inspect(s));
+    if (memchr(RSTRING_PTR(s), 0, (size_t)RSTRING_LEN(s))) rb_raise(rb_eArgError, "path name contains null byte");
+    return s;
+}
 API int rb_cloexec_open(const char *path, int flags, mode_t mode) { return open(path, flags | O_CLOEXEC, mode); }
 API VALUE rb_file_open_str(VALUE path, const char *mode) { return SEND2(rb_cFile, "new", rb_get_path(path), rb_str_new_cstr(mode)); }
 API void rb_update_max_fd(int fd) { (void)fd; }
-API int rb_thread_wait_fd(int fd) { struct pollfd p = { fd, POLLIN, 0 }; return poll(&p, 1, -1) > 0; }
-API int rb_thread_fd_writable(int fd) { struct pollfd p = { fd, POLLOUT, 0 }; return poll(&p, 1, -1) > 0; }
+API int rb_thread_wait_fd(int fd) { return rb_wait_for_single_fd(fd, RB_WAITFD_IN, NULL); }
+API int rb_thread_fd_writable(int fd) { return rb_wait_for_single_fd(fd, RB_WAITFD_OUT, NULL); }
 /* (one thread runs Ruby: the function is just called; docs/cext.md 7) */
-API void *rb_thread_call_without_gvl(void *(*f)(void *), void *p, rb_unblock_function_t *ubf, void *q) { (void)ubf; (void)q; void *const r = f(p); rb_thread_check_ints(); return r; }
+API void *rb_thread_call_without_gvl(void *(*f)(void *), void *p, rb_unblock_function_t *ubf, void *q) { (void)ubf; (void)q; void *const r = f(p); const int e = errno; rb_thread_check_ints(); errno = e; return r; }
 API void *rb_thread_call_without_gvl2(void *(*f)(void *), void *p, rb_unblock_function_t *ubf, void *q) { (void)ubf; (void)q; return f(p); }
 API void *rb_nogvl(void *(*f)(void *), void *p, rb_unblock_function_t *ubf, void *q, int flags) {
     (void)ubf; (void)q;
@@ -2137,19 +2236,52 @@ API void rb_ractor_local_storage_value_set(rb_ractor_local_key_t k, VALUE v) { k
 
 /* An IO by its descriptor: the parts of rb_io_t that extensions which hand a socket to a C library look at. */
 API int rb_io_descriptor(VALUE io) { const long fd = api->io(io, 0); return fd >= 0 ? (int)fd : NUM2INT(SEND0(io, "fileno")); }     /* (that raises) */
+static struct io_copy *
+io_copy(VALUE io)
+{
+    struct io_copy *c = ios;
+    while (c && c->f.self != io) c = c->prev;
+    if (c) { io_out(); io_look(c); return c; }
+    c = api->buffer_new(sizeof *c);     /* (as long as the call; it names `io` and the Strings) */
+    c->f.self = io;
+    c->f.pathv = c->pathv = rust->io_string(io, 0);
+    io_look(c);
+    c->prev = ios;
+    return ios = c;
+}
 API rb_io_t *
 rb_io_get_fptr(VALUE io)
 {
-    rb_io_t *const f = api->buffer_new(sizeof *f);     /* (as long as the call; it names `io`) */
-    f->fd = rb_io_descriptor(io);
+    const long state = rust->io(io, 5);
+    if (state > 0) return &io_copy(io)->f;
+    if (state == 0) return NULL;
+    /* (no IO, but what has a descriptor: nothing C writes in it is anybody's) */
+    const int fd = rb_io_descriptor(io);
+    rb_io_t *const f = api->buffer_new(sizeof *f);
     f->self = io;
-    const long mode = api->io(io, 1);
-    f->mode = mode >= 0 ? (int)mode : FMODE_READWRITE;
-    f->pathv = rb_io_path(io);
+    f->fd = fd;
+    f->mode = FMODE_READWRITE;
+    f->pathv = Qnil;
     return f;
 }
+API rb_io_t *
+rb_io_make_open_file(VALUE io)
+{
+    const long state = api->io(io, 5);
+    if (state < 0) rb_raise(rb_eTypeError, "wrong argument type %s (expected File)", rb_obj_classname(io));
+    if (state > 0) rb_io_close(io);
+    io_out();
+    api->io_set(io, 3, 0);
+    struct io_copy *const c = io_copy(io);
+    c->f.pathv = c->pathv = Qnil;
+    return &c->f;
+}
 API VALUE rb_io_taint_check(VALUE io) { rb_check_frozen(io); return io; }
-API void rb_io_check_closed(rb_io_t *f) { if (f->fd < 0) rb_raise(rb_eIOError, "closed stream"); }
+API void rb_io_check_initialized(rb_io_t *f) { if (!f) rb_raise(rb_eIOError, "uninitialized stream"); }
+API void rb_io_check_closed(rb_io_t *f) { rb_io_check_initialized(f); if (f->fd < 0) { rb_thread_check_ints(); rb_raise(rb_eIOError, "closed stream"); } }
+API void rb_io_synchronized(rb_io_t *f) { rb_io_check_initialized(f); f->mode |= FMODE_SYNC; }
+API VALUE rb_io_ascii8bit_binmode(VALUE io) { return CORE0(rb_cIO, io, "binmode"); }
+API int rb_io_mode(VALUE io) { rb_io_t *f; GetOpenFile(io, f); return f->mode; }
 API void rb_io_check_readable(rb_io_t *f) { rb_io_check_closed(f); if (!(f->mode & FMODE_READABLE)) rb_raise(rb_eIOError, "not opened for reading"); }
 API void rb_io_check_writable(rb_io_t *f) { rb_io_check_closed(f); if (!(f->mode & FMODE_WRITABLE)) rb_raise(rb_eIOError, "not opened for writing"); }
 API void rb_io_set_nonblock(rb_io_t *f) { const int fl = fcntl(f->fd, F_GETFL); if (fl >= 0 && !(fl & O_NONBLOCK)) (void)fcntl(f->fd, F_SETFL, fl | O_NONBLOCK); }
@@ -2164,27 +2296,19 @@ static VALUE set_last_line(VALUE s) { rb_gv_set("$_", s); return Qnil; }
 API VALUE rb_io_gets(VALUE io) { return rb_ensure(gets_line, io, set_last_line, rb_gv_get("$_")); }
 API int rb_io_read_pending(rb_io_t *f) { const long n = api->io(f->self, 2); return n > 0 ? (int)n : 0; }
 API void rb_lastline_set(VALUE s) { rb_gv_set("$_", s); }
-struct open_io { VALUE klass; int fd, mode; VALUE path; };
-static VALUE
-open_io(VALUE p)
-{
-    const struct open_io *const o = (const struct open_io *)p;
-    const VALUE h = rb_hash_new(), a[3] = { INT2FIX(o->fd), rb_str_new_cstr((o->mode & FMODE_READWRITE) == FMODE_READWRITE ? "r+" : o->mode & FMODE_WRITABLE ? "w" : "r"), h };
-    if (!NIL_P(o->path)) rb_hash_aset(h, SYMBOL("path"), o->path);
-    int n = 3;
-    const int kw = kw_args(&n, a, 1);
-    return ck(api->send(o->klass, NAME("for_fd"), n, a, 0, kw));
-}
-/* the descriptor is the object's, or closed */
+API int rb_io_oflags_fmode(int o) { static const int m[4] = { FMODE_READABLE, FMODE_WRITABLE, FMODE_READWRITE, 0 }; return m[o & O_ACCMODE] | (o & O_APPEND ? FMODE_APPEND : 0); }
+API VALUE rb_io_fdopen(int fd, int flags, const char *path) { return rb_io_open_descriptor(path && strcmp(path, "-") ? rb_cFile : rb_cIO, fd, rb_io_oflags_fmode(flags), path ? rb_str_new_cstr(path) : Qnil, Qnil, NULL); }
+/* (as CRuby: no method is called, and whether the descriptor can do that is not asked) */
 API VALUE
 rb_io_open_descriptor(VALUE klass, int fd, int mode, VALUE path, VALUE timeout, struct rb_io_encoding *encoding)
 {
     (void)encoding;
-    const struct open_io o = { klass, fd, mode, path };
-    int state = 0;
-    const VALUE io = rb_protect(open_io, (VALUE)&o, &state);
-    if (state) { close(fd); rb_jump_tag(state); }
-    if (mode & FMODE_SYNC) SEND1(io, "sync=", Qtrue);
+    const VALUE io = rb_obj_alloc(klass);
+    rb_io_t *const f = rb_io_make_open_file(io);
+    f->fd = fd;
+    f->mode = mode;
+    f->pathv = path;
+    if (mode & FMODE_BINMODE) rb_io_ascii8bit_binmode(io); else io_out();
     if (!NIL_P(timeout)) SEND1(io, "timeout=", timeout);
     return io;
 }
@@ -2264,9 +2388,227 @@ rb_io_wait(VALUE io, VALUE events, VALUE timeout)
 API VALUE
 rb_io_maybe_wait(int error, VALUE io, VALUE events, VALUE timeout)
 {
-    if (error == EAGAIN || error == EWOULDBLOCK || error == EINTR) return rb_io_wait(io, events, timeout);
-    rb_syserr_fail(error, NULL);
+    rb_io_check_closed(rb_io_get_fptr(io));
+    if (error == EINTR) { rb_thread_check_ints(); return events; }
+    if (error != EAGAIN) return Qnil;
+    const VALUE r = rb_io_wait(io, events, timeout);
+    errno = error;
+    return r;
 }
+static int
+maybe_wait(int error, VALUE io, int events, VALUE timeout, const char *what)
+{
+    const VALUE r = rb_io_maybe_wait(error, io, INT2FIX(events), timeout);
+    if (r == Qfalse) rb_raise(rb_eIOTimeoutError, "Timed out waiting for IO to become %s!", what);
+    return RTEST(r) ? NUM2INT(r) : 0;
+}
+API int rb_io_maybe_wait_readable(int error, VALUE io, VALUE timeout) { return maybe_wait(error, io, RUBY_IO_READABLE, timeout, "readable"); }
+API int rb_io_maybe_wait_writable(int error, VALUE io, VALUE timeout) { return maybe_wait(error, io, RUBY_IO_WRITABLE, timeout, "writable"); }
+
+API void rb_str_make_heap(VALUE s) { rb_str_modify(s); }     /* (RSTRING_PTR moves it to where it stays) */
+API VALUE rb_str_no_gvl_safe_acquire(VALUE s) { return rb_str_new_frozen(s); }
+API void rb_str_no_gvl_safe_release(VALUE s, VALUE tmp) { (void)s; (void)tmp; }
+
+API VALUE rb_str_dump(VALUE s) { return CORE0(rb_cString, s, "dump"); }
+API VALUE
+rb_check_to_integer(VALUE v, const char *method)
+{
+    if (RB_INTEGER_TYPE_P(v)) return v;
+    const VALUE r = rb_check_funcall(v, rb_intern(method), 0, NULL);
+    return !UNDEF_P(r) && RB_INTEGER_TYPE_P(r) ? r : Qnil;
+}
+
+/* By descriptors: an Array of what poll(2) says of each, or nil when the time is over. */
+static VALUE
+wait_fds(const VALUE *fds, long n, const struct timeval *time)
+{
+    return ck(api->poll(fds, n, time ? (long)time->tv_sec * 1000000 + time->tv_usec : -1));
+}
+#define IS_IN  (POLLRDNORM | POLLRDBAND | POLLIN | POLLHUP | POLLERR)
+#define IS_OUT (POLLWRBAND | POLLWRNORM | POLLOUT | POLLERR)
+API int
+rb_wait_for_single_fd(int fd, int events, struct timeval *timeout)
+{
+    const VALUE p[2] = { INT2FIX(fd), INT2FIX(events) };      /* (RB_WAITFD_* are POLLIN, POLLPRI, POLLOUT) */
+    const VALUE got = wait_fds(p, 1, timeout);
+    if (NIL_P(got)) return 0;
+    const int r = FIX2INT(rb_ary_entry(got, 0));
+    if (r & POLLNVAL) { errno = EBADF; return -1; }
+    return ((r & IS_IN ? RB_WAITFD_IN : 0) | (r & IS_OUT ? RB_WAITFD_OUT : 0) | (r & POLLPRI ? RB_WAITFD_PRI : 0)) & (events | (r & POLLERR ? RB_WAITFD_IN | RB_WAITFD_OUT : 0));
+}
+static int
+wait_fd(int fd, int events)
+{
+    const int e = errno;
+    if (fd < 0) { rb_thread_check_ints(); rb_raise(rb_eIOError, "closed stream"); }
+    if (e == EINTR) rb_thread_check_ints();
+    else if (e == EAGAIN) rb_wait_for_single_fd(fd, events, NULL);
+    else return 0;
+    return 1;
+}
+API int rb_io_wait_readable(int fd) { return wait_fd(fd, RB_WAITFD_IN); }
+API int rb_io_wait_writable(int fd) { return wait_fd(fd, RB_WAITFD_OUT); }
+
+/* rb_fdset_t: fd_set of any size */
+static size_t fd_bytes(int max) { const size_t n = (size_t)(max + NFDBITS - 1) / NFDBITS * sizeof(fd_mask); return n < sizeof(fd_set) ? sizeof(fd_set) : n; }
+API void rb_fd_init(rb_fdset_t *s) { s->maxfd = 0; s->fdset = ruby_xcalloc(1, sizeof(fd_set)); }
+API void rb_fd_term(rb_fdset_t *s) { ruby_xfree(s->fdset); s->maxfd = 0; s->fdset = NULL; }
+API void rb_fd_zero(rb_fdset_t *s) { if (s->fdset) memset(s->fdset, 0, fd_bytes(s->maxfd)); }
+API void
+rb_fd_set(int fd, rb_fdset_t *s)
+{
+    const size_t had = fd_bytes(s->maxfd), need = fd_bytes(fd + 1);
+    if (need > had) { s->fdset = ruby_xrealloc(s->fdset, need); memset((char *)s->fdset + had, 0, need - had); }
+    if (fd >= s->maxfd) s->maxfd = fd + 1;
+    ((fd_mask *)s->fdset)[fd / NFDBITS] |= (fd_mask)(1UL << fd % NFDBITS);
+}
+API void rb_fd_clr(int fd, rb_fdset_t *s) { if (fd < s->maxfd) ((fd_mask *)s->fdset)[fd / NFDBITS] &= (fd_mask)~(1UL << fd % NFDBITS); }
+API int rb_fd_isset(int fd, const rb_fdset_t *s) { return fd < s->maxfd && (((const fd_mask *)s->fdset)[fd / NFDBITS] >> fd % NFDBITS & 1); }
+API void rb_fd_dup(rb_fdset_t *to, const rb_fdset_t *from) { const size_t n = fd_bytes(from->maxfd); to->fdset = ruby_xrealloc(to->fdset, n); memcpy(to->fdset, from->fdset, n); to->maxfd = from->maxfd; }
+API int
+rb_thread_fd_select(int max, rb_fdset_t *rs, rb_fdset_t *ws, rb_fdset_t *es, struct timeval *timeout)
+{
+    VALUE tmp = 0;
+    VALUE *const p = ALLOCV_N(VALUE, tmp, 2 * (size_t)(max > 0 ? max : 1));
+    long n = 0;
+    for (int fd = 0; fd < max; fd++) {
+        const int ev = (rs && rb_fd_isset(fd, rs) ? POLLIN : 0) | (ws && rb_fd_isset(fd, ws) ? POLLOUT : 0) | (es && rb_fd_isset(fd, es) ? POLLPRI : 0);
+        if (ev) { p[2 * n] = INT2FIX(fd); p[2 * n + 1] = INT2FIX(ev); n++; }
+    }
+    const VALUE got = wait_fds(p, n, timeout);
+    for (long i = 0; !NIL_P(got) && i < n; i++) if (FIX2INT(rb_ary_entry(got, i)) & POLLNVAL) { ALLOCV_END(tmp); errno = EBADF; return -1; }
+    if (rs) rb_fd_zero(rs);
+    if (ws) rb_fd_zero(ws);
+    if (es) rb_fd_zero(es);
+    int found = 0;
+    for (long i = 0; !NIL_P(got) && i < n; i++) {
+        const int fd = FIX2INT(p[2 * i]), ev = FIX2INT(p[2 * i + 1]), r = FIX2INT(rb_ary_entry(got, i));
+        if (ev & POLLIN && r & IS_IN) { rb_fd_set(fd, rs); found++; }
+        if (ev & POLLOUT && r & IS_OUT) { rb_fd_set(fd, ws); found++; }
+        if (ev & POLLPRI && r & POLLPRI) { rb_fd_set(fd, es); found++; }
+    }
+    ALLOCV_END(tmp);
+    return found;
+}
+
+/* (a socket of the extension's does not block: EAGAIN, and it waits with the functions above) */
+API VALUE
+rb_io_blocking_region(rb_io_t *f, rb_blocking_function_t *func, void *arg)
+{
+    (void)f;
+    rb_thread_check_ints();
+    errno = 0;
+    const VALUE r = (VALUE)func(arg);
+    const int e = errno;
+    rb_thread_check_ints();
+    if (e == ETIMEDOUT) rb_raise(rb_eIOTimeoutError, "Blocking operation timed out!");
+    errno = e;
+    return r;
+}
+API int rb_gc_for_fd(int e) { if (e != EMFILE && e != ENFILE && e != ENOMEM) return 0; rb_gc(); return 1; }
+API void
+rb_maygvl_fd_fix_cloexec(int fd)
+{
+    const int had = fcntl(fd, F_GETFD), want = fd <= 2 ? had & ~FD_CLOEXEC : had | FD_CLOEXEC;
+    if (had < 0 || (had != want && fcntl(fd, F_SETFD, want) != 0)) rb_bug("rb_maygvl_fd_fix_cloexec: fcntl(%d) failed: %s", fd, strerror(errno));
+}
+API void rb_fd_fix_cloexec(int fd) { rb_maygvl_fd_fix_cloexec(fd); }
+API int rb_reserved_fd_p(int fd) { (void)fd; return 0; }
+
+API void
+rb_readwrite_syserr_fail(enum rb_io_wait_readwrite waiting, int n, const char *msg)
+{
+    const VALUE m = msg ? rb_str_new_cstr(msg) : Qnil;
+    const int w = waiting == RB_IO_WAIT_WRITABLE;
+    if (n == EAGAIN || n == EINPROGRESS) {
+        const char *const c = n == EAGAIN ? w ? "IO::EAGAINWaitWritable" : "IO::EAGAINWaitReadable" : w ? "IO::EINPROGRESSWaitWritable" : "IO::EINPROGRESSWaitReadable";
+        rb_exc_raise(rb_class_new_instance(1, &m, rb_path2class(c)));
+    }
+    const VALUE e = rb_syserr_new_str(n, m);
+    rb_extend_object(e, w ? rb_mWaitWritable : rb_mWaitReadable);
+    rb_exc_raise(e);
+}
+API void rb_readwrite_sys_fail(enum rb_io_wait_readwrite waiting, const char *msg) { rb_readwrite_syserr_fail(waiting, errno, msg); }
+API void rb_syserr_fail_path_in(const char *func, int n, VALUE path) { rb_exc_raise(SEND3(rb_eSystemCallError, "new", path ? path : Qnil, INT2FIX(n), rb_str_new_cstr(func))); }
+API void rb_sys_fail_path_in(const char *func, VALUE path) { rb_syserr_fail_path_in(func, errno, path); }
+
+/* what ext/socket calls in place of the system's (ruby/garuby_socket.h) */
+static int blocks(int fd) { const int e = errno, f = fcntl(fd, F_GETFL); errno = e; return f >= 0 && !(f & O_NONBLOCK); }
+API int
+rb_gcx_accept4(int fd, struct sockaddr *addr, socklen_t *len, int flags)
+{
+    struct pollfd p = { fd, POLLIN, 0 };
+    if (blocks(fd) && poll(&p, 1, 0) == 0) { errno = EAGAIN; return -1; }
+    return accept4(fd, addr, len, flags);
+}
+API ssize_t rb_gcx_recvfrom(int fd, void *buf, size_t n, int flags, struct sockaddr *from, socklen_t *len) { return recvfrom(fd, buf, n, flags | MSG_DONTWAIT, from, len); }
+API ssize_t rb_gcx_recvmsg(int fd, struct msghdr *msg, int flags) { return recvmsg(fd, msg, flags | MSG_DONTWAIT); }
+API ssize_t rb_gcx_sendto(int fd, const void *buf, size_t n, int flags, const struct sockaddr *to, socklen_t len) { return sendto(fd, buf, n, flags | MSG_DONTWAIT, to, len); }
+API ssize_t rb_gcx_sendmsg(int fd, const struct msghdr *msg, int flags) { return sendmsg(fd, msg, flags | MSG_DONTWAIT); }
+API ssize_t
+rb_gcx_send(int fd, const void *buf, size_t n, int flags)
+{
+    const int all = !(flags & MSG_DONTWAIT) && blocks(fd);
+    size_t done = 0;
+    for (;;) {
+        const ssize_t r = send(fd, (const char *)buf + done, n - done, flags | MSG_DONTWAIT);
+        if (r >= 0) done += (size_t)r;
+        /* (one that blocks sends all of it) */
+        if (!all || done >= n || (r < 0 && (done == 0 || errno != EAGAIN))) return done > 0 || r >= 0 ? (ssize_t)done : -1;
+        if (r < 0) rb_wait_for_single_fd(fd, RB_WAITFD_OUT, NULL);
+    }
+}
+API int
+rb_gcx_pthread_create(pthread_t *thread, const pthread_attr_t *attr, void *(*f)(void *), void *arg)
+{
+    sigset_t all, old;
+    sigfillset(&all);
+    pthread_sigmask(SIG_SETMASK, &all, &old);
+    const int r = pthread_create(thread, attr, f, arg);
+    pthread_sigmask(SIG_SETMASK, &old, NULL);
+    return r;
+}
+
+/* ruby/thread_native.h */
+static void native_ck(const char *what, int r) { if (r) { fprintf(stderr, "garuby: %s: %s\n", what, strerror(r)); abort(); } }
+API rb_nativethread_id_t rb_nativethread_self(void) { return pthread_self(); }
+API void rb_nativethread_lock_initialize(rb_nativethread_lock_t *l) { native_ck("pthread_mutex_init", pthread_mutex_init(l, NULL)); }
+API void rb_nativethread_lock_destroy(rb_nativethread_lock_t *l) { native_ck("pthread_mutex_destroy", pthread_mutex_destroy(l)); }
+API void rb_nativethread_lock_lock(rb_nativethread_lock_t *l) { native_ck("pthread_mutex_lock", pthread_mutex_lock(l)); }
+API void rb_nativethread_lock_unlock(rb_nativethread_lock_t *l) { native_ck("pthread_mutex_unlock", pthread_mutex_unlock(l)); }
+API int rb_native_mutex_trylock(rb_nativethread_lock_t *l) { const int r = pthread_mutex_trylock(l); if (r != EBUSY) native_ck("pthread_mutex_trylock", r); return r; }
+API void
+rb_native_cond_initialize(rb_nativethread_cond_t *c)
+{
+    pthread_condattr_t a;
+    native_ck("pthread_condattr_init", pthread_condattr_init(&a));
+    native_ck("pthread_condattr_setclock", pthread_condattr_setclock(&a, CLOCK_MONOTONIC));
+    native_ck("pthread_cond_init", pthread_cond_init(c, &a));
+    pthread_condattr_destroy(&a);
+}
+API void rb_native_cond_destroy(rb_nativethread_cond_t *c) { native_ck("pthread_cond_destroy", pthread_cond_destroy(c)); }
+API void rb_native_cond_signal(rb_nativethread_cond_t *c) { native_ck("pthread_cond_signal", pthread_cond_signal(c)); }
+API void rb_native_cond_broadcast(rb_nativethread_cond_t *c) { native_ck("pthread_cond_broadcast", pthread_cond_broadcast(c)); }
+API void rb_native_cond_wait(rb_nativethread_cond_t *c, rb_nativethread_lock_t *l) { native_ck("pthread_cond_wait", pthread_cond_wait(c, l)); }
+API void
+rb_native_cond_timedwait(rb_nativethread_cond_t *c, rb_nativethread_lock_t *l, unsigned long msec)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    t.tv_sec += (time_t)(msec / 1000);
+    t.tv_nsec += (long)(msec % 1000) * 1000000;
+    if (t.tv_nsec >= 1000000000) { t.tv_sec++; t.tv_nsec -= 1000000000; }
+    int r;
+    do r = pthread_cond_timedwait(c, l, &t); while (r == EINTR);
+    if (r != ETIMEDOUT) native_ck("pthread_cond_timedwait", r);
+}
+/* (garuby forks only to exec: nothing of such a thread is seen in a child) */
+API void *rb_thread_prevent_fork(void *(*f)(void *), void *p) { return f(p); }
+/* (it is joinable, and nobody has its id: CRuby joins it from the next one) */
+API void rb_thread_register_exiting(void) { pthread_detach(pthread_self()); }
+
+API VALUE rb_fiber_scheduler_current(void) { return Qnil; }
+API VALUE rb_fiber_scheduler_address_resolve(VALUE scheduler, VALUE host) { (void)scheduler; (void)host; return Qundef; }
 
 /* ---- st_table: entries in order, and an index of entry numbers + 1 by linear probing.  A
  * deleted entry stays until the table grows, so a callback of st_foreach may insert. ---- */

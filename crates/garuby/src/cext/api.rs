@@ -790,6 +790,30 @@ api! {
         let vm = ffi::vm();
         crate::io::for_c(vm, value(vm, w), what).unwrap_or(-2)
     }
+    // What C wrote in its copy of an IO: `io::from_c`.
+    fn io_set(w: Word, what: i32, n: i64) {
+        let vm = ffi::vm();
+        let v = value(vm, w);
+        crate::io::from_c(vm, v, what, n);
+    }
+    fn io_set_path(w: Word, path: Word) {
+        let vm = ffi::vm();
+        let p = vm.string_bytes(value(vm, path)).map(<[u8]>::to_vec);
+        let v = value(vm, w);
+        crate::io::set_path_from_c(vm, v, p);
+    }
+    // 0: the path (or nil), 1: what is read ahead.
+    fn io_string(w: Word, what: i32) -> Word {
+        let vm = ffi::vm();
+        let v = value(vm, w);
+        let s = crate::io::string_for_c(vm, v, what);
+        word(vm, s)
+    }
+    // Waits for `n` pairs (descriptor, events), for at most `usec` (-1: for ever): an Array of what is there, or nil.
+    fn poll(p: Words, n: i64, usec: i64) -> Word {
+        let fds = ffi::words(p, 2 * n).chunks(2).map(|p| crate::signal_os::PollFd::new(Value::from_raw(p[0]).as_fixnum() as i32, Value::from_raw(p[1]).as_fixnum() as i16)).collect();
+        may_raise(|vm, a| crate::io::poll_for_c(vm, fds, usec, a.top()))
+    }
 
     // `n` bytes more from malloc for extensions.  Not a GC point.
     fn malloced(n: i64) {
