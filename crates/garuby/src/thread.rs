@@ -350,6 +350,7 @@ impl Vm<'_> {
             }
             if came {
                 // (a tick, or a signal that is to wait: the pump would not sleep)
+                // (the order is copied in handover.rs `every_order_shows_the_tick`: change both)
                 interrupt::disarm(&self.ints, &self.redefined);
                 self.threads.forget_tick();
                 // (a signal may have come since it was looked for)
@@ -514,6 +515,7 @@ impl Vm<'_> {
     #[cold]
     #[inline(never)]
     pub(super) fn thread_ints(&mut self, blocking: bool) -> Result<()> {
+        // (the order is copied in handover.rs `every_order_shows_the_tick`: change both)
         let tick = self.threads.forget_tick();
         // (a tick that only tries again: the descriptors were looked at just now, or a real one came with it)
         let again = std::mem::take(&mut self.threads.again);

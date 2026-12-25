@@ -64,6 +64,7 @@ impl Vm<'_> {
         if !interrupt::came() && !(blocking && self.int_waits()) && !self.threads.stressed() {
             return Ok(());
         }
+        // (the order from here to the end of `thread_ints` is copied in handover.rs `every_order_shows_the_tick`: change both)
         interrupt::disarm(&self.ints, &self.redefined);
         if crate::watch::asked() {
             self.watch_stop("asked by the timer's thread");

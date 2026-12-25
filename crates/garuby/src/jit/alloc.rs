@@ -67,6 +67,9 @@ impl Vm<'_> {
         match self.send_lookup(class, INITIALIZE)? {
             Method::Builtin(_, 0, ClassId::BASIC_OBJECT, INITIALIZE) if self.sites[site as usize].args.len == 0 => Some((Callee { func: 0, owner: 0, mid: 0, name, cref: 0, frame: 1, class: c.class.0, cell: 0, site, pc: pc as u32, dst: 0, desc: 0, full: false, guard: RecvGuard::Class, alloc: alloc(false), block: crate::jit::kassan::BlockUse::None }, None)),
             Method::Func(id, owner, mid, cref) => {
+                if self.codes[id.0 as usize].is_deferred() {
+                    let _ = self.compile_deferred(id);
+                }
                 let callee = &self.codes[id.0 as usize];
                 let frame = callee.nregs + callee.nenv;
                 if frame as usize > SMALL_FRAME {

@@ -152,7 +152,7 @@ Switches that make rare paths common: `GARUBY_GC_STRESS=1` (collect at every all
 | [design.md](docs/design.md) | the design as a whole, and what was decided since (Japanese) |
 | [current_goals.md](docs/current_goals.md), [todo.md](docs/todo.md), [done.md](docs/done.md) | what comes next, open issues, finished work (Japanese) |
 | [bassan.html](docs/bassan.html) | the BASSAN instructions (also at https://claude.ai/artifact/AvPkGzbZbzpiRVoGPetK3T: update it when they change) |
-| [frames.md](docs/frames.md), [ivar.md](docs/ivar.md), [eval.md](docs/eval.md), [require.md](docs/require.md) | the interpreter: control frames and Fibers, shapes and inline caches, `eval` and Binding, `require` |
+| [frames.md](docs/frames.md), [ivar.md](docs/ivar.md), [eval.md](docs/eval.md), [require.md](docs/require.md), [lazy-compile.md](docs/lazy-compile.md) | the interpreter: control frames and Fibers, shapes and inline caches, `eval` and Binding, `require`, methods compiled at their first call |
 | [gc.md](docs/gc.md), [heap2.md](docs/heap2.md) | the heap and the collector as they are; how the layout was chosen |
 | [jit.md](docs/jit.md), [jit-opt.md](docs/jit-opt.md), [jit-inline.md](docs/jit-inline.md) | the JIT: design and as built; the optimizer; the design of inlining |
 | [optimizations.md](docs/optimizations.md) | the JIT's optimizations by level, with their effect, and the candidates (Japanese) |

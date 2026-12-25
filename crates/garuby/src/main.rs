@@ -80,22 +80,23 @@ fn main() {
     let run = move || {
         let file = file_name;
         let opts = prism::ParseOpts { filepath: file.as_bytes(), line: 1, scopes: vec![], main_script: true, frozen_string_literal: 0, encoding: b"" };
-        let pr = prism::parse(&src, &opts);
+        let mut st = compile::CompileState::new(opt);
+        st.jit = jit.on;
+        st.eager |= dump || dump_code;
+        let pr = prism::parse_within(&src, &opts, 0, !st.eager).expect("no limit of the stack");
         if let Some(e) = pr.errors.first() {
             die(&format!("{file}:{}: {} (SyntaxError)", pr.line_of(e.loc.start), e.msg));
         }
         let prelude_opts = prism::ParseOpts { filepath: b"<internal:prelude>", line: 1, scopes: vec![], main_script: false, frozen_string_literal: 0, encoding: b"" };
-        let prelude_pr = prism::parse(include_bytes!("prelude.rb"), &prelude_opts);
+        let prelude_pr = prism::parse_within(include_bytes!("prelude.rb"), &prelude_opts, 0, !st.eager).expect("no limit of the stack");
         if let Some(e) = prelude_pr.errors.first() {
             panic!("<internal:prelude>:{}: {}", prelude_pr.line_of(e.loc.start), e.msg);
         }
-        let mut st = compile::CompileState::new(opt);
-        st.jit = jit.on;
-        let prelude = match compile::compile_unit(&mut st, &prelude_pr, compile::PRELUDE, "<internal:prelude>", "<main>") {
+        let prelude = match compile::compile_unit(&mut st, prelude_pr, compile::PRELUDE, "<internal:prelude>", "<main>") {
             Ok(u) => u,
             Err(e) => panic!("<internal:prelude>:{}: {}", e.line, e.msg),
         };
-        let script = match compile::compile_unit(&mut st, &pr, compile::SCRIPT, &file, "<main>") {
+        let script = match compile::compile_unit(&mut st, pr, compile::SCRIPT, &file, "<main>") {
             Ok(u) => u,
             Err(e) => die(&format!("{file}:{}: {}", e.line, e.msg)),
         };

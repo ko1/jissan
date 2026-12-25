@@ -27,6 +27,7 @@ module JitFuzz
       return KwMix.generate(seed) if seed % 25 == 14
       return ImmMix.generate(seed) if seed % 25 == 5
       return RegexpMix.generate(seed) if seed % 25 == 10
+      return DefMix.generate(seed) if seed % 25 == 1
       r.pct(PCT) ? new(seed, r).generate : nil
     end
 

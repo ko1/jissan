@@ -170,6 +170,7 @@ impl Vm<'_> {
         while let Some(w) = self.weak.as_mut().filter(|w| w.is_due()) {
             let (f, id) = w.due.pop_front().expect("one is due");
             w.running = true;
+            // (as before a handler: handover.rs `every_order_shows_the_tick`)
             crate::interrupt::show_tick();
             let r = self.finalizing(|vm| vm.run_finalizer(f, id, top));
             self.weak().running = false;

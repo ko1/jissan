@@ -140,6 +140,9 @@ st_rbcheck() {
     # does each variable keep its object (crates/garuby/src/locals.rs)
     echo "$G $f GARUBY_CHECK_LOCALS=1 GARUBY_GC_THRESHOLD_MIN=4096"
     echo "$G $f GARUBY_CHECK_LOCALS=1 GARUBY_GC_STRESS=7"
+    # the bodies of methods compiled when they are read (docs/lazy-compile.md)
+    echo "$G $f GARUBY_EAGER_COMPILE=1"
+    echo "$G $f GARUBY_EAGER_COMPILE=1 GARUBY_JIT=1 GARUBY_JIT_CHECK=1 GARUBY_JIT_THRESHOLD=1"
   done | run_rb "$D/out/rbcheck.txt"
 }
 st_gcbuild() {

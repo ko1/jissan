@@ -87,6 +87,9 @@ mod tests {
     use super::*;
     use std::collections::{HashMap, VecDeque};
 
+    // The steps of the VM are copied from `Vm::ints_at` (signals.rs), `Vm::thread_ints` and `Vm::thread_next` (thread.rs) and
+    // `Vm::run_finalizers` (weak.rs), which name this test.
+
     /// What the interpreter's thread does next.  `bool`: in the handler of a signal (or a finalizer), which may never return.
     #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
     enum Vm {
