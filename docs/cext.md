@@ -255,7 +255,7 @@ railsbench は、これらを使い、正規表現・Thread・IO などを当て
 | etc・io/nonblock | CRuby と全部一致 |
 | zlib（deflate / inflate・crc・gzip・自作の object を IO に） | 一致。違いは EUC-JP の変換（garuby に無い）と、File を開く 5 行（いまの IO に無い。branch io2 と合わせると一致） |
 | io/console（端末なし・`script` の端末） | 一致。違いは `isatty`（io2 と合わせると一致）と `StringIO#getch` / `getpass`（garuby の StringIO に `generic_readable` が無い） |
-| nokogiri 1.19.7（libxml2 2.13.9・libxslt 1.1.43。XML・HTML4・HTML5・CSS・XPath と Ruby の関数・書き換え・Builder・SAX・push・Reader・DTD・Schema・RelaxNG・XSLT・encoding） | 本物の正規表現（branch re1）と mix の hook（branch rails1c）を合わせた木で、CRuby と 208 行全部一致。いまの master では試験の側の骨組み（`stub/gem.rb`）で補い、CSS の 4 行だけ違う |
+| nokogiri 1.19.7（libxml2 2.13.9・libxslt 1.1.43。XML・HTML4・HTML5・CSS・XPath と Ruby の関数・書き換え・Builder・SAX・push・Reader・DTD・Schema・RelaxNG・XSLT・encoding） | 本物の正規表現（branch re1）を合わせた木で、CRuby と 208 行全部一致。いまの master では試験の側の骨組み（`stub/gem.rb`）で補い、CSS の 4 行だけ違う |
 
 gumbo（HTML5）の library は 1.19.4 の gem の source から作った（1.19.7 は platform つきの gem しか手元に無く、source が入っていない）。CRuby の側も同じ library で build して比べている。
 railsbench の `shimgate` は、骨組み 5 つ（etc・zlib・io/console・io/nonblock・nokogiri）を 1 つずつ外しても、全部外しても（`explore/shim-cext3.rb`）、素と `GARUBY_JIT=1` で 5,663 行が一致（cext3 + rails1c + re1 を試しに合わせた木）。拡張の骨組みで残るのは socket だけ。

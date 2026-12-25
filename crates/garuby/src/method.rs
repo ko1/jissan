@@ -9,7 +9,7 @@ use crate::heap::MethodData;
 use crate::insn::intern;
 use crate::insn::Sym;
 use crate::value::{ClassId, Kind, Value};
-use crate::vm::{Args, Builtin, Method, Missing, NO_BLOCK, Result, Visibility, Vm, err};
+use crate::vm::{Args, Builtin, Method, Missing, NO_BLOCK, Result, Visibility, Vm, err, err_named};
 
 pub fn define(vm: &mut Vm) {
     vm.def(ClassId::KERNEL, "method", 1, |vm, a| {
@@ -32,7 +32,7 @@ pub fn define(vm: &mut Vm) {
         Ok(vm.new_method(ClassId::METHOD, data))
     });
 
-    vm.def(ClassId::MODULE, "instance_method", 1, |vm, a| {
+    const INSTANCE_METHOD: Builtin = |vm, a| {
         let mid = vm.name_arg(&a, 0)?;
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
         if vm.lookup_entry(c, mid).is_none() {
@@ -44,6 +44,20 @@ pub fn define(vm: &mut Vm) {
         let Some((entry, _, owner)) = found else { return undefined(vm, Value::class(c), mid, true) };
         let data = MethodData { recv: Value::UNDEF, entry, owner, mid, from: c, at: vm.first_place(c, owner) };
         Ok(vm.new_method(ClassId::UNBOUND_METHOD, data))
+    };
+    vm.def(ClassId::MODULE, "instance_method", 1, INSTANCE_METHOD);
+    vm.def(ClassId::MODULE, "public_instance_method", 1, |vm, a| {
+        let mid = vm.name_arg_conv(&a, 0)?;
+        vm.set_arg(&a, 0, Value::symbol(mid));
+        let m = INSTANCE_METHOD(vm, a)?;
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        let vis = match vm.lookup_entry(c, mid) {
+            Some((_, Visibility::Private, _)) => "private",
+            Some((_, Visibility::Protected, _)) => "protected",
+            _ => return Ok(m),
+        };
+        let what = if vm.classes[c.0 as usize].is_module { "module" } else { "class" };
+        err_named(ClassId::NAME_ERROR, format!("method '{}' for {what} '{}' is {vis}", mid.name(), vm.class_display(c)), mid, Value::class(c))
     });
     vm.def(ClassId::MODULE, "define_method", -1, |vm, a| {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
@@ -59,6 +73,7 @@ pub fn define(vm: &mut Vm) {
         vm.method_added(ClassId::OBJECT, mid, a.top())?;
         Ok(Value::symbol(mid))
     });
+    vm.def_private(main_class, "ruby2_keywords", -1, |vm, a| crate::builtins::ruby2_keywords(vm, &a, ClassId::OBJECT));
     // main's `public` / `private`: of Object's methods.
     vm.def_private(main_class, "public", -1, |vm, a| crate::builtins::visibility_in(vm, &a, ClassId::OBJECT, Visibility::Public));
     vm.def_private(main_class, "private", -1, |vm, a| crate::builtins::visibility_in(vm, &a, ClassId::OBJECT, Visibility::Private));
@@ -389,7 +404,7 @@ fn undefined<T>(vm: &Vm, recv: Value, mid: crate::insn::Sym, of_class: bool) -> 
         _ => vm.real_class(vm.class_of(recv)),
     };
     let what = if vm.classes[c.0 as usize].is_module { "module" } else { "class" };
-    err(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", mid.name(), vm.class_label(c)))
+    err_named(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", mid.name(), vm.class_label(c)), mid, Value::class(c))
 }
 
 /// `#<Method: Klass(Owner)#name(params) file:line>`, `#<Method: recv.name(...)>` for a singleton
@@ -413,7 +428,7 @@ fn method_inspect(vm: &mut Vm, a: &Args) -> Result<String> {
     s += &d.mid.name();
     let (params, place) = match d.entry {
         Method::Func(id, ..) => match vm.sigs.get(&id.0) {
-            Some((params, line)) => (params.clone(), format!(" {}:{line}", vm.files[vm.infos[id.0 as usize].file as usize])),
+            Some((params, line)) => (vm.written_params(id, params), format!(" {}:{line}", vm.files[vm.infos[id.0 as usize].file as usize])),
             None => (String::new(), String::new()),
         },
         Method::Builtin(_, n, ..) if n >= 0 => (vec!["_"; n as usize].join(", "), String::new()),

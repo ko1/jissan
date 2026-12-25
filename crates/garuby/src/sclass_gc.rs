@@ -226,6 +226,7 @@ impl Vm<'_> {
         self.user_defs.retain(|&(k, _), _| !is_dead(k));
         self.attr_locs.retain(|&(k, _), _| !is_dead(k));
         self.const_places.retain(|&(k, _), _| !is_dead(k));
+        self.autoloads.release(&is_dead);
         self.mixin_times.retain(|&(k, ..), _| !is_dead(k));
         // A string scope keeps the receiver's class (`Module.nesting`): not the next one's.
         // The other scope indexes are by (class, outer scope) only, so they hold for the next.

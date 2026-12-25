@@ -7,7 +7,7 @@ use crate::vm_str::Builder;
 use crate::hash::RHash;
 use crate::heap::{ExceptionData, Kind as HeapKind};
 use crate::regexp_stub::RegexpData;
-use crate::insn::{BinaryOp, Sym, intern};
+use crate::insn::{APPEND_FEATURES, BinaryOp, EXTEND_OBJECT, METHOD_REMOVED, PREPEND_FEATURES, Sym, intern};
 use crate::value::{ClassId, Kind, Value, symbol_inspect};
 use crate::vm::{Args, Builtin, DefaultVisibility, Method, NO_BLOCK, NO_CLASS, Result, Visibility, Vm, err, err_named};
 use std::cmp::Ordering;
@@ -94,7 +94,7 @@ fn dup_class(vm: &mut Vm, c: ClassId, initialize_copy: bool, top: usize) -> Resu
         return err(ClassId::TYPE_ERROR, "can't copy singleton class");
     }
     let (sup, is_module) = (k.superclass, k.is_module);
-    let n = if is_module { vm.new_anon_module() } else { vm.new_anon_class(sup.unwrap_or(ClassId::OBJECT)) };
+    let n = if is_module { vm.new_module_of(vm.real_class(vm.class_of(Value::class(c)))) } else { vm.new_anon_class(sup.unwrap_or(ClassId::OBJECT)) };
     copy_class_contents(vm, c, n);
     let nk = &mut vm.classes[n.0 as usize];
     // Instances of the copy are made like those of `c` (a copy of String has String's body).
@@ -135,13 +135,19 @@ fn copy_methods(vm: &mut Vm, from: ClassId, to: ClassId) {
 fn copy_class_contents(vm: &mut Vm, from: ClassId, to: ClassId) {
     let s = &vm.classes[from.0 as usize];
     let (includes, prepends, ivars, cvars) = (s.includes.clone(), s.prepends.clone(), s.ivars.clone(), s.cvars.clone());
-    let constants: Vec<_> = s.constants.names().iter().map(|&name| (name, s.constants[&name])).collect();
+    let constants: Vec<_> = s.constants.names().iter().map(|&name| (name, s.constants.get(&name).copied())).collect();
     let private = s.constants.private_names().to_vec();
     let t = &mut vm.classes[to.0 as usize];
     (t.includes, t.prepends, t.ivars, t.cvars) = (includes, prepends, ivars, cvars);
     for (name, value) in constants {
-        t.constants.insert(name, value);
+        match value {
+            Some(v) => {
+                vm.classes[to.0 as usize].constants.insert(name, v);
+            }
+            None => vm.copy_pending(from, to, name),
+        }
     }
+    let t = &mut vm.classes[to.0 as usize];
     for name in private {
         t.constants.set_private(name, true);
     }
@@ -422,8 +428,7 @@ fn kernel(vm: &mut Vm) {
         if a.argc == 0 {
             return err(ClassId::ARGUMENT_ERROR, "wrong number of arguments (given 0, expected 1+)");
         }
-        let c = vm.singleton_class(vm.recv(&a))?;
-        include_modules(vm, &a, c, Mix::Extend)?;
+        include_modules(vm, &a, vm.recv(&a), Mix::Extend)?;
         Ok(vm.recv(&a))
     });
     // self is the receiver; `def` defines in its singleton class (TypeError for an Integer, ...).
@@ -438,7 +443,7 @@ fn kernel(vm: &mut Vm) {
         need_exec_block(&a)?;
         let (s, c) = eval_target(vm, &a);
         let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
-        vm.yield_under(&a, s, c, &args)
+        vm.yield_under_kw(&a, s, c, &args, a.kw)
     });
     vm.def(kernel, "singleton_class", 0,|vm, a| Ok(Value::class(vm.singleton_class(vm.recv(&a))?)));
     vm.def(kernel, "singleton_methods", -1, |vm, a| {
@@ -724,8 +729,7 @@ fn classes(vm: &mut Vm) {
     }
     let module = ClassId::MODULE;
     vm.def(module, "include", -1, |vm, a| {
-        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
-        include_modules(vm, &a, c, Mix::Include)?;
+        include_modules(vm, &a, vm.recv(&a), Mix::Include)?;
         Ok(vm.recv(&a))
     });
     // `class_eval` passes the module, `class_exec` its arguments; a String is binding.rs's.
@@ -740,20 +744,27 @@ fn classes(vm: &mut Vm) {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
         need_exec_block(&a)?;
         let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
-        vm.yield_under(&a, Value::class(c), c, &args)
+        vm.yield_under_kw(&a, Value::class(c), c, &args, a.kw)
     };
     for (name, f) in [("class_eval", class_eval), ("module_eval", class_eval), ("class_exec", class_exec), ("module_exec", class_exec)] {
         vm.def(module, name, -1, f);
     }
     vm.def(module, "prepend", -1, |vm, a| {
-        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
-        include_modules(vm, &a, c, Mix::Prepend)?;
+        include_modules(vm, &a, vm.recv(&a), Mix::Prepend)?;
         Ok(vm.recv(&a))
     });
-    for name in ["included", "extended", "prepended", "method_added"] {
+    vm.def_private(module, "append_features", 1, APPEND);
+    vm.def_private(module, "prepend_features", 1, PREPEND);
+    vm.def_private(module, "extend_object", 1, EXTEND);
+    for name in [APPEND_FEATURES, PREPEND_FEATURES, EXTEND_OBJECT] {
+        vm.methods.insert((ClassId::CLASS, name), Method::Undef);
+    }
+    for name in ["included", "extended", "prepended", "method_added", "method_removed", "method_undefined", "const_added"] {
         vm.def_private(module, name, 1, crate::vm::nop_hook);
     }
-    vm.def_private(ClassId::BASIC_OBJECT, "singleton_method_added", 1, crate::vm::nop_hook);
+    for name in ["singleton_method_added", "singleton_method_removed", "singleton_method_undefined"] {
+        vm.def_private(ClassId::BASIC_OBJECT, name, 1, crate::vm::nop_hook);
+    }
     vm.def_private(ClassId::CLASS, crate::vm::INHERITED, 1, crate::vm::nop_hook);
     vm.def(module, "ancestors", 0, |vm, a| {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
@@ -793,13 +804,7 @@ fn classes(vm: &mut Vm) {
         if vm.classes[c.0 as usize].is_singleton {
             return Ok(Value::NIL);
         }
-        vm.resolve_anon_name(c);
-        if !vm.class_name(c).is_empty() {
-            return Ok(vm.new_text(vm.class_name(c).to_string()));
-        }
-        // A constant of a module that has no name yet: the module as it shows, for now.
-        let n = vm.class_display(c);
-        Ok(if n.contains(">::") { vm.new_text(n) } else { Value::NIL })
+        if vm.class_name(c).is_empty() { Ok(Value::NIL) } else { Ok(vm.class_text(c)) }
     });
     // A class with no name yet (`Struct.new(...)` before `X = `) shows as `#<Class:0x...>`.
     let to_s: Builtin = |vm, a| {
@@ -807,12 +812,7 @@ fn classes(vm: &mut Vm) {
         if let Some(s) = vm.refinement_inspect(c) {
             return Ok(vm.new_string(s.into_bytes()));
         }
-        vm.resolve_anon_name(c);
-        if vm.class_name(c).is_empty() {
-            let kind = if vm.classes[c.0 as usize].is_module { "Module" } else { "Class" };
-            return Ok(vm.new_formatted(format!("#<{kind}:0x{:016x}>", 0x1000 + 8 * c.0 as u64)));
-        }
-        Ok(vm.new_text(vm.class_name(c).to_string()))
+        Ok(vm.class_text(c))
     };
     vm.def(module, "to_s", 0, to_s);
     vm.def(module, "inspect", 0, to_s);
@@ -854,6 +854,7 @@ fn classes(vm: &mut Vm) {
                     vm.methods.remove(&(c, name));
                     vm.visibility.remove(&(c, name));
                     vm.methods_changed(Some(name));
+                    vm.method_hook(c, name, METHOD_REMOVED, a.top())?;
                 }
             }
         }
@@ -953,6 +954,29 @@ fn classes(vm: &mut Vm) {
     });
     vm.def(class, "new", -1, class_new);
     vm.def(class, "allocate", 0, class_allocate);
+    let module_meta = vm.singleton_class(Value::class(module)).expect("Module's singleton class");
+    vm.methods.insert((module_meta, intern("allocate")), Method::Undef);
+    let class_meta = vm.singleton_class(Value::class(class)).expect("Class's singleton class");
+    vm.def(class_meta, "allocate", 0, |vm, a| if vm.recv(&a) == Value::class(ClassId::CLASS) { err(ClassId::TYPE_ERROR, "allocator undefined for Class") } else { class_allocate(vm, a) });
+    vm.def(class, "attached_object", 0, |vm, a| {
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        if !vm.classes[c.0 as usize].is_singleton {
+            return err(ClassId::TYPE_ERROR, format!("'{}' is not a singleton class", vm.class_display(c)));
+        }
+        match vm.attached_object(c) {
+            Some(v) => Ok(v),
+            // (CRuby's singleton class keeps its object)
+            None => err(ClassId::NOT_IMPLEMENTED_ERROR, "attached_object of a singleton class whose object is gone"),
+        }
+    });
+    vm.def_private(module, "initialize", 0, |vm, a| {
+        if a.blk != NO_BLOCK
+            && let Kind::Class(c) = vm.recv(&a).kind()
+        {
+            return vm.yield_under(&a, Value::class(c), c, &[Value::class(c)]);
+        }
+        Ok(Value::NIL)
+    });
 }
 
 /// Kernel#singleton_methods of an object of class `c`: the public and protected methods of its
@@ -1015,8 +1039,8 @@ enum Mix {
 
 /// `include` (`prepend`, `extend`) the modules that are the arguments into `c`, each followed by
 /// its hook (`included(c)`, `prepended(c)`, `extended(obj)`) as CRuby's.
-fn include_modules(vm: &mut Vm, a: &Args, c: ClassId, mix: Mix) -> Result<()> {
-    if mix != Mix::Extend && vm.refined_class(c).is_some() {
+fn include_modules(vm: &mut Vm, a: &Args, to: Value, mix: Mix) -> Result<()> {
+    if mix != Mix::Extend && matches!(to.kind(), Kind::Class(c) if vm.refined_class(c).is_some()) {
         return err(ClassId::TYPE_ERROR, format!("Refinement#{} has been removed", if mix == Mix::Prepend { "prepend" } else { "include" }));
     }
     if a.argc == 0 {
@@ -1038,16 +1062,44 @@ fn include_modules(vm: &mut Vm, a: &Args, c: ClassId, mix: Mix) -> Result<()> {
     // The last first, so that the first comes first in the ancestors (as CRuby).
     for i in (0..a.argc).rev() {
         let Kind::Class(m) = vm.arg(a, i).kind() else { unreachable!() };
-        vm.check_class_frozen(c)?;
-        vm.mix_in(c, m, mix == Mix::Prepend)?;
-        let (hook, to) = match mix {
-            Mix::Include => ("included", Value::class(c)),
-            Mix::Prepend => ("prepended", Value::class(c)),
-            Mix::Extend => ("extended", vm.recv(a)),
+        let (through, own, hook) = match mix {
+            Mix::Include => (APPEND_FEATURES, APPEND, "included"),
+            Mix::Prepend => (PREPEND_FEATURES, PREPEND, "prepended"),
+            Mix::Extend => (EXTEND_OBJECT, EXTEND, "extended"),
         };
-        vm.hook(Value::class(m), hook, to, a.top())?;
+        // (a program's `append_features` and the like is asked for once it has defined one somewhere)
+        if vm.hooked(through) && !matches!(vm.lookup(vm.class_of(Value::class(m)), through), Some(Method::Builtin(f, ..)) if std::ptr::fn_addr_eq(f, own)) {
+            vm.send(Value::class(m), through, &[vm.recv(a)], a.top())?;
+        } else {
+            mix_module(vm, m, vm.recv(a), mix)?;
+        }
+        vm.hook(Value::class(m), hook, vm.recv(a), a.top())?;
     }
     Ok(())
+}
+
+/// `Module#append_features`, `prepend_features` (into the class or module `to`), `extend_object`.
+fn mix_module(vm: &mut Vm, m: ClassId, to: Value, mix: Mix) -> Result<()> {
+    let c = match to.kind() {
+        _ if mix == Mix::Extend => vm.singleton_class(to)?,
+        Kind::Class(c) => c,
+        _ => return err(ClassId::TYPE_ERROR, format!("wrong argument type {} (expected Class)", operand_name(vm, to))),
+    };
+    vm.check_class_frozen(c)?;
+    vm.mix_in(c, m, mix == Mix::Prepend)
+}
+
+const APPEND: Builtin = |vm, a| mix_builtin(vm, a, Mix::Include);
+const PREPEND: Builtin = |vm, a| mix_builtin(vm, a, Mix::Prepend);
+const EXTEND: Builtin = |vm, a| mix_builtin(vm, a, Mix::Extend);
+
+fn mix_builtin(vm: &mut Vm, a: Args, mix: Mix) -> Result {
+    let Kind::Class(m) = vm.recv(&a).kind() else { unreachable!() };
+    if !vm.classes[m.0 as usize].is_module {
+        return err(ClassId::TYPE_ERROR, "wrong argument type Class (expected Module)");
+    }
+    mix_module(vm, m, vm.arg(&a, 0), mix)?;
+    Ok(if mix == Mix::Extend { vm.arg(&a, 0) } else { vm.recv(&a) })
 }
 
 /// Class#new: an instance of the receiver, then `initialize`.
@@ -1125,7 +1177,7 @@ fn alloc_kind(vm: &Vm, c: ClassId) -> Option<HeapKind> {
         HeapKind::Array
     } else if vm.subclass_of(b, ClassId::HASH) {
         HeapKind::Hash
-    } else if [ClassId::INTEGER, ClassId::FLOAT, ClassId::SYMBOL, ClassId::NIL_CLASS, ClassId::TRUE_CLASS, ClassId::FALSE_CLASS, ClassId::CLASS, ClassId::MODULE, ClassId::RANGE, ClassId::METHOD, ClassId::UNBOUND_METHOD, ClassId::MATCH_DATA].iter().any(|&k| vm.subclass_of(b, k)) {
+    } else if [ClassId::INTEGER, ClassId::FLOAT, ClassId::SYMBOL, ClassId::NIL_CLASS, ClassId::TRUE_CLASS, ClassId::FALSE_CLASS, ClassId::CLASS, ClassId::MODULE, ClassId::RANGE, ClassId::METHOD, ClassId::UNBOUND_METHOD, ClassId::MATCH_DATA, ClassId::PROC, ClassId::REGEXP].iter().any(|&k| vm.subclass_of(b, k)) {
         return None;
     } else {
         HeapKind::Plain
@@ -1136,6 +1188,16 @@ fn alloc_kind(vm: &Vm, c: ClassId) -> Option<HeapKind> {
 #[cold]
 #[inline(never)]
 fn new_data(vm: &mut Vm, c: ClassId, a: Args) -> Result {
+    if vm.subclass_of(c, ClassId::MODULE) {
+        return new_module_of(vm, a, c);
+    }
+    // (`Class.instance_method(:new)` bound to them: `Proc.new` and `Regexp.new` are others)
+    if vm.subclass_of(c, ClassId::REGEXP) {
+        return err(ClassId::NOT_IMPLEMENTED_ERROR, "Class#new bound to Regexp is not implemented");
+    }
+    if vm.subclass_of(c, ClassId::PROC) {
+        return err(ClassId::TYPE_ERROR, format!("allocator undefined for {}", vm.class_display(c)));
+    }
     match crate::cext::alloc_func(vm, c) {
         None => return err(ClassId::NO_METHOD_ERROR, format!("undefined method 'new' for class {}", vm.class_display(c))),
         Some(0) => return err(ClassId::TYPE_ERROR, format!("allocator undefined for {}", vm.class_display(c))),
@@ -1175,7 +1237,7 @@ pub(crate) fn class_allocate(vm: &mut Vm, a: Args) -> Result {
         return crate::cext::allocate(vm, c, a.top());
     }
     // These have an allocator in CRuby, but need a payload that garuby does not make without arguments.
-    if [ClassId::CLASS, ClassId::MODULE, ClassId::RANGE, ClassId::REGEXP, ClassId::FIBER].iter().any(|&b| vm.subclass_of(c, b)) {
+    if [ClassId::CLASS, ClassId::RANGE, ClassId::REGEXP, ClassId::FIBER].iter().any(|&b| vm.subclass_of(c, b)) {
         return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("{}.allocate is not implemented", vm.class_name(c)));
     }
     // Binding: `vm.binding_class` is OBJECT until its first `binding` call.
@@ -1186,12 +1248,22 @@ pub(crate) fn class_allocate(vm: &mut Vm, a: Args) -> Result {
     Ok(new_of_kind(vm, c, kind))
 }
 
+/// `K.new` of a subclass K of Module.
+#[cold]
+#[inline(never)]
+fn new_module_of(vm: &mut Vm, a: Args, k: ClassId) -> Result {
+    let m = Value::class(vm.new_module_of(k));
+    let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
+    vm.send_passing(m, crate::insn::INITIALIZE, &args, &a)?;
+    Ok(m)
+}
+
 /// `Class.new(superclass = Object) { |c| }` and `Module.new { |m| }`: a class or module with no
 /// name until a constant gets it; the block runs with it as self and as where `def` defines.
 fn new_class_object(vm: &mut Vm, a: Args, module: bool) -> Result {
     let max = if module { 0 } else { 1 };
     if a.argc > max {
-        return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..{max})", a.argc));
+        return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected {})", a.argc, if module { "0" } else { "0..1" }));
     }
     let c = if module {
         vm.new_anon_module()
@@ -2032,7 +2104,7 @@ fn exception(vm: &mut Vm) {
     });
     vm.def(exc, "inspect", 0, |vm, a| {
         let s = vm.recv(&a);
-        let class = vm.class_name(vm.real_class(vm.class_of(s))).to_string();
+        let class = vm.class_display(vm.real_class(vm.class_of(s)));
         let (mut msg, raw) = if vm.is_default(vm.class_of(s), intern("to_s")) {
             vm.heap.external::<ExceptionData>(s).map_or_else(Default::default, |d| (d.msg.clone(), d.raw.clone().map(|r| (r, d.enc))))
         } else {
@@ -2684,6 +2756,9 @@ fn module_const_defined(vm: &mut Vm) {
             if !const_name_ok(&n) {
                 return wrong(&n);
             }
+            if vm.may_autoload(s) {
+                return Ok(Value::bool(vm.const_entry_defined(c, s, inherit, false, false)));
+            }
             return Ok(Value::bool(const_lookup(vm, c, s, inherit, true).is_some() || lazy_const_in(vm, c, s, inherit, true, a.top())?.is_some()));
         }
         let path = vm.str_arg(&a, 0)?;
@@ -2709,7 +2784,17 @@ fn module_const_defined(vm: &mut Vm) {
                 return wrong(&path);
             }
             let Kind::Class(k) = m.kind() else { unreachable!() };
-            let v = match const_lookup(vm, k, intern(part), inherit, first) {
+            let name = intern(part);
+            if vm.may_autoload(name) {
+                if !vm.const_entry_defined(k, name, inherit, !first, false) {
+                    return Ok(Value::FALSE);
+                }
+                if tail.is_none() {
+                    return Ok(Value::TRUE);
+                }
+                vm.autoload_search(k, name, inherit, !first, false, a.top())?;
+            }
+            let v = match const_lookup(vm, k, name, inherit, first) {
                 Some(v) => v,
                 None => match lazy_const_in(vm, k, intern(part), inherit, first, a.top())? {
                     Some(v) => v,
@@ -2730,8 +2815,13 @@ fn module_const_defined(vm: &mut Vm) {
         if !const_name_ok(&name.name()) {
             return err_named(ClassId::NAME_ERROR, format!("'{}' is not allowed as a constant variable name", name.name()), name, Value::class(c));
         }
-        if vm.any_deprecated_consts && vm.classes[c.0 as usize].constants.contains_key(&name) {
+        if vm.any_deprecated_consts && vm.has_const_entry(c, name) {
             vm.warn_deprecated_const(Some(c), name, false, a.top())?;
+        }
+        vm.check_class_frozen(c)?;
+        if vm.forget_pending(c, name).is_some() {
+            vm.forget_const_place(c, name);
+            return Ok(Value::NIL);
         }
         let Some(v) = vm.classes[c.0 as usize].constants.remove(&name) else {
             return err_named(ClassId::NAME_ERROR, format!("constant {}::{} not defined", vm.class_display(c), name.name()), name, Value::class(c));
@@ -2772,22 +2862,61 @@ fn module_const_defined(vm: &mut Vm) {
     // `private_constant` / `public_constant`: only `A::B` (and `defined?`, `constants`) see it; `const_get` does not.
     let private: Builtin = |vm, a| set_constant_visibility(vm, a, true);
     vm.def(ClassId::MODULE, "private_constant", -1, private);
-    // No keyword-splat flagging here: `ruby2_keywords` only has to exist (delegate.rb calls it).
-    vm.def_private(ClassId::MODULE, "ruby2_keywords", -1, |_vm, _a| Ok(Value::NIL));
+    vm.def_private(ClassId::MODULE, "ruby2_keywords", -1, |vm, a| {
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        ruby2_keywords(vm, &a, c)
+    });
     // Reading a deprecated constant warns (Warning[:deprecated], off by default): the hooks are in vm.rs and const_get.
     vm.def(ClassId::MODULE, "deprecate_constant", -1, |vm, a| {
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
         for i in 0..a.argc {
             let name = vm.name_arg(&a, i)?;
-            if !vm.classes[c.0 as usize].constants.contains_key(&name) {
+            if !vm.has_const_entry(c, name) {
                 return err_named(ClassId::NAME_ERROR, format!("constant {}::{} not defined", vm.class_display(c), name.name()), name, Value::class(c));
             }
+            vm.flag_pending(c, name, None);
             vm.classes[c.0 as usize].constants.set_deprecated(name);
             vm.any_deprecated_consts = true;
             vm.consts_changed(Some(name), true);
         }
         Ok(vm.recv(&a))
     });
+}
+
+/// `Module#ruby2_keywords`, and main's: marks the methods' functions, or warns why not (rb_mod_ruby2_keywords).
+pub(crate) fn ruby2_keywords(vm: &mut Vm, a: &Args, c: ClassId) -> Result {
+    if a.argc == 0 {
+        return err(ClassId::ARGUMENT_ERROR, "wrong number of arguments (given 0, expected 1+)");
+    }
+    vm.check_class_frozen(c)?;
+    for i in 0..a.argc {
+        let name = vm.name_arg_conv(a, i)?;
+        let why = match vm.methods.get(&(c, name)).copied() {
+            Some(Method::Undef) => return no_method_of(vm, c, name),
+            None if vm.lookup_from(c, name).is_none() => return no_method_of(vm, c, name),
+            None => "can only set in method defining module",
+            Some(m) => {
+                let func = match m {
+                    // (a core method that is Ruby here is C there)
+                    Method::Func(id, ..) => (vm.called_by_core() || !vm.internal_func(id)).then_some(id),
+                    Method::Proc(i, ..) => vm.proc_data(vm.bmethods[i as usize]).filter(|p| p.sym.is_none()).map(|p| p.func),
+                    _ => None,
+                };
+                match func {
+                    None => "method not defined in Ruby",
+                    Some(f) if vm.set_ruby2_keywords(f) => continue,
+                    Some(_) => "method accepts keywords or post arguments or method does not accept argument splat",
+                }
+            }
+        };
+        vm.rb_warn(&format!("Skipping set of ruby2_keywords flag for {} ({why})", name.name()), a.top())?;
+    }
+    Ok(Value::NIL)
+}
+
+fn no_method_of(vm: &Vm, c: ClassId, name: Sym) -> Result {
+    let what = if vm.classes[c.0 as usize].is_module { "module" } else { "class" };
+    err_named(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", name.name(), vm.class_label(c)), name, Value::class(c))
 }
 
 /// `public_constant` is defined by the first `private_constant` (it is a no-op before; one more method costs startup).
@@ -2798,9 +2927,10 @@ fn set_constant_visibility(vm: &mut Vm, a: Args, private: bool) -> Result {
     let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
     for i in 0..a.argc {
         let name = vm.name_arg(&a, i)?;
-        if !vm.classes[c.0 as usize].constants.contains_key(&name) {
+        if !vm.has_const_entry(c, name) {
             return err_named(ClassId::NAME_ERROR, format!("constant {}::{} not defined", vm.class_display(c), name.name()), name, Value::class(c));
         }
+        vm.flag_pending(c, name, Some(private));
         vm.classes[c.0 as usize].constants.set_private(name, private);
         vm.any_private_consts |= private;
     }
@@ -2887,6 +3017,9 @@ fn module_const_get(vm: &mut Vm) {
             }
             name = seg;
             if segs.peek().is_some() {
+                if vm.may_autoload(intern(seg)) {
+                    vm.autoload_search(c, intern(seg), inherit, false, false, a.top())?;
+                }
                 match const_get_in(vm, c, seg, inherit, true)?.kind() {
                     Kind::Class(k) => c = k,
                     _ => return err(ClassId::TYPE_ERROR, format!("{path} does not refer to class/module")),
@@ -4253,7 +4386,7 @@ fn path_basename<'a>(p: &'a [u8], suffix: &[u8]) -> &'a [u8] {
     &base[..base.len() - cut]
 }
 
-fn const_name_ok(s: &str) -> bool {
+pub(crate) fn const_name_ok(s: &str) -> bool {
     let mut cs = s.chars();
     cs.next().is_some_and(char::is_uppercase) && cs.all(|x| x.is_alphanumeric() || x == '_')
 }
@@ -4261,15 +4394,15 @@ fn const_name_ok(s: &str) -> bool {
 /// The constant `name` of `c`: with `inherit`, of its ancestors too; `first` (rb_const_get) also
 /// Object's for a module, else (rb_const_get_from) not past Object unless `c` is Object.
 fn const_lookup(vm: &Vm, c: ClassId, sym: Sym, inherit: bool, first: bool) -> Option<Value> {
-    if let Some(v) = vm.classes[c.0 as usize].constants.get(&sym) {
+    if let Some(v) = vm.own_const(c, sym) {
         // (most are the class's own)
-        return Some(*v);
+        return Some(v);
     }
     if !inherit {
         return None;
     }
     let o = vm.const_owner_from(c, sym, !first)?;
-    vm.classes[o.0 as usize].constants.get(&sym).copied()
+    vm.own_const(o, sym)
 }
 
 /// The warning of a deprecated constant read by `const_get` (it calls into Ruby: the caller reads the value after it).
@@ -4284,6 +4417,9 @@ fn warn_deprecated_get(vm: &mut Vm, c: ClassId, name: &str, inherit: bool, first
 
 /// const_get_in, then the deprecation warning; a missing name goes to `const_missing`.
 fn const_get_or_missing(vm: &mut Vm, c: ClassId, name: &str, inherit: bool, first: bool, top: usize) -> Result {
+    if vm.may_autoload(intern(name)) {
+        vm.autoload_search(c, intern(name), inherit, !first, false, top)?;
+    }
     match const_get_in(vm, c, name, inherit, first) {
         Ok(v) => {
             // `Warning.warn` may collect: `v` is a root across it.
@@ -4345,6 +4481,18 @@ impl Vm<'_> {
     pub(crate) fn bytes_arg(&self, a: &Args, i: usize) -> Result<Vec<u8>> {
         self.str_arg(a, i)?;
         Ok(self.string_bytes(self.arg(a, i)).unwrap().to_vec())
+    }
+
+    /// `name_arg`, of what has `to_str` too.
+    pub(crate) fn name_arg_conv(&mut self, a: &Args, i: usize) -> Result<Sym> {
+        let v = self.arg(a, i);
+        if !matches!(v.kind(), Kind::Symbol(_)) && self.str(v).is_none() && self.lookup(self.class_of(v), intern("to_str")).is_some() {
+            let s = self.send(v, intern("to_str"), &[], a.top())?;
+            if self.str(s).is_some() {
+                self.set_arg(a, i, s);
+            }
+        }
+        self.name_arg(a, i)
     }
 
     /// Argument `i` as a name: a Symbol or a String.
@@ -4906,7 +5054,7 @@ pub(crate) fn inspect_plain(vm: &Vm, v: Value) -> String {
             _ if vm.bignum_of(v).is_some() => crate::bignum::to_s(vm, v, 10),
             _ => vm.any_to_s(v),
         },
-        Kind::Class(c) => vm.class_name(c).to_string(),
+        Kind::Class(c) => vm.class_display(c),
         _ => v.literal_inspect(),
     }
 }

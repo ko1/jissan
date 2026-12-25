@@ -1,8 +1,3 @@
-# (singleton.rb undefines it; garuby has it from bundle 1B on)
-class Module
-  private def extend_object(o) = nil
-end unless Module.private_method_defined?(:extend_object)
-
 # (the atomic groups of nokogiri/css/tokenizer.rb: there is nothing in them to go back to; until bundle 3)
 begin
   Regexp.new("(?>a)")

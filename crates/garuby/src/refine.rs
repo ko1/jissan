@@ -376,7 +376,7 @@ impl<'p> Vm<'p> {
     }
 
     /// CRuby's rb_warn: not with `$VERBOSE` nil.
-    fn rb_warn(&mut self, msg: &str, top: usize) -> Result<()> {
+    pub(crate) fn rb_warn(&mut self, msg: &str, top: usize) -> Result<()> {
         if self.global(intern("$VERBOSE")) == Value::NIL {
             return Ok(());
         }
@@ -406,7 +406,7 @@ impl<'p> Vm<'p> {
 
     /// Where `alias`, `private :m`, ... in `c` look for a method `c` has none of: the class a
     /// refinement refines, Object for a module.
-    pub(super) fn lookup_from(&self, c: ClassId, mid: Sym) -> Option<(Method, Visibility, ClassId)> {
+    pub(crate) fn lookup_from(&self, c: ClassId, mid: Sym) -> Option<(Method, Visibility, ClassId)> {
         let k = self.refined_class(c);
         if k.is_some() && matches!(self.methods.get(&(c, mid)), Some(Method::Undef)) {
             return None;
@@ -619,7 +619,7 @@ impl<'p> Vm<'p> {
     }
 
     /// The name of `c`; of a refinement, what it refines and where.
-    pub(crate) fn class_label(&self, c: ClassId) -> String { self.refinement_inspect(c).unwrap_or_else(|| self.class_display(c)) }
+    pub(crate) fn class_label(&self, c: ClassId) -> String { self.class_display(c) }
 
     /// The class Refinement, made at the first reference or `refine`.
     pub(crate) fn refinement_class(&mut self) -> ClassId {
@@ -654,11 +654,7 @@ impl<'p> Vm<'p> {
 
     /// An anonymous module of the class Refinement.
     fn new_refinement(&mut self, class: ClassId) -> ClassId {
-        let r = self.new_anon_module();
-        let meta = self.classes[r.0 as usize].meta.expect("a module without a singleton class");
-        self.classes[meta.0 as usize].superclass = Some(class);
-        super::const_changed();
-        r
+        self.new_module_of(class)
     }
 
     /// The refinement of `k` in the module `m`, made if there is none.
@@ -692,6 +688,9 @@ impl<'p> Vm<'p> {
         let unit: &'static _ = Box::leak(Box::new(crate::compile::refined_copy(&mut self.compile, u, f, file)));
         self.add_unit(unit);
         self.refine_mut().func_copies.insert(f.0, unit.main);
+        if self.r2k_funcs.contains(&f.0) {
+            self.r2k_funcs.insert(unit.main.0);
+        }
         unit.main
     }
 
@@ -1007,7 +1006,6 @@ fn ignored_block(vm: &mut Vm, a: &Args, m: ClassId, what: &str) -> Result<()> {
     if a.blk == NO_BLOCK {
         return Ok(());
     }
-    vm.resolve_anon_name(m);
     let anon = if vm.class_name(m).is_empty() { ", maybe for Module.new" } else { "" };
     vm.rb_warn(&format!("{what}using doesn't call the given block{anon}."), a.top())
 }
