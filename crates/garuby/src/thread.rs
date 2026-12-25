@@ -346,6 +346,8 @@ impl Vm<'_> {
                 self.thread_wake_main();
             }
             if let Some(t) = self.threads.pick() {
+                // (it may be the one that asks: no switch then, which would tell the watchdog)
+                self.threads.show();
                 return t;
             }
             if came {
