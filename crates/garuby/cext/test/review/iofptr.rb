@@ -50,6 +50,13 @@ t("two at once") { a = io; b = io; F.set_mode(b, 0, NOLOOK, false); [F.around(a)
 t("gc") { 2000.times { F.init(IO.allocate, fd, 0) }; GC.start; Dir.children("/proc/self/fd").size < 1500 }
 t("gc, raise") { 2000.times { F.init(IO.allocate, fd, 1) rescue 0 }; GC.start; Dir.children("/proc/self/fd").size < 1500 }
 
+t("read ahead") do
+  r, w = IO.pipe
+  w.write("line\nabcdefgh")
+  w.close
+  [F.ahead(r) { 1 }, F.ahead(r) { r.gets }, F.ahead(r) { r.getc }, F.ahead(r) { r.getc; raise "a" + "message" }, F.ahead(r) { raise "same" * 2 }, r.read(1), F.ahead(r) { r.read }, r.read]
+end
+
 r, w = IO.pipe
 rn, wn = r.fileno, w.fileno
 name = ->(a) { a.map { |x| x == "r#{rn}" ? :r : x == "w#{wn}" ? :w : x == "w#{rn}" ? :wr : x } }

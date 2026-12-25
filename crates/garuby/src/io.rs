@@ -339,7 +339,7 @@ pub(crate) fn from_c(vm: &mut Vm, v: Value, what: i32, n: i64) {
                 d.mode ^= AUTOCLOSE;
             }
         }
-        2 => _ = d.take(n as usize),
+        2 => _ = d.take((n.max(0) as usize).min(d.unread())),
         _ => {
             *d = IoData::default();
             d.mode = INITED | CLOSED | AUTOCLOSE;

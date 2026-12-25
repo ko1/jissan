@@ -133,6 +133,8 @@ static struct gcx_api { GCX_API(X) } const *api;
 static const char api_names[] = GCX_API(X);
 #undef X
 
+#define RAISED ((VALUE)0x44)     /* what a function of the table returns for an error */
+
 /* ---- rb_io_t: copies of what IOs are (docs/cext.md 10.1) ----
  * While Rust runs, the IO is as C wrote it; when C goes on, the copy is as the IO is.  So the functions of the table that
  * may run Ruby are wrapped (`HOOKED`), and gcx_enter hands on what is written when an extension's function ends. */
@@ -157,8 +159,9 @@ io_out(void)
         if (c->f.pathv != c->pathv) rust->io_set_path(io, c->pathv = c->f.pathv);
     }
 }
+/* `raised`: an error is pending, which no collection finds: nothing is made here, and who asks next gets what is read ahead */
 static void
-io_look(struct io_copy *c)
+io_look(struct io_copy *c, bool raised)
 {
     const VALUE io = c->f.self;
     c->f.fd = c->fd = (int)rust->io(io, 0);
@@ -166,6 +169,7 @@ io_look(struct io_copy *c)
     c->f.wbuf.len = (int)rust->io(io, 3);
     const long n = rust->io(io, 4);
     if (n == c->waiting && c->f.rbuf.len == n) return;
+    if (raised) { c->waiting = -1; c->off = 0; c->f.rbuf = (struct rb_io_internal_buffer){ 0 }; return; }
     c->waiting = n;
     c->ahead = n > 0 ? rust->io_string(io, 1) : 0;
     c->f.rbuf = (struct rb_io_internal_buffer){ .ptr = n > 0 ? rust->str_ptr(c->ahead, 0) : NULL, .len = (int)n };
@@ -173,7 +177,7 @@ io_look(struct io_copy *c)
 }
 /* the function whose copies are those after `had` ends */
 static inline void io_leave(struct io_copy *had) { if (RB_UNLIKELY(ios != NULL)) { io_out(); ios = had; } }
-static void io_in(void) { for (struct io_copy *c = ios; c; c = c->prev) io_look(c); }
+static void io_in(bool raised) { for (struct io_copy *c = ios; c; c = c->prev) io_look(c, raised); }
 
 #define HOOKED(X) \
     X(VALUE, send, (VALUE recv, ID id, long argc, const VALUE *argv, VALUE blk, int how), (recv, id, argc, argv, blk, how)) \
@@ -199,7 +203,7 @@ static ret hooked_##name params \
     if (RB_LIKELY(!ios)) return rust->name args; \
     io_out(); \
     ret const r = rust->name args; \
-    io_in(); \
+    io_in(r == RAISED); \
     return r; \
 }
 HOOKED(X)
@@ -220,7 +224,6 @@ gcx_init(const struct gcx_api *table, const char *names)
 }
 
 /* ---- jumps ---- */
-#define RAISED ((VALUE)0x44)
 struct gcx_jmp { jmp_buf jb; struct gcx_jmp *prev; };
 struct recursion { struct recursion *prev; VALUE (*func)(VALUE, VALUE, int); VALUE obj, paired, arg; };
 static __thread struct gcx_jmp *top;             /* the innermost setjmp of the fiber running */
@@ -2241,11 +2244,11 @@ io_copy(VALUE io)
 {
     struct io_copy *c = ios;
     while (c && c->f.self != io) c = c->prev;
-    if (c) { io_out(); io_look(c); return c; }
+    if (c) { io_out(); io_look(c, false); return c; }
     c = api->buffer_new(sizeof *c);     /* (as long as the call; it names `io` and the Strings) */
     c->f.self = io;
     c->f.pathv = c->pathv = rust->io_string(io, 0);
-    io_look(c);
+    io_look(c, false);
     c->prev = ios;
     return ios = c;
 }

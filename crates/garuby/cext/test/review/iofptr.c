@@ -82,6 +82,21 @@ static VALUE fdopen_(VALUE self, VALUE fd, VALUE fl, VALUE path) { return rb_io_
 static VALUE fail(VALUE self, VALUE w, VALUE e, VALUE m) { rb_readwrite_syserr_fail(RTEST(w) ? RB_IO_WAIT_WRITABLE : RB_IO_WAIT_READABLE, NUM2INT(e), NIL_P(m) ? NULL : StringValueCStr(m)); return Qnil; }
 static VALUE bad_read(void *p) { return (VALUE)read(*(int *)p, p, 1); }
 static VALUE region(VALUE self, VALUE io) { rb_io_t *f; int fd = -1; GetOpenFile(io, f); const VALUE r = rb_io_blocking_region(f, bad_read, &fd); return rb_ary_new_from_args(2, INT2FIX((int)r), INT2FIX(errno)); }
+/* what is read ahead after the block, which may raise, and takes one byte of it */
+static VALUE
+ahead(VALUE self, VALUE io)
+{
+    rb_io_t *f;
+    int state;
+    GetOpenFile(io, f);
+    rb_protect(rb_yield, io, &state);
+    const VALUE e = rb_errinfo();
+    rb_set_errinfo(Qnil);
+    GetOpenFile(io, f);
+    const VALUE s = f->rbuf.len > 0 ? rb_str_new(f->rbuf.ptr + f->rbuf.off, f->rbuf.len) : Qnil;
+    if (f->rbuf.len > 0) { f->rbuf.off++; f->rbuf.len--; }
+    return rb_ary_new_from_args(2, s, NIL_P(e) ? Qnil : rb_funcall(e, rb_intern("message"), 0));
+}
 static VALUE gcfd(VALUE self, VALUE e) { return INT2FIX(rb_gc_for_fd(NUM2INT(e))); }
 
 void
@@ -102,5 +117,6 @@ Init_iofptr(void)
     rb_define_module_function(m, "fdopen", fdopen_, 3);
     rb_define_module_function(m, "fail", fail, 3);
     rb_define_module_function(m, "region", region, 1);
+    rb_define_module_function(m, "ahead", ahead, 1);
     rb_define_module_function(m, "gcfd", gcfd, 1);
 }

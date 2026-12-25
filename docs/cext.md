@@ -270,7 +270,7 @@ railsbench の `shimgate` は、骨組み 5 つ（etc・zlib・io/console・io/n
 | `conn.rb`（86 行） | TCP（IPv6 も）・UNIX・UDP・Socket。close_read / close_write / shutdown、`*_nonblock`、`IO.select`、timeout、fd と credential の受け渡し、abstract、`accept_loop`、`udp_server_recv` |
 | `apps.rb`（35 行） | net/http（keep-alive・chunked・gzip・timeout）・open-uri・`IO.select` の server・Fiber の server・TLS（自己署名、両方の側）・https・子 process と共有する socket・signal |
 | `block.rb`（26 行） | blocking の fd・待つ間の signal・fd と memory が残らないこと |
-| `review/iofptr.c`（49 件） | `rb_io_t` の写し（10.1）: 書いた後の例外・`throw`・`break`、Ruby の側の close / reopen、2 つの Fiber、`rb_wait_for_single_fd`・`rb_thread_fd_select` ほか |
+| `review/iofptr.c`（50 件） | `rb_io_t` の写し（10.1）: 書いた後の例外・`throw`・`break`、Ruby の側の close / reopen、2 つの Fiber、`rb_wait_for_single_fd`・`rb_thread_fd_select` ほか |
 
 違いは 2 種類だけ（`known-diff.txt`）: `Marshal` が無い、名前を渡した `Socket.tcp` が address の種類ごとに Thread を作る。
 CRuby の `test/socket`（243 件）は、Thread と Marshal の要らないものが全部通る（`tools/upstream/mini_unit.rb` を写して流した）。
