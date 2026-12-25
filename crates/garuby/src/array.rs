@@ -475,8 +475,9 @@ fn array(vm: &mut Vm) {
     vm.def(class, "dig", -1, |vm, a| crate::hash::dig(vm, &a, at));
     vm.def(class, "eql?", 1, |vm, a| {
         // Elements by their own eql? (a user's too), as Hash keys are.
+        // (asked for another kind of object, `key_eql` calls this)
         let (s, o) = (vm.recv(&a), vm.arg(&a, 0));
-        Ok(Value::bool(vm.key_eql(s, o, a.top())?))
+        Ok(Value::bool(vm.array(o).is_some() && vm.key_eql(s, o, a.top())?))
     });
     vm.def(class, "include?", 1, |vm, a| Ok(Value::bool(find(vm, &a)?.is_some())));
     vm.def(class, "index", -1, |vm, a| {
@@ -2656,7 +2657,8 @@ fn range(vm: &mut Vm) {
         range_same(vm, vm.recv(&a), o, a.top(), true)
     });
     vm.def(class, "hash", 0, |vm, a| {
-        let h = vm.key_hash(vm.recv(&a), a.top())?;
+        // (not `key_hash`: that of a subclass's calls this)
+        let h = vm.range_hash(vm.recv(&a), a.top())?;
         Ok(Value::fixnum((h >> 2) as i64).unwrap())
     });
     vm.def(class, "sum", -1, |vm, a| {

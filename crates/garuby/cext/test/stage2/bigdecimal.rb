@@ -19,4 +19,5 @@ t(:mode) { BigDecimal.mode(BigDecimal::ROUND_MODE) }
 t(:split) { B.first(6).map { |b| [b.split, b.precision, b.scale, b.exponent, b.sign] } }
 t(:mixed) { [1 + B[1], 2.5 * B[1], B[1] + 1r, B[1] + 2**70].map(&:to_s) }
 t(:many) { x = BigDecimal("0"); 1000.times { |i| x += BigDecimal(i) / 7 }; x.round(20).to_s }
+t(:key) { a, b = BigDecimal("1.5"), BigDecimal("1.50"); [{ a => 1 }[b], [a, b].uniq.size, ([a] - [b]).size, [[a], [b]].uniq.size] }
 puts "done"

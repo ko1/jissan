@@ -327,7 +327,8 @@ impl Vm<'_> {
             return Ok(mix(crate::regexp::md_hash(self, m)));
         }
         if self.heap.range(k).is_some() && self.class_of(k) == ClassId::RANGE {
-            return self.range_hash(k, top);
+            // (as a subclass's, by way of Range#hash)
+            return Ok(mix(self.range_hash(k, top)? >> 2));
         }
         if self.array(k).is_some() {
             let walk = hash_rec_enter(self, k);
@@ -351,7 +352,7 @@ impl Vm<'_> {
     }
 
     /// `Range#hash`: from the begin, the end and the exclusion flag, as `eql?` compares them.
-    fn range_hash(&mut self, k: Value, top: usize) -> Result<u64> {
+    pub(crate) fn range_hash(&mut self, k: Value, top: usize) -> Result<u64> {
         let r = self.push_root(k);
         let Some((b, _, excl)) = self.heap.range(k) else { unreachable!("not a Range") };
         let result = self.key_hash(b, top).and_then(|bh| {
@@ -418,7 +419,7 @@ impl Vm<'_> {
         let hash = self.hash_sym;
         match self.send_lookup(self.class_of(k), hash) {
             None => Ok(mix(self.heap.identity(k) as u64)),
-            Some(Method::Builtin(_, _, _, m)) if m == hash && self.heap.method(k).is_none() => Ok(mix(self.heap.identity(k) as u64)),
+            Some(Method::Builtin(_, _, ClassId::KERNEL | ClassId::BASIC_OBJECT, m)) if m == hash => Ok(mix(self.heap.identity(k) as u64)),
             Some(_) => {
                 let h = self.send(k, hash, &[], top)?;
                 if let Some(b) = self.bignum_of(h) {
@@ -471,7 +472,12 @@ impl Vm<'_> {
             for i in 0..n {
                 let (x, y) = (self.array(self.root(ra)).unwrap()[i], self.array(self.root(rb)).unwrap()[i]);
                 match self.key_eql(x, y, top) {
-                    Ok(true) => {}
+                    // (an `eql?` may have changed one: as long as before, or not eql?, as CRuby)
+                    Ok(true) if self.array(self.root(ra)).unwrap().len() == n && self.array(self.root(rb)).unwrap().len() == n => {}
+                    Ok(true) => {
+                        result = Ok(false);
+                        break;
+                    }
                     other => {
                         result = other;
                         break;
@@ -503,7 +509,7 @@ impl Vm<'_> {
         let eql = self.eql_sym;
         match self.send_lookup(self.class_of(a), eql) {
             None => Ok(false),
-            Some(Method::Builtin(_, _, _, m)) if m == eql && self.heap.method(a).is_none() => Ok(false),
+            Some(Method::Builtin(_, _, ClassId::KERNEL | ClassId::BASIC_OBJECT, m)) if m == eql => Ok(false),
             Some(_) => Ok(self.send(a, eql, &[b], top)?.truthy()),
         }
     }
@@ -919,6 +925,10 @@ pub fn define(vm: &mut Vm) {
     vm.def(class, "[]", 1, hash_aref);
     // The entries of a Hash put into this one (`update` without a block).
     vm.def(class, "__put_all", 1, |vm, a| {
+        // (`to_hash` may have frozen this one)
+        if !vm.hash(hash_arg(vm, &a)?).unwrap().is_empty() {
+            vm.recv_mut(&a)?;
+        }
         let (to, from) = (vm.push_root(vm.recv(&a)), vm.push_root(vm.arg(&a, 0)));
         let r = vm.walking(from, |vm| vm.put_all(from, to, true, a.top()));
         vm.pop_root();
@@ -956,16 +966,22 @@ pub fn define(vm: &mut Vm) {
     });
     // The entry of a key in the other Hash, if it has one, into this one (`slice`).
     vm.def(class, "__pick", 2, |vm, a| {
+        if vm.hash(vm.arg(&a, 1)).is_none() {
+            return err(ClassId::TYPE_ERROR, "not a Hash");
+        }
         if let Some(v) = vm.hash_get(vm.arg(&a, 1), vm.arg(&a, 0), a.top())? {
             vm.hash_set(vm.recv(&a), vm.arg(&a, 0), v, a.top())?;
         }
         Ok(Value::NIL)
     });
-    // The entries of `other` instead of these (`replace`).
+    // The entries and the default of `other` instead of these (`replace`).
     vm.def_private(class, "__take", 1, |vm, a| {
-        let new = vm.hash(vm.arg(&a, 0)).unwrap().clone();
-        vm.hash_mut(vm.recv(&a)).take_entries(new);
-        Ok(Value::NIL)
+        let new = vm.hash(hash_arg(vm, &a)?).unwrap().clone();
+        let h = vm.recv_mut(&a)?;
+        let old = vm.hash_mut(h);
+        (old.default, old.default_proc) = (new.default, new.default_proc);
+        old.take_entries(new);
+        Ok(vm.recv(&a))
     });
     vm.def(class, "__copy", 0, |vm, a| Ok(vm.bare_copy(vm.recv(&a))));
     vm.def_private(class, "__aref", 1, hash_aref);

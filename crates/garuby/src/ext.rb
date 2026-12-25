@@ -1312,20 +1312,11 @@ class Hash
   # Copies the entries, the default (or default proc) and compare_by_identity of `other`.
   def replace(other)
     __check_frozen
+    other = __conv(other, 4)
+    __check_frozen
     return self if equal?(other)
     raise RuntimeError, "can't replace hash during iteration" if __iterating?
-    unless other.is_a?(Hash)
-      raise TypeError, "no implicit conversion of #{other.nil? || other == true || other == false ? other.inspect : other.class} into Hash" unless other.respond_to?(:to_hash)
-      other = other.to_hash
-    end
     __take(other)
-    pr = other.default_proc
-    if pr
-      self.default_proc = pr
-    else
-      self.default = other.default
-    end
-    self
   end
 
   def default_proc=(pr)
