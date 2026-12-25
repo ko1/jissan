@@ -1420,23 +1420,23 @@ class Hash
   end
 
   def <=(other)
-    o = __conv(other, 4)
-    size <= o.size && __in?(o)
+    a, o = __dup0, __conv(other, 4).__dup0
+    a.size <= o.size && a.__in?(o)
   end
 
   def <(other)
-    o = __conv(other, 4)
-    size < o.size && __in?(o)
+    a, o = __dup0, __conv(other, 4).__dup0
+    a.size < o.size && a.__in?(o)
   end
 
   def >=(other)
-    o = __conv(other, 4)
-    o.size <= size && o.__in?(self)
+    a, o = __dup0, __conv(other, 4).__dup0
+    o.size <= a.size && o.__in?(a)
   end
 
   def >(other)
-    o = __conv(other, 4)
-    o.size < size && o.__in?(self)
+    a, o = __dup0, __conv(other, 4).__dup0
+    o.size < a.size && o.__in?(a)
   end
 
   # Every entry is in `o`, with an equal value.

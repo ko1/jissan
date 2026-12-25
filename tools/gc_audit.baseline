@@ -732,6 +732,7 @@
 1 vm.rs alias_method: `m` taken
 1 vm.rs alias_method: `taken` taken
 1 vm.rs bind_keyword_hash: `found` new_hash
+1 vm.rs bind_keyword_hash: `h` super_hash
 1 vm.rs bind_keyword_hash: `keywords` new_hash
 1 vm.rs bind_keyword_hash: `names` new_hash
 1 vm.rs bind_keyword_hash: `r` send

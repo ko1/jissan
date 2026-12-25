@@ -581,8 +581,10 @@ impl<'p> Vm<'p> {
         };
         let class = self.class_of(recv);
         let set = if plain_first && self.lookup(class, name).is_some() { 0 } else { self.refine_set(cref) };
-        match self.lookup_refined(class, name, set).or_else(|| self.lookup_entry(class, name)) {
-            Some((_, vis @ (Visibility::Private | Visibility::Protected), _)) => self.method_missing(recv, name, args, NO_BLOCK, kw, top, Self::missing_of(vis)),
+        let refined = self.lookup_refined(class, name, set);
+        match refined.or_else(|| self.lookup_entry(class, name)) {
+            // (CRuby calls a refined one that is private)
+            Some((_, vis @ (Visibility::Private | Visibility::Protected), _)) if refined.is_none() => self.method_missing(recv, name, args, NO_BLOCK, kw, top, Self::missing_of(vis)),
             Some((m, ..)) => self.call_kw(m, recv, args, NO_BLOCK, kw, top),
             None => self.method_missing(recv, name, args, NO_BLOCK, kw, top, Missing::NoEntry),
         }

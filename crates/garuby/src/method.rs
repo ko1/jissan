@@ -277,7 +277,8 @@ fn shown_as_c(vm: &Vm, d: &MethodData) -> bool {
         (ClassId::STRING, "unpack" | "unpack1") => true,
         _ => false,
     };
-    !ruby_there && vm.internal_func(id)
+    // (those of Queue, Mutex and ConditionVariable are Ruby there: thread_sync.rb)
+    !ruby_there && vm.internal_func(id) && !vm.func_file(id).ends_with(":sync>")
 }
 
 /// `Method#arity` of a method entry.

@@ -2305,6 +2305,11 @@ impl<'p> Vm<'p> {
     fn lazy_pending_in(&self, c: ClassId, name: Sym) -> bool {
         match self.class_name(c) {
             _ if c == ClassId::OBJECT => self.lazy_pending(name),
+            "Enumerator" => match name.name().as_str() {
+                "Chain" | "ArithmeticSequence" => !self.core_loaded(lazydefs::File::Enumx),
+                "Lazy" => !self.core_loaded(lazydefs::File::Lazy),
+                _ => false,
+            },
             "Thread" => matches!(name.name().as_str(), "Mutex" | "ConditionVariable" | "Queue" | "SizedQueue") && self.lazy_pending(name),
             "Process" if PROCESS_CONSTS.contains(&name.name().as_str()) => !crate::stdio::io_rb_loaded(self),
             "Process" => name.name().starts_with("CLOCK_") && name.name() != "CLOCK_MONOTONIC" && !self.classes[c.0 as usize].constants.contains_key(&name),
@@ -4503,7 +4508,11 @@ impl<'p> Vm<'p> {
                 keywords
             } else {
                 self.push_root(keywords);
-                let h = self.keyword_hash(keywords, false);
+                let mut h = self.keyword_hash(keywords, false);
+                // (a method of the core written in Ruby reads it with methods: not those of a subclass, no default)
+                if special && self.internal_func(id) {
+                    h = self.super_hash(h);
+                }
                 self.pop_root();
                 h
             };
@@ -5893,6 +5902,8 @@ impl<'p> Vm<'p> {
     /// The Ruby code that called the builtin running is the core's own.
     pub(crate) fn called_by_core(&self) -> bool { self.caller_file().is_some_and(|f| self.files[f as usize].starts_with("<internal:")) }
 
+    pub(crate) fn func_file(&self, id: FuncId) -> &str { &self.files[self.codes[id.0 as usize].file as usize] }
+
     /// The function is of the core's own Ruby code.
     pub(crate) fn internal_func(&self, id: FuncId) -> bool { self.files[self.codes[id.0 as usize].file as usize].starts_with("<internal:") }
 
@@ -6382,6 +6393,10 @@ impl<'p> Vm<'p> {
                 }
             }
             if f.flags & BUILTIN != 0 && (f.home == HIDDEN || f.method == (ClassId::CLASS, crate::insn::NEW) && i > 0 && self.is_opt_new(&frames[i - 1], f)) {
+                continue;
+            }
+            // (a Proc is called without a frame of `call` in CRuby)
+            if f.flags & BUILTIN != 0 && f.method.0 == ClassId::PROC && matches!(f.method.1.plain().name().as_str(), "call" | "()" | "[]" | "yield" | "===") {
                 continue;
             }
             let func = if f.flags & BUILTIN == 0 && !internal {
@@ -7471,7 +7486,6 @@ impl<'p> Vm<'p> {
         match h {
             Some(h) if self.hash(h).is_some() => Ok(h),
             None => err(ClassId::TYPE_ERROR, format!("no implicit conversion of {from} into Hash")),
-            Some(h) if h == Value::NIL => err(ClassId::TYPE_ERROR, format!("no implicit conversion of {from} into Hash")),
             Some(h) => {
                 let got = crate::builtins::operand_name(self, h);
                 err(ClassId::TYPE_ERROR, format!("can't convert {from} into Hash ({from}#to_hash gives {got})"))
