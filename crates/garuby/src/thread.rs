@@ -147,6 +147,8 @@ pub(crate) struct Threads {
     /// The checks in a row at which it could not be switched, and how often there were `TRIES` of them.
     tries: u32,
     held: u32,
+    /// The tick that is due was made for such a try.
+    again: bool,
     timer: Option<Timer>,
     /// When it fires.
     tick_at: Option<Instant>,
@@ -171,7 +173,7 @@ impl Threads {
     pub(crate) fn new() -> Self {
         let c = ClassId::OBJECT;
         let e = ClassId::STANDARD_ERROR;
-        Threads { list: vec![Thread::new(Value::NIL, State::Run)], cur: 0, live: 1, queue: VecDeque::new(), waiters: Vec::new(), waiting: Default::default(), next_waiter: 0, since: None, tries: 0, held: 0, timer: None, tick_at: None, stress: 0, report: true, abort: false, ignore_deadlock: false, class: c, location: c, mutex: c, monitor: c, error: e, closed_error: e, fatal: ClassId::EXCEPTION, names: None }
+        Threads { list: vec![Thread::new(Value::NIL, State::Run)], cur: 0, live: 1, queue: VecDeque::new(), waiters: Vec::new(), waiting: Default::default(), next_waiter: 0, since: None, tries: 0, held: 0, again: false, timer: None, tick_at: None, stress: 0, report: true, abort: false, ignore_deadlock: false, class: c, location: c, mutex: c, monitor: c, error: e, closed_error: e, fatal: ClassId::EXCEPTION, names: None }
     }
 
     pub(crate) fn current(&self) -> usize { self.cur }
@@ -449,7 +451,8 @@ impl Vm<'_> {
     #[inline(never)]
     pub(super) fn thread_ints(&mut self, blocking: bool) -> Result<()> {
         let tick = self.threads.forget_tick();
-        if tick && self.threads.tries == 0 {
+        // (a tick that only tries again: the descriptors were looked at just now)
+        if tick && !std::mem::take(&mut self.threads.again) {
             if let Some(b) = &mut self.blop {
                 b.look();
             }
@@ -463,6 +466,7 @@ impl Vm<'_> {
         if wanted && !blocking && !self.may_switch() && (self.internal_load != 0 || self.threads.held < HELD) {
             if self.threads.tries < TRIES {
                 self.threads.tries += 1;
+                self.threads.again = true;
                 interrupt::tick();
             } else {
                 (self.threads.tries, self.threads.held) = (0, self.threads.held + 1);

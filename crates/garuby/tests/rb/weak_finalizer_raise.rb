@@ -3,9 +3,9 @@ def deep(n) = n == 0 ? 0 : deep(n - 1) + 1
 log = []
 t = Thread.new do
   Thread.current.report_on_exception = false
-  3.times { ObjectSpace.define_finalizer(Object.new, proc { log << :in; sleep 0.05; log << :out }) }
-  deep(200)
   begin
+    3.times { ObjectSpace.define_finalizer(Object.new, proc { log << :in; sleep 0.05; log << :out }) }
+    deep(200)
     GC.start
     sleep 1
     log << :no

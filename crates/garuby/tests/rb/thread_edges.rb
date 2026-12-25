@@ -2,7 +2,7 @@
 def try
   yield
 rescue Exception => e
-  puts "#{e.class}: #{e.message.lines.first&.chomp}"
+  puts "#{e.class}: #{e.message.lines.first&.chomp.to_s.gsub(__FILE__, File.basename(__FILE__))}"
 end
 Thread.report_on_exception = false
 # value from several Threads at once
@@ -145,7 +145,7 @@ try { Thread.current.name = "a\0" }
 p Thread.current.priority, Thread.new { Thread.current.priority = 9; Thread.current.priority }.value
 g = ThreadGroup.new; t = Thread.new { sleep }; g.add(t); p g.list == [t], t.group == g; t.kill
 try { g.enclose; g.add(Thread.new { }) }
-p Thread.current.inspect.sub(/0x\h+/, "X"), Thread.new { Thread.current.to_s.sub(/0x\h+/, "X") }.value
+p Thread.current.inspect.sub(/0x\h+/, "X"), Thread.new { Thread.current.to_s.sub(/0x\h+/, "X").sub(__FILE__, File.basename(__FILE__)) }.value
 p Thread.abort_on_exception, Thread.report_on_exception
 try { Thread.current.fetch(:nokey) }
 p Thread.current.fetch(:nokey, 1), Thread.current.fetch(:nokey) { |k| k }
