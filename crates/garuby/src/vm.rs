@@ -3300,8 +3300,17 @@ impl<'p> Vm<'p> {
         if self.any_rebound && let Some(c) = self.rebound_class() {
             return self.find_super_from(c, recv, owner, mid, place);
         }
+        let (m, h, _) = self.search_super(recv, owner, mid, place);
+        Ok((m, h))
+    }
+
+    /// `find_super` in the ancestors of the class of `recv`; and whether `owner` is there only once (or not at all), so that
+    /// `place` says nothing.
+    fn search_super(&self, recv: Value, owner: ClassId, mid: Sym, place: u32) -> (Method, Holder, bool) {
         let mro = self.mro(self.class_of(recv));
-        let after = match self.place_in(&mro, owner, place) {
+        let first = mro.iter().position(|e| e.0 == owner);
+        let once = first.is_none_or(|i| !mro[i + 1..].iter().any(|e| e.0 == owner));
+        let after = match if once { first } else { self.place_in(&mro, owner, place) } {
             Some(i) => i + 1,
             // (a module's method bound to an object without the module: the object's own)
             None if self.classes[owner.0 as usize].is_module => 0,
@@ -3311,10 +3320,10 @@ impl<'p> Vm<'p> {
             match self.entry_at(k, mid) {
                 Some(Method::Undef) => break,
                 Some(Method::ZSuper) | None => {}
-                Some(m) => return Ok((m, h)),
+                Some(m) => return (m, h, once),
             }
         }
-        Ok((Method::Missing(mid, Missing::Super), Holder::NONE))
+        (Method::Missing(mid, Missing::Super), Holder::NONE, once)
     }
 
     /// `ancestors`, each with its place.
@@ -3525,15 +3534,16 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     fn super_cache_miss(&mut self, i: usize, recv: Value, class: ClassId, method: (ClassId, Sym)) -> Result<(Method, Holder)> {
-        let (found, holder) = self.find_super(recv, Some(method), self.super_place())?;
+        let (found, holder, once) = self.search_super(recv, method.0, method.1, self.super_place());
         // (the first call of a `Method::Lazy` loads its file)
-        if !matches!(found, Method::Missing(..) | Method::Lazy(_)) && self.mro(class).iter().filter(|e| e.0 == method.0).count() <= 1 {
+        if once && !matches!(found, Method::Missing(..) | Method::Lazy(_)) {
             self.super_cache[i] = SuperCache { serial: self.serial, class, method, found, holder };
         }
         Ok((found, holder))
     }
 
-    /// `super`: the call, and the occurrence of the method found on its frame (`super_skip`).    #[cold]
+    /// `super`: the call, and the occurrence of the method found on its frame (`super_skip`).
+    #[cold]
     #[inline(never)]
     fn op_super(&mut self, s: SendSite, args: &[bassan::Value], base: usize, top: usize, dst: usize) -> Result<bool> {
         let r = self.ec.regs[base];
