@@ -6,6 +6,11 @@
 
 `docs/todo.md` の整理で、済みの項目をここへ移す（文面は変えない。元の節見出しの下に、新しい順）。
 
+## 2026-12-25 call-1（呼び出しの重い形。docs/lazy-core.md・docs/keywords.md）
+
+- [x] `method_missing` で受ける呼び出しが、method が見つからないたびに ext.rb の全文を探す（1 回 366,460 命令、CRuby 1,503）。 直し: どの class にどの method がどの file から来るかの表を build 時に作って埋める。inline cache は「無かった」も覚える。1,642 命令。
+- [x] キーワード引数（`m(k: 1)` 6,483 命令・`--jit` 5,890、CRuby 695、YJIT 56）、渡さない既定値、`new` + キーワード、省略できる引数（`--jit` でも機械語にならない）。 直し: 名前の分かる組は Hash を作らず register へ。機械語でも native に呼び、inline 化する。
+
 ## 2026-12-25 cext-3（C 拡張、段 3 の (a)(c)。docs/cext.md 8.5）
 
 - [x] rails 束 4c のうち etc・zlib・io/console・io/nonblock・nokogiri が、ソースのまま動く。残りは socket。

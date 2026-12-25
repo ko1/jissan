@@ -234,7 +234,7 @@ module Kernel
   private :__long
 
   # run_main calls them at the end (last registered first, as CRuby).
-  def at_exit(&b)
+  private def at_exit(&b)
     raise ArgumentError, "called without a block" unless b
     ($__at_exit ||= []) << b
     b

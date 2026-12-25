@@ -14,8 +14,8 @@ use crate::vm::{Args, Builtin, Method, Missing, NO_BLOCK, Result, Visibility, Vm
 pub fn define(vm: &mut Vm) {
     vm.def(ClassId::KERNEL, "method", 1, |vm, a| {
         let mid = vm.name_arg(&a, 0)?;
+        vm.settle(vm.class_of(vm.recv(&a)), mid, a.top())?;
         if vm.lookup_entry(vm.class_of(vm.recv(&a)), mid).is_none() {
-            vm.load_ext_for(mid, a.top())?;
             vm.load_stubbed(vm.recv(&a), mid, a.top())?;
         }
         let (entry, owner) = match vm.lookup_entry(vm.class_of(vm.recv(&a)), mid) {
@@ -35,11 +35,10 @@ pub fn define(vm: &mut Vm) {
     const INSTANCE_METHOD: Builtin = |vm, a| {
         let mid = vm.name_arg(&a, 0)?;
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        vm.settle(c, mid, a.top())?;
         if vm.lookup_entry(c, mid).is_none() {
-            vm.load_ext_for(mid, a.top())?;
             vm.load_stubbed(vm.recv(&a), mid, a.top())?;
         }
-        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
         // (a refinement inherits the class it refines)
         let found = vm.lookup_entry(c, mid).or_else(|| vm.lookup_entry(vm.refined_class(c)?, mid));
         let Some((entry, _, owner)) = found else { return undefined(vm, Value::class(c), mid, true) };
@@ -158,7 +157,7 @@ pub fn define(vm: &mut Vm) {
                 Method::Builtin(f, ..) => f as usize as u64,
                 Method::Proc(p, ..) => p as u64,
                 Method::AttrReader(s) | Method::AttrWriter(s) | Method::Missing(s, _) => s.0 as u64,
-                Method::Undef | Method::ZSuper => 0,
+                Method::Undef | Method::ZSuper | Method::Lazy(_) => 0,
             };
             let recv = if d.recv.is_object() { vm.heap.identity(d.recv) as u64 } else { d.recv.raw() };
             let h = crate::hash::mix(crate::hash::mix(recv ^ (d.owner.0 as u64) << 40) ^ entry);
@@ -194,13 +193,28 @@ pub fn define(vm: &mut Vm) {
             let unbound = d.recv == Value::UNDEF;
             let start = if unbound { d.from } else { vm.class_of(d.recv) };
             let class = if unbound { ClassId::UNBOUND_METHOD } else { ClassId::METHOD };
+            if let Some((Method::Lazy(_), owner, mid, _)) = vm.super_method_refined(&d, start) {
+                vm.settle_own(owner, mid, a.top())?;
+            }
+            // (read again: the load is a GC point)
+            let d = data(vm, &a);
             Ok(match vm.super_method_refined(&d, start) {
                 Some((entry, owner, mid, at)) => vm.new_method(class, MethodData { entry, owner, mid, at, ..d }),
                 None => Value::NIL,
             })
         });
-        vm.def(class, "owner", 0, |vm, a| Ok(Value::class(data(vm, &a).owner)));
-        vm.def(class, "arity", 0, |vm, a| Ok(Value::fixnum(entry_arity(vm, data(vm, &a).entry)).unwrap()));
+        vm.def(class, "owner", 0, |vm, a| {
+            let d = data(vm, &a);
+            if clone_of_class(vm, &d) {
+                return Ok(Value::class(ClassId::CLASS));
+            }
+            Ok(Value::class(crate::vm::lazydefs::shown_owner(vm, d.owner, d.mid).unwrap_or(d.owner)))
+        });
+        vm.def(class, "arity", 0, |vm, a| {
+            let d = data(vm, &a);
+            let n = entry_arity(vm, d.entry);
+            Ok(Value::fixnum(if n < 0 && shown_as_c(vm, &d) { -1 } else { n }).unwrap())
+        });
         vm.def(class, "source_location", 0, |vm, a| {
             Ok(match data(vm, &a).entry {
                 Method::Func(id, ..) => source_location(vm, id),
@@ -224,7 +238,12 @@ pub fn define(vm: &mut Vm) {
             })
         });
         vm.def(class, "parameters", 0, |vm, a| {
-            let list: Vec<(&str, String)> = match data(vm, &a).entry {
+            let d = data(vm, &a);
+            let list: Vec<(&str, String)> = match d.entry {
+                Method::Func(..) if shown_as_c(vm, &d) => match entry_arity(vm, d.entry) {
+                    n if n >= 0 => (0..n).map(|_| ("req", String::new())).collect(),
+                    _ => vec![("rest", String::new())],
+                },
                 Method::Func(id, ..) => parameter_list(vm.sigs.get(&id.0).map_or("", |s| &s.0)),
                 Method::Proc(i, ..) => crate::proc::proc_parameter_list(vm, vm.proc_data(vm.bmethods[i as usize]).unwrap(), true),
                 Method::Builtin(_, n, ..) if n >= 0 => (0..n).map(|_| ("req", String::new())).collect(),
@@ -243,6 +262,25 @@ pub fn define(vm: &mut Vm) {
     }
 }
 
+/// Is it Kernel#clone here, found for a Class?  CRuby's Class has a `clone` of its own, a C function.
+fn clone_of_class(vm: &Vm, d: &MethodData) -> bool {
+    matches!(d.entry, Method::Func(_, ClassId::KERNEL, mid, _) if &*mid.name() == "clone")
+        && vm.subclass_of(if d.recv == Value::UNDEF { d.from } else { vm.class_of(d.recv) }, ClassId::CLASS)
+}
+
+/// A method of the core written in Ruby here is a C function in CRuby: it tells how many arguments it takes, not
+/// their names.  But for those that are Ruby there too (docs/lazy-core.md 4).
+fn shown_as_c(vm: &Vm, d: &MethodData) -> bool {
+    let Method::Func(id, owner, mid, _) = d.entry else { return false };
+    let ruby_there = match (owner, &*mid.name()) {
+        (ClassId::KERNEL, "clone") => !clone_of_class(vm, d),
+        (ClassId::STRING, "unpack" | "unpack1") => true,
+        _ => false,
+    };
+    // (those of Queue, Mutex and ConditionVariable are Ruby there: thread_sync.rb)
+    !ruby_there && vm.internal_func(id) && !vm.func_file(id).ends_with(":sync>")
+}
+
 /// `Method#arity` of a method entry.
 pub(crate) fn entry_arity(vm: &Vm, entry: Method) -> i64 {
     match entry {
@@ -254,7 +292,7 @@ pub(crate) fn entry_arity(vm: &Vm, entry: Method) -> i64 {
         },
         Method::AttrReader(_) => 0,
         Method::AttrWriter(_) => 1,
-        Method::Missing(..) | Method::Undef | Method::ZSuper => -1,
+        Method::Missing(..) | Method::Undef | Method::ZSuper | Method::Lazy(_) => -1,
     }
 }
 

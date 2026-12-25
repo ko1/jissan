@@ -157,6 +157,9 @@ pub struct Sites {
     /// By send site: a method that can be called natively (`Vm::jit_callee`); its guard is
     /// for a receiver that is not known to be `self`.
     pub callees: std::collections::HashMap<u32, Callee>,
+    /// Of those, the sites whose arguments are laid out by a list: of each parameter, the number
+    /// of its argument (None: not given, UNDEF; docs/keywords.md).
+    pub bound: std::collections::HashMap<u32, Vec<Option<u32>>>,
     /// The class of `self` in the frame that is compiled, if the body may assume it.
     pub self_class: Option<u32>,
     /// `self` in that frame is a heap object, and no value of its class is an immediate.
@@ -588,20 +591,25 @@ impl Build<'_> {
         let mut inst = inst.clone();
         let pc = self.map.inst_pc[n];
         if let Insn::Binary { arg, .. } = &mut inst && pc != NO_PC && self.code.ops[pc as usize].get().has_imm() && let Some(bits) = self.consts[arg.index()] {
-            let c = Value(self.num_values);
-            self.num_values += 1;
-            // (snapshots are values too, and have no entry)
-            let nv = self.num_values as usize;
-            self.consts.resize(nv, None);
-            self.consts[c.index()] = Some(bits);
-            for k in 0..2 {
-                self.is[k].resize(nv, false);
-                self.proved[k].resize(nv, Vec::new());
-            }
-            out.push(Kassan::Const(c, bits));
-            *arg = c;
+            *arg = self.constant(bits, out);
         }
         inst
+    }
+
+    /// A new constant, without a register.
+    fn constant(&mut self, bits: u64, out: &mut Vec<Kassan>) -> Value {
+        let c = Value(self.num_values);
+        self.num_values += 1;
+        // (snapshots are values too, and have no entry)
+        let nv = self.num_values as usize;
+        self.consts.resize(nv, None);
+        self.consts[c.index()] = Some(bits);
+        for k in 0..2 {
+            self.is[k].resize(nv, false);
+            self.proved[k].resize(nv, Vec::new());
+        }
+        out.push(Kassan::Const(c, bits));
+        c
     }
 
     fn inst(&mut self, inst: &Insn, n: usize, blk: bassan::Block, cfg: &Cfg, out: &mut Vec<Kassan>) -> Result<(), String> {
@@ -613,6 +621,11 @@ impl Build<'_> {
                 out.push(Kassan::Poll { state });
             }
             Insn::Lit(d, v) if !v.is_object() => out.push(Kassan::Const(d, v.raw())),
+            // An optional parameter: is its word UNDEF?
+            Insn::ArgumentMissing(dst, v) => {
+                let undef = self.constant(crate::value::Value::UNDEF.raw(), out);
+                out.push(Kassan::FixnumCmp { op: Cmp::Eq, dst, a: v, b: undef });
+            }
             // Nothing reads it (a heap literal has no immediate form).
             Insn::Lit(..) if pc == NO_PC => {}
             Insn::Binary { op, dst, recv, arg, .. } if self.sites.clone.is_none() && let Some((t, _, true)) = self.kinds[n] => {
@@ -687,7 +700,16 @@ impl Build<'_> {
                 let state = self.snapshot(pc, out);
                 // the callee may redefine anything
                 self.redef = 0;
-                let mut uses: Vec<Value> = std::iter::once(recv).chain(args.get(&self.func.pool).iter().copied()).collect();
+                let args = args.get(&self.func.pool);
+                let mut uses = vec![recv];
+                match self.sites.bound.get(&site) {
+                    None => uses.extend_from_slice(args),
+                    Some(list) => {
+                        for a in list {
+                            uses.push(a.map_or_else(|| self.constant(crate::value::Value::UNDEF.raw(), out), |i| args[i as usize]));
+                        }
+                    }
+                }
                 if let crate::insn::BlockArg::Literal(_, env) = block {
                     uses.push(env);
                 }

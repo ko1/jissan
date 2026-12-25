@@ -1,0 +1,15 @@
+2
+true
+:object
+[2, 1]
+:object
+{1 => 2}
+:kernel
+5
+:kernel
+[:own, [[3]]]
+65
+undefined method 'product' for an instance of Array
+undefined method 'ceildiv' for an instance of Integer
+false
+true

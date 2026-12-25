@@ -10,7 +10,7 @@
 //!   the instruction raises.
 
 use crate::compile::FuncInfo;
-use crate::insn::{ASET, BLOCK_GIVEN, BinaryOp, BlockArg, CheckMatchType, DefinedType, FuncId, Insn, LENGTH, NOT, SIZE, Sym};
+use crate::insn::{ASET, BLOCK_GIVEN, BinaryOp, BlockArg, CheckMatchType, DefinedType, FuncId, HashCopy, Insn, Keywords, LENGTH, NOT, SIZE, Splat, Sym};
 use crate::value::Value as V;
 use bassan::{ArgList, Edge, Func, Inst, Term};
 use std::fmt;
@@ -123,6 +123,7 @@ pub enum Op {
     NewArray(u32, u32, u32),
     /// (destination, value, 1 if its only use is the lone `*x` argument of a send: an Array is
     /// then passed as it is, not copied, as CRuby's `splatarray false`)
+    /// 2 and more: `Insn::SplatHash`, 2 + its `HashCopy` (not a variant of its own: gcd +0.6 %, `run`'s code).
     SplatArray(u32, u32, u32),
     /// (destination, start and length of the keys and values in the pool)
     NewHash(u32, u32, u32),
@@ -229,8 +230,37 @@ pub struct SendSite {
     /// The call may call a private method (`Insn::Send`'s `fcall`).
     pub fcall: bool,
     pub block: SiteBlock,
-    pub splat: bool,
-    pub kw: bool,
+    pub splat: Splat,
+    pub kw: KwCode,
+}
+
+/// `Keywords` in 4 bytes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct KwCode(u32);
+
+impl KwCode {
+    pub const NONE: KwCode = KwCode(0);
+    pub const HASH: KwCode = KwCode(1);
+    /// The number of the list, if it is `Keywords::Names`.
+    #[inline]
+    pub fn names(self) -> Option<u32> { self.0.checked_sub(2) }
+    pub fn of(k: Keywords) -> Self {
+        KwCode(match k {
+            Keywords::None => 0,
+            Keywords::Hash => 1,
+            Keywords::Names(n) => n + 2,
+        })
+    }
+    #[inline]
+    pub fn get(self) -> Keywords {
+        match self.0 {
+            0 => Keywords::None,
+            1 => Keywords::Hash,
+            n => Keywords::Names(n - 2),
+        }
+    }
+    #[inline]
+    pub fn any(self) -> bool { self.0 != 0 }
 }
 
 /// What a call site is besides a plain call.
@@ -242,6 +272,8 @@ pub enum SiteForm {
     /// `Insn::Send`'s `refined` (docs/refinements.md): `Vm::send_miss` never fills its cache.
     Refined,
     RefinedVcall,
+    /// The send of an `opt_*` op: its arguments are in the op, `SendSite::args` only counts them.
+    Opt,
 }
 
 impl SiteForm {
@@ -325,8 +357,14 @@ pub struct Code {
     pub rest: bool,
     /// `rest || npost > 0`: the arguments are not simply copied to the parameters in order.
     pub rest_or_post: bool,
-    /// The last parameter takes the keyword arguments (counted in `nparams`).
+    /// It takes keywords, or takes none by `**nil` (`FuncInfo` has more of them).
     pub kw: bool,
+    /// The parameters of the keywords, the last ones but `&b` (counted in `nparams`): one for each
+    /// name, UNDEF if it is not given, then `**rest`.
+    pub nkw: u16,
+    /// The parameters are only required, optional and named ones, one register each, in the frame:
+    /// a call site can say which argument goes where (`Vm::bind_site`).
+    pub direct: bool,
     /// A block's last parameter is `&b` (counted in `nparams`).
     pub block_param: bool,
     /// A block whose arguments `Vm::block_args` lays out (not only required, optional, `*rest`).
@@ -513,7 +551,7 @@ fn fuse_branches(ops: &mut [Op]) {
 
 impl SendSite {
     /// The site of an `opt_*` op: `argc` arguments in its registers, no block.
-    fn opt(mid: Sym, argc: u32, fcall: bool) -> Self { SendSite { mid, args: ArgList { start: 0, len: argc }, form: SiteForm::Call, fcall, block: SiteBlock::None, splat: false, kw: false } }
+    fn opt(mid: Sym, argc: u32, fcall: bool) -> Self { SendSite { mid, args: ArgList { start: 0, len: argc }, form: SiteForm::Opt, fcall, block: SiteBlock::None, splat: Splat::No, kw: KwCode::NONE } }
 }
 
 impl Code {
@@ -686,7 +724,7 @@ pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables, jit: bool) -> 
             }
             l.line = b.lines.get(i).copied().unwrap_or(0);
             let op = match op_of(&l.rename(inst), sites, imm_arg(inst, &imm)) {
-                Op::SplatArray(d, v, _) if let Insn::SplatArray(x, _) = inst && lone[x.index()] => Op::SplatArray(d, v, 1),
+                Op::SplatArray(d, v, _) if let Insn::SplatArray(x, ..) = inst && lone[x.index()] => Op::SplatArray(d, v, 1),
                 op => op,
             };
             l.push(op);
@@ -773,7 +811,7 @@ pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables, jit: bool) -> 
     // A pack block is taken only with one argument.
     let (fast_lo, fast_span) = if info.pack { (1, 0) } else { (nparams, u32::MAX) };
     let fast_block = !info.rest && !(info.npost > 0 || info.kw || info.block_param) && nregs + info.nenv <= crate::vm::SMALL_FRAME as u32;
-    let code = Code { name: f.name.clone(), ops: l.ops.into_iter().map(std::cell::Cell::new).collect(), ivar_names, lines: l.lines, block_level: u16::try_from(info.block_level).expect("blocks nested too deep"), handlers: l.handlers, nregs, nenv: info.nenv, frame: nregs + info.nenv, nparams: f.blocks[0].params.len() as u32 - 1, nrequired: info.nrequired, npost: info.npost, rest: info.rest, rest_or_post: info.rest || info.npost > 0, block_param: info.block_param, block_args_slow: info.npost > 0 || info.kw || info.block_param, kw: info.kw, simple: !info.rest && info.npost == 0 && !info.kw && !info.block_param && info.nrequired == f.blocks[0].params.len() as u32 - 1 && nregs + info.nenv >= f.blocks[0].params.len() as u32, file: info.file, pack: info.pack, values: info.values, fast_block, fast_lo, fast_span, pool };
+    let code = Code { name: f.name.clone(), ops: l.ops.into_iter().map(std::cell::Cell::new).collect(), ivar_names, lines: l.lines, block_level: u16::try_from(info.block_level).expect("blocks nested too deep"), handlers: l.handlers, nregs, nenv: info.nenv, frame: nregs + info.nenv, nparams: f.blocks[0].params.len() as u32 - 1, nrequired: info.nrequired, npost: info.npost, rest: info.rest, rest_or_post: info.rest || info.npost > 0, block_param: info.block_param, block_args_slow: info.npost > 0 || info.kw || info.block_param, kw: info.kw, nkw: u16::try_from(info.nkw).expect("too many keywords"), direct: !info.rest && info.npost == 0 && !info.kwrest && !info.block_param && !info.block && nregs + info.nenv > nparams, simple: !info.rest && info.npost == 0 && !info.kw && !info.block_param && info.nrequired == f.blocks[0].params.len() as u32 - 1 && nregs + info.nenv >= f.blocks[0].params.len() as u32, file: info.file, pack: info.pack, values: info.values, fast_block, fast_lo, fast_span, pool };
     (code, l.reg, map)
 }
 
@@ -1321,7 +1359,7 @@ fn lone_splats(f: &Func<Insn>) -> Vec<bool> {
         for inst in insts {
             f.inst_uses(inst, &mut count);
             // Not with `&b`: its `to_proc` runs before the call and may change the Array.
-            if let Insn::Send { args, splat: true, kw: false, block, .. } = inst
+            if let Insn::Send { args, splat: Splat::Whole, kw: Keywords::None, block, .. } = inst
                 && !matches!(block, BlockArg::Pass(_) | BlockArg::Forward(_))
                 && let [a] = args.get(&f.pool)
             {
@@ -1338,7 +1376,7 @@ fn lone_splats(f: &Func<Insn>) -> Vec<bool> {
     }
     for b in &f.blocks {
         for inst in &b.insts {
-            if let Insn::SplatArray(d, _) = inst {
+            if let Insn::SplatArray(d, ..) = inst {
                 lone[d.0 as usize] &= uses[d.0 as usize] == 1;
             }
         }
@@ -1347,7 +1385,7 @@ fn lone_splats(f: &Func<Insn>) -> Vec<bool> {
     let mut out = vec![false; f.num_values as usize];
     for b in &f.blocks {
         for inst in &b.insts {
-            if let Insn::SplatArray(d, _) = inst {
+            if let Insn::SplatArray(d, ..) = inst {
                 out[d.0 as usize] = lone[d.0 as usize];
             }
         }
@@ -1660,13 +1698,13 @@ fn op_of(inst: &Insn, tables: &mut Tables, imm: Option<i32>) -> Op {
             Op::OptNot(dst.0, recv.0, cache)
         }
         Insn::Send { dst, recv, mid, args, cache, vcall, fcall, block, splat, kw, refined } => {
-            tables.site(cache, SendSite { mid, args, form: SiteForm::of(vcall, refined), fcall, block: SiteBlock::of(block), splat, kw });
+            tables.site(cache, SendSite { mid, args, form: SiteForm::of(vcall, refined), fcall, block: SiteBlock::of(block), splat, kw: KwCode::of(kw) });
             Op::Send(dst.0, recv.0, cache)
         }
         Insn::DefineMethod { mid, func } => Op::DefineMethod(mid, func),
         Insn::DefineSingletonMethod { obj, mid, func } => Op::DefineSingletonMethod(obj.0, mid, func),
         Insn::Super { dst, args, cache, block, splat, kw } => {
-            tables.site(cache, SendSite { mid: Sym(0), args, form: SiteForm::Call, fcall: true, block: SiteBlock::of(block), splat, kw });
+            tables.site(cache, SendSite { mid: Sym(0), args, form: SiteForm::Call, fcall: true, block: SiteBlock::of(block), splat, kw: KwCode::of(kw) });
             Op::Super(dst.0, cache)
         }
         Insn::DefineClass { dst, name, superclass, body, module, under } => {
@@ -1704,7 +1742,8 @@ fn op_of(inst: &Insn, tables: &mut Tables, imm: Option<i32>) -> Op {
         Insn::ArgumentMissing(d, v) => Op::ArgumentMissing(d.0, v.0),
         Insn::NewString(d, i) => Op::NewString(d.0, i),
         Insn::NewArray(d, args) => Op::NewArray(d.0, args.start, args.len),
-        Insn::SplatArray(d, v) => Op::SplatArray(d.0, v.0, 0),
+        Insn::SplatArray(d, v, shared) => Op::SplatArray(d.0, v.0, shared as u32),
+        Insn::SplatHash(d, v, copy) => Op::SplatArray(d.0, v.0, 2 + copy as u32),
         Insn::NewHash(d, args) => Op::NewHash(d.0, args.start, args.len),
         Insn::ConcatArray(d, a, b) => Op::ConcatArray(d.0, a.0, b.0),
         Insn::ToArray(d, v) => Op::ToArray(d.0, v.0),
@@ -1783,6 +1822,7 @@ impl fmt::Display for Code {
                 Op::ArgumentMissing(d, v) => write!(f, "v{d} = argument_missing v{v}")?,
                 Op::NewString(d, i) => write!(f, "v{d} = new_string string{}{}", i & !crate::insn::FROZEN_STRING, if i & crate::insn::FROZEN_STRING != 0 { " frozen" } else { "" })?,
                 Op::NewArray(d, start, len) => write!(f, "v{d} = new_array pool[{start}..{}]", start + len)?,
+                Op::SplatArray(d, v, m @ 2..) => write!(f, "v{d} = splat_hash v{v}{}", [HashCopy::No, HashCopy::Pairs, HashCopy::Super][m as usize - 2].mark())?,
                 Op::SplatArray(d, v, 0) => write!(f, "v{d} = splat_array v{v}")?,
                 Op::SplatArray(d, v, _) => write!(f, "v{d} = splat_array v{v} (not copied)")?,
                 Op::NewHash(d, start, len) => write!(f, "v{d} = new_hash pool[{start}..{}]", start + len)?,
@@ -1848,14 +1888,14 @@ mod tests {
 
     /// `Program::sites` is indexed on every send.
     #[test]
-    fn send_site_is_28_bytes() {
-        assert_eq!(std::mem::size_of::<SendSite>(), 28);
+    fn send_site_is_32_bytes() {
+        assert_eq!(std::mem::size_of::<SendSite>(), 32);
     }
 
     /// No longer a limit of the call path: `Vm::codes` holds references (8 bytes), not `Code`s
-    /// (docs/require.md 1.3).  Kept to see a change of the size (+24 for `ivar_names`, opt-7; +8 for `pack` and `fast_*`, enum-2).
+    /// (docs/require.md 1.3).  Kept to see a change of the size (+24 for `ivar_names`, opt-7; +8 for `pack` and `fast_*`, enum-2; +8 for `nkw` and `direct`, call-1).
     #[test]
-    fn code_is_192_bytes() {
-        assert_eq!(std::mem::size_of::<Code>(), 192);
+    fn code_is_200_bytes() {
+        assert_eq!(std::mem::size_of::<Code>(), 200);
     }
 }
