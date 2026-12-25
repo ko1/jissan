@@ -4,6 +4,7 @@
 
 ## 2026-12-24 cext-1（C 拡張の互換層、段 1。docs/cext.md）
 
+- [x] rails 束 4 の段 2: sqlite3・bigdecimal・digest・psych・date・openssl・erb/escape・cgi/escape が、ソースのまま動く。残り（`Date.parse` の後読み = 束 3、本物の socket = 4c）は todo の束 3・4c。
 - [x] rails 束 4 の段 1: CRuby の C API の互換層の仕組みと、json（parser・generator）・racc（cparse）。ソースは変えていない。2639bdc。
 - [x] `[P2][M]` 要旨: Integer 以外の Range の反復（`(Date.new(..)..Date.new(..)).each`・`succ` を持つ object・`to_a`・`step`）が actual TypeError「can't iterate from Date」・expected 反復する（cext-1 12-24、C 拡張の試験で見つけた。array.rs の Range#each・`range_to_vec`）。Rails は日付の範囲で使う
   - 直し: cext-1（array.rs の `walk`。`each`・`to_a`・`first(n)`・`min` / `max` の block と n・`count`・`reverse_each` ほか）。tests/rb `range_succ_1224`、t/hand `garuby_range_succ_1224`。
@@ -917,3 +918,6 @@ puts [1,2].sum
 - [x] 本物の正規表現（re-1 2026-12-24、rails 束 3、docs/regexp.md）: Onigmo の Ruby の構文を全部、自前の照合器で（`unsafe` と外の依存なし）。railsbench の 1,078 個が CRuby と同じ。step の上限は無く、爆発する形は失敗を覚えて抜ける。「いつ作るか」の問いの答えでもある。
 - [x] Regexp の literal は 1 つの frozen な object、`Regexp.new` の再定義はリテラルに効かない、`/a{5,4}/` は CRuby と同じ、`if /re/` は `$_` と照合（re-1 2026-12-24）。
 - [x] Regexp が `to_str` を呼ぶ、`Regexp.allocate`、`Regexp#dup`（re-1 2026-12-24）。
+- [x] `[P1][M]` 要旨: rails 束 1A〜C（docs/rails-plan.md）。`autoload`・`const_added`、`append_features` ほかの hook、`class K < Module` の `new`、`ruby2_keywords`。brief と再現は trials `2026-12-24-garuby-rails-gap` の `briefs/bundle-1-module-hooks.md`・`repro/core1.rb`。ref-1 の merge の後。下の `ruby2_keywords`・「無い機能」の項と同じもの。（済み: rails-1c 2026-12-24、docs/autoload.md・docs/ruby2_keywords.md）
+- [x] `[P2][M]` 要旨: `ruby2_keywords` が何もしない（確認 12-24）。`ruby2_keywords def m(*a) = n(*a)` の `m(1, k: 2)` #=> `[[1, {k: 2}], {}]` (expected: `[[1], {k: 2}]`)。Hash の印と展開が要る（旧 L23・L122 (a)）。（済み: rails-1c 2026-12-24、docs/autoload.md・docs/ruby2_keywords.md）
+- [x] `[P3][S]` 要旨: 自前の `extend_object` / `append_features` を `extend` / `include` が呼ばない（sem-3 12-24）。actual: 黙って普通に混ぜる / expected: 上書きしたものだけを呼ぶ。（済み: rails-1c 2026-12-24、docs/autoload.md・docs/ruby2_keywords.md）

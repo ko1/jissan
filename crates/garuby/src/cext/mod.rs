@@ -405,6 +405,7 @@ fn define_class(vm: &mut Vm, outer: ClassId, name: Sym, sup: Option<ClassId>, to
     let is_module = sup.is_none();
     if vm.own_constant(outer, name, top)?.is_none() {
         let c = vm.new_class(outer, name, sup, is_module);
+        vm.const_added(outer, name, top)?;
         if let Some(s) = sup {
             vm.hook(Value::class(s), crate::vm::INHERITED, Value::class(c), top)?;
         }

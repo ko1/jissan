@@ -385,16 +385,6 @@ class Hash
     h
   end
 
-  def filter_map
-    return __enum(:filter_map, :size) unless block_given?
-    a = []
-    each do |k, v|
-      r = yield(k, v)
-      a << r if r
-    end
-    a
-  end
-
   def key(value)
     each { |k, v| return k if v == value }
     nil
@@ -535,11 +525,11 @@ module Process
 end
 
 module Kernel
-  def to_enum(meth = :each, *args, &size)
+  ruby2_keywords def to_enum(meth = :each, *args, &size)
     Enumerator.new(self, meth, args, size)
   end
 
-  def enum_for(meth = :each, *args, &size)
+  ruby2_keywords def enum_for(meth = :each, *args, &size)
     Enumerator.new(self, meth, args, size)
   end
 
@@ -594,10 +584,6 @@ class Method
     m = self
     lambda { |*a, **kw, &b| m.call(*a, **kw, &b) }
   end
-end
-
-class Module
-  def ruby2_keywords(*) = nil
 end
 
 class Hash

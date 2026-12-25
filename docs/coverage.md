@@ -7,6 +7,12 @@
 garuby はファイル全体を先にコンパイルするので、未対応の構文が 1 つあるとファイルの
 出力は全部なくなる。行単位の PASS 数は、ほとんど「コンパイルできたファイル」の数で決まる。
 
+## 2026-12-24（rails-1c: autoload・include の hook・ruby2_keywords の前後、正解は CRuby master 97ba7325bc）
+
+関門の `mt-plain` / `mt-jit30`（gates/rails-1c-1.txt、3,514 file、前 = master 171db18、後 = ecb85e2）: PASS は `--jit` 無しで 593,648 → 598,843、`--jit`（しきい値 30）で 592,930 → 598,843。
+約 6,000 行が FAIL から PASS に変わった。PASS から FAIL の行は、直した 4 種（docs/bug-ledger.md）、行のずれ 2 本、負荷の時間切れ 2 本と、`ruby2kw_set_guard_1021` の後ろ 4 行（`Kernel#system` が無いので途中で止まる。rails-1d が足す）。
+ruby/spec（language・core）は、基準より良い file が 76、悪い file は `core/mutex/sleep_spec.rb` だけ（前からの todo）。基準を上げた。
+
 ## 2026-12-24（String ごとの encoding の前後、正解は CRuby master 97ba7325bc）
 
 前 = refinement まで（ref1 の 8be45a9）、後 = その上に encoding を入れた 0d20c17。同じ回に同じ rubyharness を流した（`~/ruby/src/trials/2026-12-22-garuby-jit-teams/gates/enc-1-gate7.txt`、`JOBS=2`）。単位は出力行。

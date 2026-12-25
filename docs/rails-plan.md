@@ -21,7 +21,7 @@
 
 | 束 | 中身 | 大きさ | 中核 | 先に要るもの | 途中の目標 |
 |---|---|---|---|---|---|
-| 1A〜C | autoload・const_added、include の hook、Module のサブクラス、ruby2_keywords | M | はい | ref-1 の merge | `repro/core1.rb` |
+| 1A〜C（済み、rails-1c） | autoload・const_added、include の hook、Module のサブクラス、ruby2_keywords | M | はい | ref-1 の merge | `repro/core1.rb` |
 | 1D | File / Dir / IO、定数、小さい method | M | いいえ | | `repro/file1.rb`、logger・rack が読める |
 | 2 | encoding の残り: byte の IO と unpack、UTF-16LE / BE への変換、`encode(xml:)`、urandom | M | String | enc-1 | tzinfo の全時間帯が読める、mail・marcel |
 | 3 **済み**（re-1 12-24、[regexp.md](regexp.md)） | 正規表現の本物（後読み・atomic・possessive・`\G`・`\k`・`\g`・`&&`・`\p{}`、step の上限なし） | L | いいえ | encoding の形 | `tables/regexps.txt` の 1,078 個が CRuby と同じ結果（19 個ずつの文字列で 22,210 行）。shimgate は正規表現の当て木なしで通る。uri は autoload（1A）待ち |

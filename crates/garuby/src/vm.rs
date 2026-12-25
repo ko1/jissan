@@ -30,7 +30,7 @@ use crate::compile::{CompileState, FuncInfo, Unit};
 use crate::enc::{CR_ASCII, CR_UNKNOWN, CR_VALID, Enc, Str, Tag};
 use crate::shape::{ShapeId, Shapes};
 use crate::heap::{ArrayBuf, BindingData, ClassRefs, Config as HeapConfig, ExceptionData, External, Heap, Jump, JumpKind, Kind as HeapKind, MethodData, Pending, Place, ProcData, StrBuf};
-use crate::insn::{BLOCK_GIVEN, BinaryOp, CheckMatchType, DefinedType, FuncId, NOT, Sym, intern};
+use crate::insn::{BLOCK_GIVEN, METHOD_ADDED, METHOD_UNDEFINED, BinaryOp, CheckMatchType, DefinedType, FuncId, NOT, Sym, intern};
 use crate::value::{BUILTIN_CLASSES, BUILTIN_MODULES, ClassId, Kind, Value};
 use std::collections::HashMap;
 use std::io::Write;
@@ -39,6 +39,8 @@ use std::io::Write;
 mod sclass_gc;
 #[path = "refine.rs"]
 pub(crate) mod refine;
+#[path = "autoload.rs"]
+mod autoload;
 // The JIT's runtime: it is the interpreter's code for one op, so it lives in this module.
 #[path = "jit/rt.rs"]
 mod jit_rt;
@@ -62,6 +64,9 @@ thread_local! {
 /// values the collector does not update).  Global, not per `Vm`: `ConstTable`
 /// has no `Vm` (several `Vm`s in one process only invalidate each other's caches).
 static CONST_SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// A class's name is of a constant (not `""`, nor that of one in a class without a name).
+fn stays(name: &str) -> bool { !name.is_empty() && !name.starts_with("#<") }
 
 fn const_changed() { CONST_SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
 
@@ -90,9 +95,23 @@ impl ConstTable {
     pub fn remove(&mut self, name: &Sym) -> Option<Value> {
         const_changed();
         let v = self.map.remove(name)?;
-        self.order.retain(|n| n != name);
-        self.deprecated.retain(|n| n != name);
+        self.forget(*name);
         Some(v)
+    }
+    fn forget(&mut self, name: Sym) {
+        self.order.retain(|n| *n != name);
+        self.deprecated.retain(|n| *n != name);
+        self.private.retain(|n| *n != name);
+    }
+    /// The entry `name` of `autoload`, which is in `order` already, is loaded: its value, and the
+    /// visibility it has from now on.
+    fn settle(&mut self, name: Sym, v: Value, private: bool, deprecated: bool) {
+        self.map.insert(name, v);
+        self.set_private(name, private);
+        self.deprecated.retain(|n| *n != name);
+        if deprecated {
+            self.deprecated.push(name);
+        }
     }
     pub fn values_mut(&mut self) -> impl Iterator<Item = &mut Value> {
         const_changed();
@@ -774,6 +793,9 @@ pub struct Vm<'p> {
     pub(crate) default_external: Option<Enc>,
     pub(crate) default_internal: Option<Enc>,
     pub(crate) sigs: HashMap<u32, (String, u32)>,
+    /// `ruby2_keywords` (docs/ruby2_keywords.md): the functions marked, and whether there may be a Hash that is.
+    r2k_funcs: std::collections::HashSet<u32>,
+    marked_hashes: bool,
     /// Where `attr_reader` / `attr_writer` / `attr_accessor` defined a method: (file, line), for `source_location`.
     pub(crate) attr_locs: HashMap<(ClassId, Sym), (u32, u32)>,
     /// The source files, by `Code::file`.
@@ -884,11 +906,10 @@ pub struct Vm<'p> {
     /// `lookup` for `send(:name)` (`through_send_slow`), direct-mapped by (class, name), valid
     /// while `serial` is the entry's.
     send_cache: Vec<SendCache>,
-    /// `method_added`, `singleton_method_added`.
-    added_syms: [Sym; 2],
-    /// Has a method of a name in `added_syms` been defined (not the builtin ones)?  Until then
-    /// a definition calls no hook.
-    added_hook: bool,
+    /// Which of `insn::HOOKS` a program has defined a method of, by bit: until then a definition, an
+    /// `include`, a constant calls no hook.
+    hooks: u32,
+    autoloads: autoload::Autoloads,
     /// Has a method `to_ary` been defined?  Until then Array#flatten looks for none.
     pub(crate) to_ary_defined: bool,
     /// Has the program defined a method `default` (of a Hash, maybe)?
@@ -948,6 +969,8 @@ impl<'p> Vm<'p> {
             default_external: None,
             default_internal: None,
             sigs: HashMap::new(),
+            r2k_funcs: Default::default(),
+            marked_hashes: false,
             attr_locs: HashMap::new(),
             files: Vec::new(),
             jit: crate::jit::Jit::new(compile.jit),
@@ -1003,8 +1026,8 @@ impl<'p> Vm<'p> {
             missing_sym: intern("method_missing"),
             send_syms: [intern("send"), intern("__send__")],
             send_cache: vec![SendCache { serial: 0, class: NO_CLASS, name: Sym(0), method: None }; SEND_CACHE],
-            added_syms: [intern("method_added"), intern("singleton_method_added")],
-            added_hook: false,
+            hooks: 0,
+            autoloads: Default::default(),
             to_ary_defined: false,
             default_defined: false,
             default_sym: intern("default"),
@@ -1353,6 +1376,8 @@ impl<'p> Vm<'p> {
         assert!(i < a.argc, "argument {i} of {} read by {}", a.argc, self.ec.frames.last().map_or(String::new(), |f| self.method_label(f.method.0, f.method.1)));
         self.ec.regs[a.at + 1 + i]
     }
+    /// Puts `v` in the place of argument `i`: what converts it reads it there after a GC point.
+    pub(crate) fn set_arg(&mut self, a: &Args, i: usize, v: Value) { self.ec.regs[a.at + 1 + i] = v; }
     /// Runs `f` with `x` as the argument of a call of one argument whose registers are after
     /// `a`'s: for what converts an argument, on a value from elsewhere.  A root, as any.
     pub(crate) fn with_item<R>(&mut self, a: &Args, x: Value, f: impl FnOnce(&mut Vm, &Args) -> Result<R>) -> Result<R> {
@@ -1513,6 +1538,7 @@ impl<'p> Vm<'p> {
             }
         }
         c.forward(&mut self.main);
+        self.autoloads.values_mut().for_each(|v| c.forward(v));
         if self.cext.used() {
             self.cext.trace(&mut c);
             self.ec.cext.trace(&mut c, None);
@@ -1538,6 +1564,7 @@ impl<'p> Vm<'p> {
         self.heap.finish(c);
         if freed {
             self.default_visibility.retain(|e| self.fibers.is_live(e.2));
+            self.end_autoloads();
         }
     }
 
@@ -1697,11 +1724,22 @@ impl<'p> Vm<'p> {
         const_changed();
     }
 
-    /// A class with no name yet (`resolve_anon_name`).
+    /// A class with no name yet (`name_class`).
     pub(crate) fn new_anon_class(&mut self, superclass: ClassId) -> ClassId { self.new_anon(Some(superclass), false) }
 
     /// `Module.new`: as `new_anon_class`.
     pub(crate) fn new_anon_module(&mut self) -> ClassId { self.new_anon(None, true) }
+
+    /// A module with no name of the class `k`, Module or a subclass of it.
+    pub(crate) fn new_module_of(&mut self, k: ClassId) -> ClassId {
+        let c = self.new_anon(None, true);
+        if k != ClassId::MODULE {
+            let meta = self.classes[c.0 as usize].meta.expect("a module's singleton class");
+            self.classes[meta.0 as usize].superclass = Some(k);
+            const_changed();
+        }
+        c
+    }
 
     fn new_anon(&mut self, superclass: Option<ClassId>, is_module: bool) -> ClassId {
         let c = ClassId(self.classes.len() as u32);
@@ -1711,69 +1749,97 @@ impl<'p> Vm<'p> {
         c
     }
 
-    /// The name of a class made without one: the first constant found that holds it (CRuby
-    /// names it at the assignment; looking here keeps that out of the constant-set path).
-    pub(crate) fn resolve_anon_name(&mut self, c: ClassId) {
-        // (a module around it without a name: the name is not the last one yet)
-        if let Some(full) = self.find_anon_name(c, 0).filter(|n| !n.starts_with('#')) {
-            if let Some(m) = self.classes[c.0 as usize].meta {
-                self.classes[m.0 as usize].name = format!("#<Class:{full}>");
-            }
-            self.classes[c.0 as usize].name = full;
+    /// The constant `name` of `under` is the class `k`: that is its name if it has none that stays (CRuby
+    /// names it at the assignment, and what is in it with it).  One in a class without a name gets a name that
+    /// begins with the class's `#<Module:0x...>`, until that has one.
+    #[inline]
+    fn name_class(&mut self, under: ClassId, name: Sym, k: ClassId) {
+        let k0 = &self.classes[k.0 as usize];
+        if !k0.is_singleton && !stays(&k0.name) {
+            self.name_class_now(under, name, k);
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn name_class_now(&mut self, under: ClassId, name: Sym, k: ClassId) {
+        let path = self.path_in(under, name);
+        if stays(&path) {
+            self.set_class_path(k, path);
+        } else if self.classes[k.0 as usize].name.is_empty() {
+            self.set_class_name(k, path);
+        }
+    }
+
+    /// The name of the constant `name` of `under`.
+    fn path_in(&self, under: ClassId, name: Sym) -> String {
+        if under == ClassId::OBJECT {
+            return name.name();
+        }
+        let k = &self.classes[under.0 as usize];
+        if !k.is_singleton && !k.name.is_empty() {
+            return [&k.name, "::", &name.name()].concat();
+        }
+        if k.is_singleton { format!("#<Class:0x{:016x}>::{}", 0x1000 + 8 * under.0 as u64, name.name()) } else { format!("{}::{}", self.class_display(under), name.name()) }
+    }
+
+    fn set_class_name(&mut self, k: ClassId, path: String) {
+        if let Some(m) = self.classes[k.0 as usize].meta {
+            self.classes[m.0 as usize].name = ["#<Class:", &path, ">"].concat();
+        }
+        self.classes[k.0 as usize].name = path;
+    }
+
+    /// set_namespace_path: `k` and the classes in it that have no name that stays.
+    fn set_class_path(&mut self, k: ClassId, path: String) {
+        let t = &self.classes[k.0 as usize].constants;
+        // (`X = Class.new`: most have none)
+        if t.names().is_empty() {
+            return self.set_class_name(k, path);
+        }
+        let inner: Vec<(Sym, ClassId)> = t.names().iter().filter_map(|&n| match t.get(&n)?.kind() { Kind::Class(c) => Some((n, c)), _ => None }).collect();
+        self.set_class_name(k, path);
+        for (n, c) in inner {
+            let kc = &self.classes[c.0 as usize];
+            if !kc.is_singleton && !stays(&kc.name) {
+                let path = format!("{}::{}", self.class_name(k), n.name());
+                self.set_class_path(c, path);
+            }
+        }
+    }
+
+    /// `#<Class:0x...>`, `#<Module:0x...>` (of the class it is: a subclass of Module may have made it).
+    pub(crate) fn anon_label(&self, c: ClassId) -> String { format!("#<{}:0x{:016x}>", if self.classes[c.0 as usize].is_module { self.class_display(self.real_class(self.class_of(Value::class(c)))) } else { "Class".into() }, 0x1000 + 8 * c.0 as u64) }
+
+    /// `Module#to_s`; one with an address in it is a text of C's (`new_formatted`).
+    pub(crate) fn class_text(&mut self, c: ClassId) -> Value {
+        let s = self.class_display(c);
+        if !self.classes[c.0 as usize].is_singleton && s.contains(":0x") { self.new_formatted(s) } else { self.new_text(s) }
     }
 
     /// `c` as an error message names it: its name, or `#<Class:0x...>` while it has none.
     pub(crate) fn class_display(&self, c: ClassId) -> String {
-        match self.find_anon_name(c, 0).unwrap_or_else(|| self.class_name(c).to_string()).as_str() {
+        let k = &self.classes[c.0 as usize];
+        if let (true, Some(a)) = (k.is_singleton, k.attached) {
+            return format!("#<Class:{}>", self.class_display(a));
+        }
+        match self.class_name(c) {
             "" if self.refined_class(c).is_some() => self.refinement_inspect(c).unwrap_or_default(),
-            "" => format!("#<{}:0x{:016x}>", if self.classes[c.0 as usize].is_module { "Module" } else { "Class" }, 0x1000 + 8 * c.0 as u64),
+            "" => self.anon_label(c),
             n => n.to_string(),
         }
-    }
-
-    /// The constant path holding `c`, when `c` has no name yet.  `depth`: modules without a name
-    /// may hold each other.
-    fn find_anon_name(&self, c: ClassId, depth: u32) -> Option<String> {
-        if !self.classes[c.0 as usize].name.is_empty() {
-            return None;
-        }
-        let me = Value::class(c);
-        // (in the order they were set: `iter` is in no order)
-        (0..self.classes.len()).find_map(|u| {
-            let k = &self.classes[u];
-            if k.is_singleton {
-                return None;
-            }
-            k.constants.names().iter().find(|n| k.constants.get(n) == Some(&me)).map(|n| if u == ClassId::OBJECT.0 as usize { n.name() } else { format!("{}::{}", self.outer_name(ClassId(u as u32), depth), n.name()) })
-        })
-    }
-
-    fn outer_name(&self, c: ClassId, depth: u32) -> String {
-        let k = &self.classes[c.0 as usize];
-        if !k.name.is_empty() {
-            return k.name.clone();
-        }
-        let found = if depth < 16 { self.find_anon_name(c, depth + 1) } else { None };
-        found.unwrap_or_else(|| format!("#<{}:0x{:016x}>", if k.is_module { "Module" } else { "Class" }, 0x1000 + 8 * c.0 as u64))
     }
 
     /// A new class or module, the constant `name` of `under`.
     pub(crate) fn new_class(&mut self, under: ClassId, name: Sym, superclass: Option<ClassId>, is_module: bool) -> ClassId {
         let c = ClassId(self.classes.len() as u32);
-        if self.class_name(under).is_empty() {
-            // (a module made by Module.new)
-            self.resolve_anon_name(under);
-        }
-        // Under a module that has no name yet it has none either: it is looked for when asked.
-        let full = match self.class_name(under) {
-            _ if under == ClassId::OBJECT => name.name(),
-            "" => String::new(),
-            u => format!("{u}::{}", name.name()),
-        };
+        let full = self.path_in(under, name);
         self.classes.push(Class { name: full, superclass, meta: None, is_module, is_singleton: false, includes: Vec::new(), prepends: Vec::new(), attached: None, ivars: Vec::new(), constants: ConstTable::default(), cvars: Vec::new(), frozen: false, slots_hint: 0, alloc: None });
         self.add_meta(c);
         self.link_meta(c);
+        if self.set_over_pending(under, name, Value::class(c)) {
+            return c;
+        }
         self.classes[under.0 as usize].constants.insert(name, Value::class(c));
         self.consts_changed(Some(name), false);
         self.note_const_place(under, name);
@@ -1786,16 +1852,21 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     pub(crate) fn set_constant(&mut self, c: ClassId, name: Sym, v: Value, top: usize) -> Result<()> {
         self.check_class_frozen(c)?;
+        if let Kind::Class(k) = v.kind() {
+            self.name_class(c, name, k);
+        }
         let mut warned = None;
         // `Time = x` replaces CRuby's Time (with the warning): make ours first.
         if c == ClassId::OBJECT && !self.lazy_made {
             self.lazy_names(name);
         }
+        if self.set_over_pending(c, name, v) {
+            return self.const_added(c, name, top);
+        }
         let old = self.classes[c.0 as usize].constants.insert(name, v);
         self.consts_changed(Some(name), false);
         if old.is_some() && self.global(intern("$VERBOSE")) != Value::NIL {
-            self.resolve_anon_name(c);
-            let full = if c == ClassId::OBJECT { name.name() } else { format!("{}::{}", self.class_name(c), name.name()) };
+            let full = if c == ClassId::OBJECT { name.name() } else { format!("{}::{}", self.class_display(c), name.name()) };
             let mut msg = String::new();
             if let Some((file, line)) = self.here() {
                 msg += &format!("{}:{line}: ", self.files[file as usize]);
@@ -1810,7 +1881,7 @@ impl<'p> Vm<'p> {
         if let Some(msg) = warned {
             self.warning_warn(msg, top)?;
         }
-        Ok(())
+        self.const_added(c, name, top)
     }
 
     /// `Warning.warn(msg)`, so a user-defined `Warning.warn` sees it.
@@ -1937,14 +2008,14 @@ impl<'p> Vm<'p> {
     /// The constant `name` of `c` or its ancestors (Object's, and what is mixed into it, too if `c` is a module).
     fn const_in_ancestors(&self, c: ClassId, name: Sym) -> Option<Value> {
         let o = self.const_owner_from(c, name, false)?;
-        self.classes[o.0 as usize].constants.get(&name).copied()
+        self.own_const(o, name)
     }
 
     /// `c::name`: the constant of `c` or its ancestors, but not Object's own (CRuby's `exclude`:
     /// no top-level constant through `A::B`; what is mixed into Object is found).
     fn const_from(&self, c: ClassId, name: Sym) -> Option<Value> {
         let o = self.const_owner_from(c, name, true)?;
-        self.classes[o.0 as usize].constants.get(&name).copied()
+        self.own_const(o, name)
     }
 
     /// The class whose constant `name` a lexical reference in `cref` finds.
@@ -1954,8 +2025,11 @@ impl<'p> Vm<'p> {
         let mut r = cref;
         while r != 0 {
             let (c, outer) = self.crefs[r as usize];
-            if self.classes[c.0 as usize].constants.contains_key(&name) {
+            if self.own_const(c, name).is_some() {
                 return Some(c);
+            }
+            if self.has_const_entry(c, name) {
+                break;
             }
             r = outer;
         }
@@ -1968,7 +2042,15 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     pub(crate) fn const_owner_from(&self, c: ClassId, name: Sym, strict: bool) -> Option<ClassId> {
-        let has = |a: &ClassId| self.classes[a.0 as usize].constants.contains_key(&name);
+        if self.may_autoload(name) {
+            return self.const_first(c, strict, |vm, a| vm.own_const(a, name).is_some());
+        }
+        self.const_first(c, strict, |vm, a| vm.classes[a.0 as usize].constants.contains_key(&name))
+    }
+
+    /// The first class of that order that `has` it.
+    fn const_first(&self, c: ClassId, strict: bool, has: impl Fn(&Self, ClassId) -> bool) -> Option<ClassId> {
+        let has = |a: &ClassId| has(self, *a);
         if let Some(a) = self.const_ancestors(c).into_iter().find(has) {
             return if strict && a == ClassId::OBJECT && c != ClassId::OBJECT { None } else { Some(a) };
         }
@@ -1990,9 +2072,8 @@ impl<'p> Vm<'p> {
         if site {
             return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("warning of a deprecated constant ({}) at a constant reference with Warning[:deprecated] on", name.name()));
         }
-        self.resolve_anon_name(o);
         let owner = match self.class_name(o) {
-            "" => format!("#<{}:0x{:016x}>", if self.classes[o.0 as usize].is_module { "Module" } else { "Class" }, 0x1000 + 8 * o.0 as u64),
+            "" => self.anon_label(o),
             n => n.to_string(),
         };
         let text = if o == ClassId::OBJECT { format!("::{}", name.name()) } else { format!("{owner}::{}", name.name()) };
@@ -2003,7 +2084,7 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     fn private_const_owner(&self, c: ClassId, name: Sym) -> Option<ClassId> {
-        let owner = self.const_owner_from(c, name, true)?;
+        let owner = self.const_entry_from(c, name, true)?;
         self.classes[owner.0 as usize].constants.is_private(name).then_some(owner)
     }
 
@@ -2012,7 +2093,6 @@ impl<'p> Vm<'p> {
     fn check_private_const(&mut self, c: ClassId, name: Sym) -> Result<()> {
         match self.private_const_owner(c, name) {
             Some(o) => {
-                self.resolve_anon_name(o);
                 err_named(ClassId::NAME_ERROR, format!("private constant {}::{} referenced", crate::builtins::inspect_plain(self, Value::class(o)), name.name()), name, Value::class(o))
             }
             None => Ok(()),
@@ -2171,8 +2251,12 @@ impl<'p> Vm<'p> {
         let mut r = cref;
         while r != 0 {
             let (c, outer) = self.crefs[r as usize];
-            if let Some(&v) = self.classes[c.0 as usize].constants.get(&name) {
+            if let Some(v) = self.own_const(c, name) {
                 return Ok(v);
+            }
+            // An entry that gave nothing ends the search of the scopes around (vm_get_ev_const).
+            if self.has_const_entry(c, name) {
+                break;
             }
             r = outer;
         }
@@ -2219,8 +2303,8 @@ impl<'p> Vm<'p> {
         if inherit && self.classes[c.0 as usize].is_module {
             from.extend(self.const_order(ClassId::OBJECT, true));
         }
-        let k = from.into_iter().find(|&a| self.classes[a.0 as usize].constants.contains_key(&name))?;
-        Some(self.const_places.get(&(k, name)).map(|&(file, line)| (self.files[file as usize].clone(), line)))
+        let k = from.into_iter().find(|&a| self.has_const_entry(a, name))?;
+        Some(self.pending_place(k, name).as_ref().or_else(|| self.const_places.get(&(k, name))).map(|&(file, line)| (self.files[file as usize].clone(), line)))
     }
 
     /// The classes and modules a constant is looked up in from `c`: `c` before its own prepends
@@ -2374,10 +2458,14 @@ impl<'p> Vm<'p> {
         if under == ClassId::OBJECT && self.internal_load == 0 {
             self.lazy_lib_const(name, top).transpose()?;
         }
-        match self.classes[under.0 as usize].constants.get(&name).map(|v| v.kind()) {
+        match self.const_to_reopen(under, name, top)?.map(|v| v.kind()) {
             Some(Kind::Class(c)) if self.classes[c.0 as usize].is_module => Ok(c),
             Some(_) => self.not_reopened(under, name, "module"),
-            None => Ok(self.new_class(under, name, None, true)),
+            None => {
+                let c = self.new_class(under, name, None, true);
+                self.const_added(under, name, top)?;
+                Ok(c)
+            }
         }
     }
 
@@ -2389,6 +2477,7 @@ impl<'p> Vm<'p> {
         let sup = match superclass.kind() {
             Kind::Nil => None,
             Kind::Class(c) if self.classes[c.0 as usize].is_singleton => return err(ClassId::TYPE_ERROR, "can't make subclass of singleton class"),
+            Kind::Class(ClassId::CLASS) => return err(ClassId::TYPE_ERROR, "can't make subclass of Class"),
             Kind::Class(c) if !self.classes[c.0 as usize].is_module => Some(c),
             _ => {
                 let given = self.class_display(self.real_class(self.class_of(superclass)));
@@ -2401,7 +2490,7 @@ impl<'p> Vm<'p> {
                 self.lazy_lib_const(name, top).transpose()?;
             }
         }
-        match self.classes[under.0 as usize].constants.get(&name).map(|v| v.kind()) {
+        match self.const_to_reopen(under, name, top)?.map(|v| v.kind()) {
             Some(Kind::Class(c)) if !self.classes[c.0 as usize].is_module => {
                 if sup.is_some() && sup != self.classes[c.0 as usize].superclass {
                     return err(ClassId::TYPE_ERROR, format!("superclass mismatch for class {}", name.name()));
@@ -2412,6 +2501,7 @@ impl<'p> Vm<'p> {
             None => {
                 let sup = sup.unwrap_or(ClassId::OBJECT);
                 let c = self.new_class(under, name, Some(sup), false);
+                self.const_added(under, name, top)?;
                 self.hook(Value::class(sup), INHERITED, Value::class(c), top)?;
                 Ok(c)
             }
@@ -2423,6 +2513,10 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     pub(crate) fn hook(&mut self, recv: Value, name: &str, arg: Value, top: usize) -> Result<()> {
+        // (a part of the core made at its first use has been there for the program)
+        if self.internal_load > 0 {
+            return Ok(());
+        }
         gc_point!(self, recv, arg);
         match self.lookup(self.class_of(recv), intern(name)) {
             Some(Method::Builtin(f, ..)) if std::ptr::fn_addr_eq(f, nop_hook as Builtin) => Ok(()),
@@ -2435,23 +2529,36 @@ impl<'p> Vm<'p> {
     /// `obj.singleton_method_added(:mid)` (CRuby's method_added in vm_method.c).  Nothing
     /// before a program defines one of them.
     #[inline]
-    pub(crate) fn method_added(&mut self, c: ClassId, mid: Sym, top: usize) -> Result<()> { if self.added_hook { self.call_method_added(c, mid, top) } else { Ok(()) } }
+    pub(crate) fn method_added(&mut self, c: ClassId, mid: Sym, top: usize) -> Result<()> { self.method_hook(c, mid, METHOD_ADDED, top) }
+
+    /// A program has defined a method `name` (one of `insn::HOOKS`) somewhere.
+    #[inline]
+    pub(crate) fn hooked(&self, name: Sym) -> bool { self.hooks != 0 && self.internal_load == 0 && crate::insn::hook_index(name).is_some_and(|i| self.hooks & 1 << i != 0) }
+
+    /// `method_added`, `method_removed`, `method_undefined` (`hook`), whose names for a singleton class follow them.
+    #[inline]
+    pub(crate) fn method_hook(&mut self, c: ClassId, mid: Sym, hook: Sym, top: usize) -> Result<()> {
+        if self.hooks >> crate::insn::hook_index(hook).unwrap() & 3 != 0 { self.call_method_hook(c, mid, hook, top) } else { Ok(()) }
+    }
 
     #[cold]
     #[inline(never)]
-    fn call_method_added(&mut self, c: ClassId, mid: Sym, top: usize) -> Result<()> {
+    fn call_method_hook(&mut self, c: ClassId, mid: Sym, hook: Sym, top: usize) -> Result<()> {
         let k = &self.classes[c.0 as usize];
         if !k.is_singleton {
-            return self.hook(Value::class(c), "method_added", Value::symbol(mid), top);
+            return self.hook(Value::class(c), &hook.name(), Value::symbol(mid), top);
         }
-        // An object's singleton class does not keep the object: the heap has the one of that class.
-        let attached = match k.attached {
+        match self.attached_object(c) {
+            Some(obj) => self.hook(obj, &Sym(hook.0 + 1).name(), Value::symbol(mid), top),
+            None => Ok(()),
+        }
+    }
+
+    /// What the singleton class `c` is of.  It does not keep an object: the heap has the one of that class.
+    pub(crate) fn attached_object(&self, c: ClassId) -> Option<Value> {
+        match self.classes[c.0 as usize].attached {
             Some(a) => Some(Value::class(a)),
             None => self.heap.find_of_class(c),
-        };
-        match attached {
-            Some(obj) => self.hook(obj, "singleton_method_added", Value::symbol(mid), top),
-            None => Ok(()),
         }
     }
 
@@ -2515,7 +2622,7 @@ impl<'p> Vm<'p> {
         self.pop_root();
         let who = match s {
             Some(Ok(v)) if self.string_bytes(v).is_some() => String::from_utf8_lossy(self.string_bytes(v).unwrap()).into_owned(),
-            _ => format!("#<{}:0x{:016x}>", if self.classes[c.0 as usize].is_module { "Module" } else { "Class" }, 0x1000 + 8 * c.0 as u64),
+            _ => self.anon_label(c),
         };
         self.missing_error_whom(recv, mid, why, format!("{prefix}{who}"))
     }
@@ -3036,7 +3143,7 @@ impl<'p> Vm<'p> {
             return err_named(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", mid.name(), self.class_label(c)), mid, Value::class(c));
         }
         self.set_method(c, mid, Method::Undef, Visibility::Public);
-        Ok(())
+        self.method_hook(c, mid, METHOD_UNDEFINED, top)
     }
 
     /// Puts `m` in the method table of `c` (invalidating the inline caches).
@@ -3055,8 +3162,8 @@ impl<'p> Vm<'p> {
                 crate::cext::keep_core(self, c, mid, was);
             }
         }
-        if self.added_syms.contains(&mid) {
-            self.added_hook = true;
+        if let Some(i) = crate::insn::hook_index(mid) {
+            self.hooks |= 1 << i;
         }
         self.to_ary_defined |= mid == self.to_ary_sym;
         self.default_defined |= mid == self.default_sym && self.track_defs;
@@ -3431,10 +3538,12 @@ impl<'p> Vm<'p> {
                 // An alias of a match variable is defined even without a match (CRuby).
                 self.globals.contains_key(&e) || PREDEFINED_GLOBALS.contains(&e.name().as_str()) || (e != name && matches!(e.name().as_bytes(), [b'$', b'&' | b'`' | b'\'' | b'+'] | [b'$', b'1'..=b'9', ..]))
             }
+            DefinedType::Const if self.may_autoload(name) => self.lexical_entry_defined(fr.cref, name),
             DefinedType::Const => self.lookup_const(fr.cref, name).is_ok() || self.lazy_pending(name) || self.lazy_names(name),
             DefinedType::ConstFrom => match recv.kind() {
                 Kind::Class(c) if self.lazy_pending_in(c, name) => true,
                 Kind::Class(ClassId::OBJECT) if self.lazy_names(name) => self.classes[ClassId::OBJECT.0 as usize].constants.contains_key(&name),
+                Kind::Class(c) if self.may_autoload(name) => self.const_entry_defined(c, name, true, true, true),
                 Kind::Class(c) => {
                     // (without Object's own, but with what is mixed into it)
                     let mut from = self.const_order(c, true).into_iter().filter(|&a| a != ClassId::OBJECT || c == ClassId::OBJECT);
@@ -4137,6 +4246,9 @@ impl<'p> Vm<'p> {
         let end = a.at + 1 + argc;
         Self::check_arity(argc, code.nrequired, if code.rest { u32::MAX } else { npos as u32 })?;
         if code.rest_or_post {
+            if a.kw {
+                self.mark_keywords(id, argc.checked_sub(1).map(|i| self.ec.regs[a.at + 1 + i]));
+            }
             self.enter_rest(id, a, argc, keywords);
         } else {
             // The registers past the parameters start nil: a value left by an earlier frame is
@@ -4325,13 +4437,13 @@ impl<'p> Vm<'p> {
         self.send_kw(recv, mid, args, blk, kw, top)
     }
 
-    /// The constant `name` of `c` itself (a core one that is made at its first use is made).
+    /// The constant `name` of `c` itself (a core one that is made at its first use is made, an `autoload` loaded).
     pub(crate) fn own_constant(&mut self, c: ClassId, name: Sym, top: usize) -> Result<Option<Value>> {
         if c == ClassId::OBJECT {
             self.lazy_names(name);
             self.lazy_lib_const(name, top).transpose()?;
         }
-        Ok(self.classes[c.0 as usize].constants.get(&name).copied())
+        self.const_to_reopen(c, name, top)
     }
 
     /// `send_kw` with the block `p` (a Proc, a Symbol, nil), as `recv.mid(*args, &p)`.
@@ -4592,6 +4704,9 @@ impl<'p> Vm<'p> {
             }
             _ => args,
         };
+        if kw && code.rest {
+            self.mark_keywords(br.func, args.last().copied());
+        }
         let frame = code.frame as usize;
         self.reserve(top + frame)?;
         self.ec.regs[top] = br.self_v;
@@ -4682,6 +4797,9 @@ impl<'p> Vm<'p> {
             }
             given.truncate(max);
         }
+        if kw && rest {
+            self.mark_keywords(br.func, given.last().copied());
+        }
         // Read again: `block_arg0` may have collected.
         let br = self.ec.blocks[h as usize];
         let frame = code.frame as usize;
@@ -4736,7 +4854,10 @@ impl<'p> Vm<'p> {
     /// `yield` from a builtin with `self_v` as the block's self and `c` as the class its `def`
     /// defines in (CRuby's yield_under: `class_exec`, `Class.new { }`).  `break` leaves the
     /// builtin's call, as from `yield_block`.
-    pub(crate) fn yield_under(&mut self, a: &Args, self_v: Value, c: ClassId, args: &[Value]) -> Result {
+    pub(crate) fn yield_under(&mut self, a: &Args, self_v: Value, c: ClassId, args: &[Value]) -> Result { self.yield_under_kw(a, self_v, c, args, false) }
+
+    /// `yield_under`; `kw`: the last argument is the Hash of keyword arguments (`instance_exec`, `class_exec`).
+    pub(crate) fn yield_under_kw(&mut self, a: &Args, self_v: Value, c: ClassId, args: &[Value], kw: bool) -> Result {
         if a.blk == NO_BLOCK {
             return err(ClassId::LOCAL_JUMP_ERROR, "no block given (yield)");
         }
@@ -4751,7 +4872,7 @@ impl<'p> Vm<'p> {
         }
         let h = self.ec.blocks.len() as Blk;
         self.ec.push_block(br);
-        let v = self.invoke_block(h, args, false, NO_BLOCK, a.top());
+        let v = self.invoke_block(h, args, kw, NO_BLOCK, a.top());
         self.ec.blocks.truncate(h as usize);
         // `private` in the block lasts as long as it (the scope is used again by the next call).
         let scope = EVAL_SCOPE | br.cref as u64;
@@ -4911,7 +5032,9 @@ impl<'p> Vm<'p> {
             SiteBlock::None => (pass, false),
         };
         // The receiver and the arguments go to the callee's frame (a builtin's `Args`).
-        let a = if splat {
+        let a = if splat && self.marked_hashes && !kw && self.marked_splat(args, base) {
+            self.splat_marked(m, recv, self.ec.regs[base + args[0].index()], blk, top)
+        } else if splat {
             self.splat_args(recv, self.ec.regs[base + args[0].index()], blk, kw, top)
         } else {
             self.reserve(top + 1 + args.len()).map(|()| {
@@ -5018,6 +5141,9 @@ impl<'p> Vm<'p> {
         let n = if s.splat {
             let arr = self.ec.regs[base + args[0].index()];
             let Some(v) = self.heap.array(arr) else { return false };
+            if self.marked_hashes && v.last().is_some_and(|&h| self.is_marked(h)) {
+                return false;
+            }
             // Up to 4 (Optcarrot's `send(*DISPATCH[op])`) by fixed stores, not `memcpy`.
             match *v {
                 [a] => argv[0] = a,
@@ -5117,16 +5243,116 @@ impl<'p> Vm<'p> {
         Ok(Args { at: top, argc: n, blk, kw })
     }
 
-    /// `yield *a` into register `dst`: the elements of the Array `arr` are the arguments (an
+    /// `splat_args` of an Array whose last element is a marked Hash: a copy of it is the keywords
+    /// (nothing, if it is empty).  A method `m` that would mark them gets the Hash itself, as CRuby.
+    #[cold]
+    #[inline(never)]
+    fn splat_marked(&mut self, m: Method, recv: Value, arr: Value, blk: Blk, top: usize) -> Result<Args> {
+        let mut elems = self.array(arr).expect("a splat that is not an Array").to_vec();
+        let n = elems.len();
+        self.reserve(top + 1 + n)?;
+        // The arguments are roots while the copy is made.
+        self.ec.regs[top] = recv;
+        self.ec.regs[top + 1..top + 1 + n].copy_from_slice(&elems);
+        let outer = std::mem::replace(&mut self.ec.sp, top + 1 + n);
+        let h = elems.pop().unwrap();
+        if self.hash(h).is_some_and(|h| h.is_empty()) {
+            self.ec.sp = outer;
+            return Ok(Args { at: top, argc: n - 1, blk, kw: false });
+        }
+        let to = match (m, elems.first().map(|v| v.kind())) {
+            (m, Some(Kind::Symbol(name))) if self.is_send(m) => self.send_target(self.class_of(recv), name),
+            _ => Some(m),
+        };
+        let h = if matches!(to, Some(Method::Func(id, ..)) if self.r2k_funcs.contains(&id.0)) { h } else { self.keyword_hash(h, false) };
+        self.ec.sp = outer;
+        self.ec.regs[top + n] = h;
+        Ok(Args { at: top, argc: n, blk, kw: true })
+    }
+
+    /// The last element of the splat `args` (`Insn::Send`), registers of the frame at `base`, is a
+    /// marked Hash.
+    #[cold]
+    #[inline(never)]
+    fn marked_splat(&self, args: &[bassan::Value], base: usize) -> bool {
+        self.array(self.ec.regs[base + args[args.len() - 1].index()]).and_then(|a| a.last()).is_some_and(|&v| self.is_marked(v))
+    }
+
+    /// `v` is a Hash that a `ruby2_keywords` method marked.
+    fn is_marked(&self, v: Value) -> bool { v.is_object() && self.hash(v).is_some_and(|h| h.keywords.0) }
+
+    /// A copy of the Hash `h` (rb_hash_dup), marked or not.
+    pub(crate) fn keyword_hash(&mut self, h: Value, mark: bool) -> Value {
+        let mut copy = self.hash(h).expect("not a Hash").clone();
+        copy.keywords.0 = mark;
+        self.marked_hashes |= mark;
+        self.new_external(self.real_class(self.class_of(h)), copy)
+    }
+
+    /// A function with `*rest` is entered with keywords, `last` of its arguments: marks them if the
+    /// function is a `ruby2_keywords` one.
+    #[cold]
+    #[inline(never)]
+    fn mark_keywords(&mut self, id: FuncId, last: Option<Value>) {
+        if let Some(h) = last
+            && self.r2k_funcs.contains(&id.0)
+            && self.hash(h).is_some()
+        {
+            self.hash_mut(h).keywords.0 = true;
+            self.marked_hashes = true;
+        }
+    }
+
+    /// The Ruby code that called the builtin running is the core's own.
+    pub(crate) fn called_by_core(&self) -> bool { self.caller_file().is_some_and(|f| self.files[f as usize].starts_with("<internal:")) }
+
+    /// The function is of the core's own Ruby code.
+    pub(crate) fn internal_func(&self, id: FuncId) -> bool { self.files[self.codes[id.0 as usize].file as usize].starts_with("<internal:") }
+
+    /// The parameters of `id` as they are written: without the `**` of `ruby2_keywords`.
+    pub(crate) fn written_params(&self, id: FuncId, sig: &str) -> String {
+        match sig.rfind(", **") {
+            Some(i) if self.r2k_funcs.contains(&id.0) => [&sig[..i], &sig[i + 4..]].concat(),
+            _ => sig.to_string(),
+        }
+    }
+
+    /// `ruby2_keywords` of the function `id`: false (nothing done) if it takes keywords or no `*rest`.
+    pub(crate) fn set_ruby2_keywords(&mut self, id: FuncId) -> bool {
+        let code = self.code(id);
+        // (`**nil` is no parameter: marked, as CRuby, and still refuses keywords)
+        let nokey = code.kw && self.sigs.get(&id.0).is_some_and(|s| s.0.split(", ").any(|p| p == "**nil"));
+        if !code.rest || code.kw && !nokey || code.npost > 0 {
+            return false;
+        }
+        if self.r2k_funcs.insert(id.0)
+            && let Some((sig, _)) = self.sigs.get_mut(&id.0)
+        {
+            // (its `parameters` have a `**`)
+            let at = sig.find(", &").unwrap_or(sig.len());
+            sig.insert_str(at, ", **");
+        }
+        true
+    }
+
+    /// `yield *a` into register `dst`: the elements of an Array (`args`, as `Insn::Send`) are the arguments (an
     /// empty `**h` passes nothing).
     #[cold]
     #[inline(never)]
-    fn yield_splat(&mut self, arr: Value, kw: bool, blk: Blk, top: usize, dst: usize) -> Result<bool> {
-        let mut argv = self.array(arr).expect("a splat that is not an Array").to_vec();
+    fn yield_splat(&mut self, args: &[bassan::Value], base: usize, kw: bool, blk: Blk, top: usize, dst: usize) -> Result<bool> {
+        let at = base + args[0].index();
+        let mut argv = self.array(self.ec.regs[at]).expect("a splat that is not an Array").to_vec();
         let mut kw = kw && !argv.is_empty();
-        if kw && self.hash(*argv.last().unwrap()).is_some_and(|h| h.is_empty()) {
+        let marked = !kw && self.marked_hashes && self.marked_splat(args, base);
+        if (kw || marked) && self.hash(*argv.last().unwrap()).is_some_and(|h| h.is_empty()) {
             argv.pop();
             kw = false;
+        } else if marked {
+            let h = self.keyword_hash(*argv.last().unwrap(), false);
+            // (it may have collected: the elements again)
+            argv = self.array(self.ec.regs[at]).expect("a splat that is not an Array").to_vec();
+            *argv.last_mut().unwrap() = h;
+            kw = true;
         }
         self.yield_op(blk, &argv, kw, top, dst)
     }
@@ -6205,7 +6431,7 @@ impl<'p> Vm<'p> {
                 let s = self.sites[site as usize];
                 return self.op_super(s, s.args.get(pool), base, top, base + d as usize);
             }
-            Op::InvokeBlock(d, start, _, kw, true) => return self.yield_splat(reg!(pool[start as usize].0), kw, self.cur().blk, top, base + d as usize),
+            Op::InvokeBlock(d, start, len, kw, true) => return self.yield_splat(&pool[start as usize..(start + len) as usize], base, kw, self.cur().blk, top, base + d as usize),
             Op::InvokeBlock(d, start, len, kw, false) => {
                 let mut argv = std::mem::take(&mut self.scratch);
                 argv.clear();
@@ -6265,6 +6491,12 @@ impl<'p> Vm<'p> {
                 (d, v?)
             }
             Op::GetConstant(d, name, ic) => {
+                if self.may_autoload(name) {
+                    if let Some(v) = self.autoload_lexical(self.cur().cref, name, top)? {
+                        self.ec.regs[base + d as usize] = v;
+                        return Ok(false);
+                    }
+                }
                 // The warning calls into Ruby: read the constant after it (the value may move).
                 // (a name not made yet, `lazy_const` below, warns of nothing)
                 if self.any_deprecated_consts && self.lookup_const(self.cur().cref, name).is_ok() {
@@ -6319,6 +6551,9 @@ impl<'p> Vm<'p> {
             }
             Op::GetConstantFrom(d, scope, name) => {
                 let c = self.scope_class(reg!(scope))?;
+                if self.may_autoload(name) {
+                    self.autoload_search(c, name, true, true, true, top)?;
+                }
                 if self.any_private_consts
                     && let Err(e) = self.check_private_const(c, name)
                 {
@@ -7066,7 +7301,13 @@ impl<'p> Vm<'p> {
 
 
     /// `#<Foo>`: what Kernel#to_s gives.
-    pub(crate) fn any_to_s(&self, v: Value) -> String { format!("#<{}>", self.class_name(self.real_class(self.class_of(v)))) }
+    pub(crate) fn any_to_s(&self, v: Value) -> String {
+        let c = self.real_class(self.class_of(v));
+        match self.class_name(c) {
+            "" => format!("#<{}>", self.class_display(c)),
+            n => format!("#<{n}>"),
+        }
+    }
 }
 
 #[cfg(test)]

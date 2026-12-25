@@ -74,7 +74,7 @@ struct Interner {
 
 static SYMS: LazyLock<Mutex<Interner>> = LazyLock::new(|| {
     let mut t = Interner::default();
-    for (i, name) in BinaryOp::ALL.iter().map(|op| op.method()).chain(["!", "[]=", "size", "length", "to_s", "<=>", "block_given?", "initialize", "@__alloc_like", "new", "initialize_dup", "initialize_copy"]).enumerate() {
+    for (i, name) in BinaryOp::ALL.iter().map(|op| op.method()).chain(["!", "[]=", "size", "length", "to_s", "<=>", "block_given?", "initialize", "@__alloc_like", "new", "initialize_dup", "initialize_copy"]).chain(HOOKS).enumerate() {
         t.ids.insert(name.to_string(), i as u32);
         t.names.push(name.to_string());
     }
@@ -181,6 +181,24 @@ pub const NEW: Sym = Sym(BinaryOp::ALL.len() as u32 + 9);
 /// `initialize_dup` and `initialize_copy` (`Kernel#dup`), interned after `new`.
 pub const INITIALIZE_DUP: Sym = Sym(BinaryOp::ALL.len() as u32 + 10);
 pub const INITIALIZE_COPY: Sym = Sym(BinaryOp::ALL.len() as u32 + 11);
+
+/// The hooks and the methods `include`, `extend` and `prepend` go through, whose definition by a
+/// program is noted (`Vm::hooked`): their Symbols follow each other.
+pub const HOOKS: [&str; 10] = ["method_added", "singleton_method_added", "method_removed", "singleton_method_removed", "method_undefined", "singleton_method_undefined", "const_added", "append_features", "prepend_features", "extend_object"];
+const HOOK_0: u32 = BinaryOp::ALL.len() as u32 + 12;
+/// The place of `s` among the `HOOKS`.
+#[inline]
+pub fn hook_index(s: Sym) -> Option<u32> {
+    let i = s.0.wrapping_sub(HOOK_0);
+    (i < HOOKS.len() as u32).then_some(i)
+}
+pub const METHOD_ADDED: Sym = Sym(HOOK_0);
+pub const METHOD_REMOVED: Sym = Sym(HOOK_0 + 2);
+pub const METHOD_UNDEFINED: Sym = Sym(HOOK_0 + 4);
+pub const CONST_ADDED: Sym = Sym(HOOK_0 + 6);
+pub const APPEND_FEATURES: Sym = Sym(HOOK_0 + 7);
+pub const PREPEND_FEATURES: Sym = Sym(HOOK_0 + 8);
+pub const EXTEND_OBJECT: Sym = Sym(HOOK_0 + 9);
 
 /// The binary operators with an instruction of their own.  The names are YARV's (`opt_plus`, ...):
 /// the name of the symbol, since what it does depends on the receiver.
@@ -361,7 +379,9 @@ pub enum Insn {
     /// the source is a bare name, which could have been a local variable (a missing method is a
     /// NameError).  `fcall`: without a receiver or with `self`, the call may call a private
     /// method.  `block` is the function of a block literal.
-    /// `splat`: the only argument is an Array whose elements are the arguments (`f(*a)`).
+    /// `splat`: the argument is an Array whose elements are the arguments (`f(*a)`); a second one
+    /// (`f(x, *a)`) is the Array at the end of it, whose last element may be keywords
+    /// (docs/ruby2_keywords.md).
     /// `kw`: the last argument is the Hash of keyword arguments (`f(a, k: 1)`).
     /// `refined`: the method is looked up with the refinements of the lexical scope, and the
     /// inline cache is never filled (docs/refinements.md).
@@ -388,8 +408,8 @@ pub enum Insn {
     /// `begin..end` (`exclusive`: `begin...end`).
     NewRange { dst: Value, begin: Value, end: Value, exclusive: bool },
     /// `dst = yield args...`: calls the block of the method.  `bool`: the last argument is the
-    /// Hash of keyword arguments, as `Send`'s `kw`; the second `bool`: the only argument is an
-    /// Array of the arguments, as `Send`'s `splat` (`yield *a`).
+    /// Hash of keyword arguments, as `Send`'s `kw`; the second `bool`: they are in an
+    /// Array, as `Send`'s `splat` (`yield *a`).
     InvokeBlock(Value, ArgList, bool, bool),
     /// `dst = target` matches one of the elements of the Array `pattern` (`when *list`,
     /// `rescue *list`): YARV's `checkmatch` with VM_CHECKMATCH_ARRAY.

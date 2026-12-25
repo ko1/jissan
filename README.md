@@ -108,7 +108,7 @@ is listed below.
 
 * The language: every parameter kind, blocks, Proc and lambda, pattern matching, `eval` of
   Strings and `Binding`, exceptions, `catch` / `throw`, `method_missing`, `prepend`, `super`,
-  singleton classes, refinements, `at_exit` / `END`, backtraces as CRuby prints them
+  singleton classes, refinements, `autoload`, `at_exit` / `END`, backtraces as CRuby prints them
 * Integer (with Bignum), Float, Rational, Complex, `Math`, String, Symbol, Array, Hash, Range,
   Set, Struct, Data, Comparable, Enumerable, Enumerator (external and lazy), Fiber, Random,
   Time (part), File and Dir (part), backquotes, `pack` / `unpack`
@@ -122,9 +122,9 @@ between UTF-8/16/32, US-ASCII, BINARY, ISO-8859-1 and Windows-1252 only.
 Regular expressions are all of Onigmo's Ruby syntax, by an engine of our own ([docs/regexp.md](docs/regexp.md)).
 
 Not there: `Encoding::Converter` and the other conversions (EUC-JP, Shift_JIS, ...),
-Thread (beyond a stub), Ractor, Marshal, `ObjectSpace.each_object`, `TracePoint`, `autoload`, C
-extensions but those built for garuby (docs/cext.md: `cext/build-ext.sh` has `json` and `racc` so
-far).  Builtins are added only as needed; what is known to be missing or different is in
+Thread (beyond a stub), Ractor, Marshal, `ObjectSpace.each_object`, `TracePoint`, C
+extensions but those built for garuby (docs/cext.md: `cext/build-ext.sh` has `json`, `racc`,
+`digest`, `date`, `psych`, `openssl`, `bigdecimal`, `sqlite3` and the `escape`s so far).  Builtins are added only as needed; what is known to be missing or different is in
 [docs/todo.md](docs/todo.md).
 
 ## Tests
