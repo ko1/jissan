@@ -1,0 +1,33 @@
+#<Thread::Mutex:X>
+#<Thread::Queue:X>
+[]
+false
+false
+true
+true
+#<Thread::Mutex:X @a=1>
+[:initialize]
+[RangeError, "bignum too big to convert into 'long'", nil]
+[TypeError, "exception class/object expected", nil]
+[TypeError, "exception class/object expected", nil]
+[E, "{k: 2} 0", nil]
+[TypeError, "backtrace must be an Array of String or an Array of Thread::Backtrace::Location", nil]
+[E, "{k: 2} 0", "c"]
+[ArgumentError, "wrong number of arguments (given 4, expected 0..3)", nil]
+[E, "x 0", nil]
+"{data: 1} 0"
+"in"
+"a"
+["sent", nil]
+"deferred"
+"before puts"
+"before print"
+"before write"
+[ArgumentError, "unexpected value for freeze: Integer", nil]
+[RuntimeError, "conflicting chdir during another chdir block"]
+[TypeError, "no implicit conversion of String into Integer", nil]
+1
+1
+1
+true
+true

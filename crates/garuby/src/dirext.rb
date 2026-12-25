@@ -110,12 +110,16 @@ class Dir
     # With a block: chdir, yield the path, chdir back (the value is the block's).
     def chdir(path = ENV["HOME"] || ENV["LOGDIR"] || raise(ArgumentError, "HOME/LOGDIR not set"))
       path = IO.__path(path)
-      warn("conflicting chdir during another chdir block", uplevel: 0) if (@inside ||= 0) > 0 && !block_given?
+      if (@inside ||= 0) > 0
+        raise RuntimeError, "conflicting chdir during another chdir block" unless @thread.equal?(Thread.current)
+        warn("conflicting chdir during another chdir block", uplevel: 0) unless block_given?
+      end
       old = block_given? ? pwd : nil
       r = __dir_chdir(path)
       __fail(r, path, "chdir_path") if r
       return 0 unless block_given?
       @inside += 1
+      @thread = Thread.current
       begin
         yield path
       ensure

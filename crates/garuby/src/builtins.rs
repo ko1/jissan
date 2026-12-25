@@ -1498,6 +1498,7 @@ fn dup_with(vm: &mut Vm, a: Args, hook: Option<Sym>) -> Result {
     };
     vm.heap.copy_slots(vm.recv(&a), copy);
     vm.copy_finalizers(vm.recv(&a), copy);
+    vm.lock_copied(copy);
     let copy = match hook {
         // The builtins change nothing more: they are not called.
         Some(_) if vm.copies_plainly(class) => copy,
@@ -2183,10 +2184,6 @@ pub(crate) fn set_cause(vm: &mut Vm, e: Value, given: Option<Value>) -> std::res
         None if !vm.has_ivar(e, cause_sym()) => vm.errinfo(),
         None => return Ok(()),
     };
-    if given == Some(Value::NIL) && !vm.is_frozen(e) && !vm.has_ivar(e, cause_sym()) {
-        // (one that it has stays; none, also where another fiber or Thread raises it on)
-        vm.set_ivar_unchecked(e, cause_sym(), Value::NIL).expect("not frozen");
-    }
     if c == Value::NIL || c == e || vm.is_frozen(e) {
         return Ok(());
     }
@@ -2208,15 +2205,39 @@ fn raises_by_new(vm: &Vm, v: Value) -> bool { matches!(v.kind(), Kind::Class(c) 
 /// The exception that `raise` with the arguments `a` raises.  Err: they are wrong, or making it raised.
 pub(crate) fn raise_makes(vm: &mut Vm, a: Args) -> Result {
     let mut argc = a.argc;
-    let mut has_cause = false;
+    // (`cause:`; other keywords are a Hash like any other argument, as in CRuby)
+    let (mut cause, mut root) = (None, None);
     if a.kw && argc > 0 {
-        let pairs: Vec<(Value, Value)> = vm.hash(vm.arg(&a, argc - 1)).map(|h| h.pairs().collect()).unwrap_or_default();
-        if pairs.iter().any(|&(k, _)| k != Value::symbol(cause_sym())) {
-            return err(ClassId::NOT_IMPLEMENTED_ERROR, "raise with keyword arguments other than cause:");
+        let h = vm.hash(vm.arg(&a, argc - 1)).expect("the keywords");
+        cause = h.pairs().find(|p| p.0 == Value::symbol(cause_sym())).map(|p| p.1);
+        match cause {
+            Some(_) if h.len() == 1 => argc -= 1,
+            None if h.len() == 0 => argc -= 1,
+            None => {}
+            Some(c) => {
+                root = Some(vm.push_root(c));
+                let h = vm.new_hash();
+                let at = vm.push_root(h);
+                for i in 0..vm.hash(vm.arg(&a, argc - 1)).expect("as above").len() {
+                    let (k, v) = vm.hash(vm.arg(&a, argc - 1)).expect("as above").pairs().nth(i).expect("nobody changes it");
+                    if k != Value::symbol(cause_sym()) {
+                        vm.hash_set(vm.root(at), k, v, a.top())?;
+                    }
+                }
+                let h = vm.pop_root();
+                vm.set_arg(&a, argc - 1, h);
+            }
         }
-        has_cause = !pairs.is_empty();
-        argc -= 1;
     }
+    let r = raise_made(vm, a, argc, cause.is_some(), root);
+    if let Some(at) = root {
+        vm.ec.roots.truncate(at);
+    }
+    r
+}
+
+/// `raise_makes` without its keywords; the cause is in the keywords still, or in `root`.
+fn raise_made(vm: &mut Vm, a: Args, argc: usize, has_cause: bool, root: Option<usize>) -> Result {
     if argc == 0 && has_cause {
         return raise_caused(vm, ClassId::ARGUMENT_ERROR, "only cause is given with no arguments", a.top());
     }
@@ -2265,7 +2286,11 @@ pub(crate) fn raise_makes(vm: &mut Vm, a: Args) -> Result {
     };
     if vm.heap.is_a(e, HeapKind::Exception) {
         // Read after the `new` above: a collection moves the objects.
-        let cause = if has_cause { vm.hash(vm.arg(&a, argc)).and_then(|h| h.pairs().next()).map(|(_, v)| v) } else { None };
+        let cause = match root {
+            Some(at) => Some(vm.root(at)),
+            None if has_cause => vm.hash(vm.arg(&a, argc)).and_then(|h| h.pairs().next()).map(|(_, v)| v),
+            None => None,
+        };
         if let Err((class, msg)) = set_cause(vm, e, cause) {
             return raise_caused(vm, class, msg, a.top());
         }
@@ -2805,6 +2830,13 @@ fn module_const_defined(vm: &mut Vm) {
             return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..1)", a.argc));
         }
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        if vm.class_name(c) == "Process" {
+            // (made at the first reference to one of them)
+            crate::stdio::load_io(vm, a.top())?;
+            if !vm.classes[c.0 as usize].constants.contains_key(&intern("CLOCK_REALTIME")) {
+                vm.lazy_file_const(c, intern("CLOCK_REALTIME"), a.top())?;
+            }
+        }
         let inherit = a.argc == 0 || vm.arg(&a, 0).truthy();
         let chain = if inherit { vm.const_order(c, true) } else { vec![c] };
         let mut seen = std::collections::HashSet::new();
@@ -2812,6 +2844,10 @@ fn module_const_defined(vm: &mut Vm) {
         for k in chain {
             if k == ClassId::OBJECT && c != ClassId::OBJECT && inherit {
                 break;
+            }
+            if k == ClassId::OBJECT && !vm.threads.made() {
+                // (made at the first reference)
+                names.extend(crate::vm::thread::NAMES.iter().map(|n| Value::symbol(intern(n))));
             }
             for &n in vm.classes[k.0 as usize].constants.names() {
                 // (a private one hides the ones after it)
@@ -5125,7 +5161,7 @@ pub(crate) fn addr_to_s(vm: &Vm, v: Value) -> String {
 /// Kernel#inspect: `#<Foo:0x...>`, or `#<Foo:0x... @a=1, @b=2>` with its instance variables.
 fn object_inspect(vm: &mut Vm, v: Value, top: usize) -> Result<String> {
     let names: Vec<Sym> = match v.kind() {
-        Kind::Object => vm.all_ivar_names(v),
+        Kind::Object => vm.ivar_names(v),
         _ => Vec::new(),
     };
     if names.is_empty() {

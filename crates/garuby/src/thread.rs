@@ -784,6 +784,13 @@ impl Vm<'_> {
         self.threads.list.get(t).filter(|x| x.state != State::Free && x.born <= n).map(|_| t)
     }
 
+    /// `dup` and `clone` made `copy`: a Mutex or a Monitor that nobody holds.
+    pub(crate) fn lock_copied(&mut self, copy: Value) {
+        if self.threads.made() && [self.threads.mutex, self.threads.monitor].iter().any(|&k| self.subclass_of(self.heap.class(copy), k)) {
+            self.set_owner(copy, Value::NIL);
+        }
+    }
+
     fn owns(&self, m: Value) -> bool { self.get_ivar(m, self.threads.names().owner) == self.me() }
 
     fn set_owner(&mut self, m: Value, o: Value) {
@@ -1110,6 +1117,7 @@ impl Vm<'_> {
 /// What `Thread#raise` and `Fiber#raise` raise elsewhere (rb_exception_setup): what Kernel#raise makes of the arguments
 /// (without any a new RuntimeError, not `$!`), with `$!` here as its cause.  Err: the arguments are wrong.
 pub(crate) fn raised(vm: &mut Vm, a: &Args) -> Result<Box<RubyError>> {
+    let mut no_cause = false;
     if a.kw {
         let h = vm.hash(vm.arg(a, a.argc - 1)).expect("the keywords");
         let cause = h.pairs().find(|p| p.0 == Value::symbol(crate::builtins::cause_sym())).map(|p| p.1);
@@ -1119,11 +1127,16 @@ pub(crate) fn raised(vm: &mut Vm, a: &Args) -> Result<Box<RubyError>> {
         if cause.is_some_and(|c| c != Value::NIL && !vm.heap.is_a(c, HeapKind::Exception)) {
             return err(ClassId::TYPE_ERROR, "exception object expected");
         }
+        no_cause = cause == Some(Value::NIL);
     }
     let first = if a.argc == 1 { vm.arg(a, 0) } else { Value::NIL };
     // (one that was raised before keeps its backtrace)
     let old = vm.heap.external::<ExceptionData>(first).is_some_and(|d| !d.backtrace.is_empty());
     let v = crate::builtins::raise_makes(vm, *a)?;
+    if no_cause && !vm.is_frozen(v) && !vm.has_ivar(v, crate::builtins::cause_sym()) {
+        // (`cause: nil`: none, also where it is raised)
+        vm.set_ivar_unchecked(v, crate::builtins::cause_sym(), Value::NIL)?;
+    }
     let mut e = vm.error_from(v);
     vm.cause_here(&mut e);
     if !old {
@@ -1143,6 +1156,8 @@ fn interval(vm: &mut Vm, a: &Args, i: usize) -> Result<Option<Duration>> {
         v.as_fixnum() as f64
     } else if let Some(f) = vm.float_of(v) {
         f
+    } else if class == ClassId::INTEGER {
+        return err(ClassId::RANGE_ERROR, "bignum too big to convert into 'long'");
     } else if crate::builtins::const_class(vm, ClassId::OBJECT, "Numeric").is_some_and(|n| vm.subclass_of(class, n)) {
         let f = vm.send(v, intern("to_f"), &[], a.top())?;
         vm.float_of(f).unwrap_or(0.0)
@@ -1496,8 +1511,11 @@ fn handle_interrupt(vm: &mut Vm, a: Args) -> Result {
     let t = vm.threads.cur;
     let depth = vm.threads.list[t].masks.len();
     vm.threads.list[t].masks.push(mask);
-    vm.int_again();
-    let r = vm.yield_block(&a, &[]);
+    // (what came before and this lets through: before the block)
+    let r = match if vm.threads.list[t].ints.is_empty() { Ok(()) } else { vm.int_again(); vm.check_ints_at(a.top()) } {
+        Ok(()) => vm.yield_block(&a, &[]),
+        Err(e) => Err(e),
+    };
     vm.threads.list[t].masks.truncate(depth);
     vm.int_again();
     if vm.threads.list[t].ints.is_empty() {
@@ -1525,10 +1543,6 @@ fn define_mutex(vm: &mut Vm, c: ClassId) {
     });
     vm.def(c, "locked?", 0, |vm, a| Ok(Value::bool(vm.owner_index(vm.recv(&a)).is_some())));
     // (a copy is not locked)
-    vm.def_private(c, "initialize_copy", 1, |vm, a| {
-        vm.set_owner(vm.recv(&a), Value::NIL);
-        Ok(vm.recv(&a))
-    });
     vm.def(c, "owned?", 0, |vm, a| Ok(Value::bool(vm.owns(vm.recv(&a)))));
     vm.def(c, "synchronize", 0, |vm, a| {
         if a.blk == NO_BLOCK {
@@ -1582,10 +1596,6 @@ fn define_monitor(vm: &mut Vm, c: ClassId) {
         set_count(vm, m, n);
         if n > 0 { Ok(()) } else { vm.unlock(m) }
     }
-    vm.def_private(c, "initialize_copy", 1, |vm, a| {
-        vm.set_owner(vm.recv(&a), Value::NIL);
-        Ok(vm.recv(&a))
-    });
     vm.def(c, "enter", 0, |vm, a| enter(vm, &a).map(|()| Value::NIL));
     vm.def(c, "exit", 0, |vm, a| exit(vm, &a).map(|()| Value::NIL));
     vm.def(c, "try_enter", 0, |vm, a| {

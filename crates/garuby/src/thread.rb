@@ -61,7 +61,10 @@ class Thread
   end
 
   def dup = Kernel.raise(TypeError, "allocator undefined for #{self.class}")
-  def clone(freeze: nil) = dup
+  def clone(freeze: nil)
+    Kernel.raise ArgumentError, "unexpected value for freeze: #{freeze.class}" unless freeze.nil? || freeze == true || freeze == false
+    dup
+  end
 
   def group = @__group || ThreadGroup::Default
   def native_thread_id = alive? ? Process.pid : nil

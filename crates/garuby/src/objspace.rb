@@ -117,7 +117,7 @@ module ObjectSpace
     private def initialize_copy(o) = nil
 
     # (a small number, also of a `hash` that is not one)
-    private def __hash_of(k) = k.__send__(:hash) & 0xfff_ffff_ffff_ffff
+    private def __hash_of(k) = Array.new(1, k.__send__(:hash)).pack("q").unpack1("q") & 0xfff_ffff_ffff_ffff
 
     private def __find(k, h) = __weak_keys(self, h).each { |x| return x if k.equal?(x) || k.eql?(x) }.then { NONE__ }
 
