@@ -103,8 +103,7 @@ class StringScanner
   def peek_byte = @string.getbyte(@pos)
 
   def peek(n)
-    raise ArgumentError, "negative string size (or size too big)" if n < 0
-    @string.byteslice(@pos, n) || ""
+    @string.byteslice(@pos, n) || (n.to_int < 0 ? raise(ArgumentError, "negative string size (or size too big)") : "")
   end
 
   def scan_integer(base: 10)
@@ -141,7 +140,7 @@ class StringScanner
       raise IndexError, "undefined group name reference: #{i}" unless @m.names.include?(i.to_s)
       @m[i]
     else
-      raise TypeError, "no implicit conversion of #{i.class} into Integer" unless i.is_a?(Numeric) || i.respond_to?(:to_int)
+      raise TypeError, "no implicit conversion of #{__type(i)} into Integer" unless i.is_a?(Numeric) || i.respond_to?(:to_int)
       self[i.is_a?(Numeric) ? i.to_i : i.to_int]
     end
   end
@@ -149,7 +148,7 @@ class StringScanner
   def size = @m && @m.size
   def integer_at(i, base = 10) = @m && @m.integer_at(i, base)
   def captures = @m && @m.captures
-  def values_at(*idx) = @m && @m.to_a.values_at(*idx)
+  def values_at(*idx) = @m && idx.map { |i| self[i] }
   def named_captures = @m ? @m.named_captures : @re ? @re.names.to_h { [_1, nil] } : {}
 
   def inspect

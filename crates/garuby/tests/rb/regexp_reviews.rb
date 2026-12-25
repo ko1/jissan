@@ -50,6 +50,10 @@ t { s.scan(1) }; t { s.scan_until(nil) }; t { StringScanner.new(1) }; t { s.peek
 %w[scan_until skip_until exist? check_until].each do |m|
   t { x = StringScanner.new("éaéb"); x.get_byte; [x.send(m, "b"), x.pos, x.matched, x.pre_match, x.send(m, "é"), x.send(m, "q")] }
 end
+x = StringScanner.new("abc")
+x.scan(/(a)(b)/)
+[nil, "a", -1, 0, 1.7, 5].each { |n| t { x.peek(n) } }
+[0..1, "a", :a, nil, 1.9, -1, -9, 7].each { |i| t { x.values_at(i) } }
 t { StringScanner.new("é").scan("\xff".b) }
 t { s = StringScanner.new("ab"); s.scan(/(?<x>q)/); s.named_captures }
 t { StringScanner.new("a\x00\xffあ") }; t { s = StringScanner.new("abcdefgh"); s.pos = 6; s }

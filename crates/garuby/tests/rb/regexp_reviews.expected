@@ -87,6 +87,20 @@ nil
 [5, 6, "b", "éaé", nil, nil]
 [5, 1, "b", "éaé", 4, nil]
 ["\xA9aéb", 1, "b", "éaé", "\xA9aé", nil]
+[TypeError, "no implicit conversion of nil into Integer"]
+[TypeError, "no implicit conversion of String into Integer"]
+[ArgumentError, "negative string size (or size too big)"]
+""
+"c"
+"c"
+[TypeError, "no implicit conversion of Range into Integer"]
+[IndexError, "undefined group name reference: a"]
+[IndexError, "undefined group name reference: a"]
+[TypeError, "no implicit conversion of nil into Integer"]
+["a"]
+["b"]
+[nil]
+[nil]
 [Encoding::CompatibilityError, "incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)"]
 {"x" => nil}
 #<StringScanner 0/6 @ "a\x00\xFF\xE3\x81...">
