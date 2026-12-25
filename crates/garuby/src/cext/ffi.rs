@@ -20,10 +20,10 @@ unsafe extern "C" {
 }
 
 /// What gcext.c has of a fiber in thread-local variables: the innermost setjmp, the calls of
-/// `rb_exec_recursive` running.
+/// `rb_exec_recursive` running, the copies of IOs (`rb_io_t`).
 #[repr(C)]
 #[derive(Default)]
-pub(super) struct FiberState([usize; 2]);
+pub(super) struct FiberState([usize; 3]);
 
 thread_local! {
     /// The VM whose extension code ran last; null while a `dmark` or `dfree` runs.
@@ -158,7 +158,7 @@ pub(super) fn symbol(lib: usize, name: &CStr) -> usize {
 
 /// Trades the fiber's part of gcext.c's state for `s`: before and after a switch of fibers.
 pub(super) fn swap(s: &mut FiberState) {
-    // unsafe 14: two variables of gcext.c; what they get is what this gave before, or zeros.
+    // unsafe 14: three variables of gcext.c; what they get is what this gave before, or zeros.
     unsafe { gcx_swap(s) }
 }
 

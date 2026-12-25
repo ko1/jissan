@@ -160,7 +160,16 @@ strscan・stringio・monitor は garuby の自前のものを使い、この層�
 CRuby の `rb_str_append` や `rb_hash_aset` は、利用者が `String#<<` や `Hash#[]=` を上書きしていても、元の処理をする（ActiveSupport の SafeBuffer・HashWithIndifferentAccess がこれに頼る）。`gcext.c` は 2 つを使い分ける。
 
 - `CORE*`: その class の garuby 自身の method を直接呼ぶ。利用者が上書きした分は、上書きされる時に元の記録を取っておく（`CextVm::replaced`）。
-- `SEND*`: CRuby も method を呼ぶ所（`rb_inspect`・`rb_equal`・`to_s`・`coerce` など）。
+- `SEND*`: CRuby も method を呼ぶ所。
+- `OWN*`: class や module 自身の method（`Time.at`・`Encoding.find`・`Struct.new` …）で、`CORE*` と同じ。
+
+2026-12-25（sock-1）に、`gcext.c` の `SEND` を全部 CRuby のソースと突き合わせた。socket の review で、`rb_io_close` が利用者の `close` を呼び、`close` の中で `close_write` を呼ぶ class が無限に再帰したため。約 80 か所を `CORE` / `OWN` に直した（Time・Range・Regexp・MatchData・Rational・Complex・Encoding・`String#encode`・Proc・Method・Struct・Thread・GC・例外の生成・IO）。残した `SEND` は、CRuby も method を呼ぶもの: `rb_inspect`・`rb_obj_as_string`・`rb_hash`・`rb_equal`・`rb_eql`・`rb_cmpint`・`rb_io_write`・`Warning.warn`・`rb_range_values`（Range でないもの）・`rb_obj_encoding` の File。例外は次の 3 つ:
+
+- `rb_mutex_*`: CRuby は直に行う。Thread の束（thr1）が書き直すので触っていない。
+- `rb_class_new`: `Class.new` を通るので、`inherited` を呼ぶ（CRuby は呼ばない）。
+- IO でないものを渡した `rb_io_close` など: CRuby は壊れる。garuby はその method を呼ぶ。
+
+`cext/test/review/own.rb` が、これらの method を全部、呼ばれたことを記録する版に置き換えて CRuby と比べる（95 件）。違いとして残るのは、Ruby で書いた組み込みが別の組み込みを名前で呼ぶ所（docs/todo.md）。まだ読まれていない組み込みの file（docs/lazy-core.md）の method は、`core` が先に読む。
 
 逆に、拡張が組み込みの method を上書きすることもある（`rb_define_method(k, "hash", ..)`）。garuby の中には「組み込みの method なら既定の動き」とみなして近道をする所がある。拡張の method が既にある組み込みを隠すときは、method の記録の名前に印を付け、近道の側は名前を比べる（`Sym::hiding`・`Vm::is_default`）。backtrace や `Method#name` には出ない。
 
@@ -177,7 +186,7 @@ CRuby の `rb_str_append` や `rb_hash_aset` は、利用者が `String#<<` や 
 - `rb_econv_*` は、変換を分けて渡す本物の `Encoding::Converter` ではなく、`String#encode` を部分ごとに呼ぶもの。状態を持つ変換は BOM つきの UTF-16 と UTF-32 だけで、`rb_econv_convert` は 1 文字ずつ（`ECONV_AFTER_OUTPUT`）だけ。garuby に変換が無い組（EUC-JP → UTF-8 など）は、変換せずに通すのでなく NotImplementedError にする。例外の文は `UTF-16` でなく `UTF-16BE` と言い、壊れた surrogate の後の読み直し（CRuby は 1 byte 戻す）はせず、印の無い UTF-16 は `invalid: :replace` でも例外になる。
 - `rb_obj_hide` は何もしない（`RBASIC_CLASS` が 0 にならない）。zlib はこれで自分の buffer かどうかを見分けるが、違うときの道（切り出して作り直す）でも結果は同じ。
 - `rb_ractor_make_shareable` は配列・Hash の鍵と値・Struct・インスタンス変数を全部たどって凍結するが、共有できないもの（Proc・IO など）を断らない（CRuby は Ractor::IsolationError / Ractor::Error）。
-- `rb_io_t` は呼び出しごとの写し（`self`・`fd`・`mode`・`pathv`）。C が書いても IO には届かない。
+- `rb_io_t` は呼び出しごとの写し。C が書いた `fd`・`mode`・`pathv`・`rbuf.off` は届く（10.1）。ほかの欄（`encs`・`timeout`・`finalize`・`write_lock` など）は無いので、使う拡張は build で落ちる。その呼び出しより長く `rb_io_t *` を持つ拡張は守れない（ext/socket・openssl・io/console・io/nonblock には無い）。
 - `rb_str_locktmp` は二重の lock を断るだけで、garuby の method は lock を見ない。
 - encoding の API（`rb_enc_*`）は garuby の encoding（docs/encoding.md）をそのまま使う。`rb_encoding *` は encoding ごとに 1 つの、動かない構造体で、読めるのは `name`・`min_enc_len`・`max_enc_len`・番号だけ（onigmo の関数の field は無い）。coderange は「C が書いたかもしれない」所（`rb_str_modify`・`rb_str_set_len`・`rb_str_modify_expand`・`ENC_CODERANGE_CLEAR` / `SET`）で不明に戻し、`ENC_CODERANGE` は分かっているときだけ答える。CRuby と同じで、これらを呼ばずに番地から書く拡張では古いままになる。文字コードの変換は `String#encode` にあるものだけ（EUC-JP・Shift_JIS などへの変換は無い）。
 
@@ -240,7 +249,7 @@ Thread・IO の関数には、名前はあるが中身が仮のものがある�
 | 拡張 | 確かめたこと |
 |---|---|
 | digest（md5・sha1・sha2・rmd160・bubblebabble）、erb/escape、cgi/escape、bigdecimal、psych（libyaml）、sqlite3 | CRuby と全部一致 |
-| openssl | CRuby と全部一致。`openssl.rb` が `require` する socket は骨組み（`stage2/stub/socket.rb`）。TLS の接続は試していない |
+| openssl | CRuby と全部一致。`openssl.rb` が `require` する socket も本物（8.6）。TLS の接続は `stage3b/apps.rb` |
 | date | CRuby と全部一致（後読みの正規表現が入ってから） |
 
 素・`--jit`（閾値 1）・小さいヒープ + poison・GC stress（17 回に 1 回）+ fresh-ranges の 4 通り。8 種類の使い方（digest・json・psych・bigdecimal・date・cipher・sqlite3 の select とエラー）をそれぞれ 3 万回くり返しても RSS は増えない（32〜55 MB）。
@@ -258,7 +267,26 @@ railsbench は、これらを使い、正規表現・Thread・IO などを当て
 | nokogiri 1.19.7（libxml2 2.13.9・libxslt 1.1.43。XML・HTML4・HTML5・CSS・XPath と Ruby の関数・書き換え・Builder・SAX・push・Reader・DTD・Schema・RelaxNG・XSLT・encoding） | CRuby と 192 行全部一致。試験の側で補うのは `Gem::Version` だけ（`stub/gem.rb`） |
 
 gumbo（HTML5）の library は 1.19.4 の gem の source から作った（1.19.7 は platform つきの gem しか手元に無く、source が入っていない）。CRuby の側も同じ library で build して比べている。
-railsbench の `shimgate` は、骨組み 5 つ（etc・zlib・io/console・io/nonblock・nokogiri）を 1 つずつ外しても、全部外しても（`explore/shim-1abcd-cext3.rb`）、素と `GARUBY_JIT=1` で 5,663 行が一致（IO・File・Dir・正規表現の当て木も外してある）。拡張の骨組みで残るのは socket だけ。
+railsbench の `shimgate` は、骨組み 5 つ（etc・zlib・io/console・io/nonblock・nokogiri）を 1 つずつ外しても、全部外しても（`explore/shim-1abcd-cext3.rb`）、素と `GARUBY_JIT=1` で 5,663 行が一致（IO・File・Dir・正規表現の当て木も外してある）。拡張の骨組みで残ったのは socket だけだった。
+
+### 8.6 socket（段 3 の (b)、sock-1、2026-12-25）
+
+`ext/socket`（CRuby master fc64ea34e8）と `socket.rb` を変えずに build し、`cext/test/stage3b/` を CRuby と比べる（port・fd・pid は伏せる。相手は 127.0.0.1・::1・UNIX と、子 process の CRuby だけ）。
+
+| 試験 | 中身 |
+|---|---|
+| `addr.rb`（75 行） | 定数・sockaddr・Addrinfo・getaddrinfo / getnameinfo・Option・AncillaryData・getifaddrs と、それぞれの誤り |
+| `conn.rb`（86 行） | TCP（IPv6 も）・UNIX・UDP・Socket。close_read / close_write / shutdown、`*_nonblock`、`IO.select`、timeout、fd と credential の受け渡し、abstract、`accept_loop`、`udp_server_recv` |
+| `apps.rb`（35 行） | net/http（keep-alive・chunked・gzip・timeout）・open-uri・`IO.select` の server・Fiber の server・TLS（自己署名、両方の側）・https・子 process と共有する socket・signal |
+| `fuzz.rb`（45 seed、手で多く） | 乱数で選んだ操作の列（review の生成器から）。半分は読み書きを 1〜4 byte に偏らせ、拡張の写しが長く生きる形にする: 先読みの長さが同じで中身が違う列は、そうしないとほとんど出ない |
+| `block.rb`（31 行） | blocking の fd・待つ間の signal・fd と memory が残らないこと |
+| `review/first.c`（41 件） | C から初めて呼ばれる Ruby の method（本体はそのとき作られる。docs/lazy-compile.md） |
+| `review/iofptr.c`（53 件）・`rv2.c`（65 件、review のもの） | `rb_io_t` の写し（10.1）: 書いた後の例外・`throw`・`break`、Ruby の側の close / reopen、2 つの Fiber、`rb_wait_for_single_fd`・`rb_thread_fd_select` ほか |
+
+違いは 2 種類だけ（`known-diff.txt`）: `Marshal` が無い、Thread が無い（名前を渡した `Socket.tcp` は address の種類ごとに Thread を作る）。
+CRuby の `test/socket`（243 件）は、Thread・`Marshal`・`objspace` の要らないものが全部通る。thr1（f69c1e7）と仮に合わせた木では、`Marshal`（4 件）と `objspace`（1 件）のほかは全部通り、上の Thread の違いも消える（相手の子 process を garuby にしても一致）。
+わざと壊した 9 通り（差分を届けない・取り直さない・Fiber で入れ替えない・`MSG_DONTWAIT` を付けない・聞かずに `accept` する、ほか）は、どれも `iofptr`（2 つは GC stress のときだけ）か `block`（2 つは Thread の行だけ）で落ちる。
+railsbench の `shimgate` は、拡張の骨組みを全部外しても（trials の `explore/shim-1abcd-cext3-sock.rb`）、素と `GARUBY_JIT=1` で 5,663 行が一致。本物が読まれたことは `$LOADED_FEATURES` と、`socket.garuby.so` を抜くと落ちることで見た。Thread・`Marshal`・prism などの当て木はまだ要る。
 
 ## 9. 段 3 の引き継ぎ
 
@@ -270,23 +298,9 @@ railsbench の `shimgate` は、骨組み 5 つ（etc・zlib・io/console・io/n
 - `rb_file_open_str` は `File.new`、`rb_io_open_descriptor` は `for_fd` を呼ぶ（CRuby は method を呼ばない）。
 - 端末の `VMIN` 0・`VTIME`（`IO#getch(min: 0, time: 0.2)`）は、`io.rs` の `io_fill` が termios を見て、その時間で「何も来なかった」にする。
 
-### 9.2 socket（段 3 の (b)）: 使う IO の関数と、いま仮の所
+### 9.2 socket
 
-`ext/socket/*.c` を数えたもの（2026-12-25、CRuby master fc64ea34e8）。骨組みは `cext/test/stage2/stub/socket.rb` と trials の `explore/lib-cext3/socket.so.rb`。
-
-`rb_io_t` の欄: `fd`（45 か所）・`mode`（13）・`pathv`（13）・`self`（6）・`rbuf`（5。`init.c` の `recv` の道が、先読みの残りを自分で写し、`off` と `len` を進める）・`wbuf`（1。書き残しがあれば `rb_io_flush` する）。garuby の `rb_io_t` は `self`・`fd`・`mode`・`pathv` だけで、`rb_io_get_fptr` が呼び出しごとに写しを作る。**socket は `MakeOpenFile` した構造体に `fd` と `mode` を書くので、写しでは足りない**: `IoData` に届く形（書いた後に戻す、または読み書きを関数にする）を最初に決める。
-
-| 関数 | いま | socket で要ること |
-|---|---|---|
-| `rb_io_open_descriptor`（socket は `MakeOpenFile` / `rb_io_fdopen` で直に作る） | `klass.for_fd(fd, mode, path:)` を呼ぶ。例外なら fd を閉じる。`encoding` は見ない。mode は `"r"`・`"w"`・`"r+"` の 3 つだけ | `FMODE_DUPLEX`・`FMODE_NOREVLOOKUP`・`FMODE_INET`・`FMODE_UNIX`・`FMODE_SOCK` を持てること、allocate ずみの object（`BasicSocket.for_fd`）に fd を付けること |
-| `rb_io_wait`・`rb_io_maybe_wait` | `IO#wait`（blop）。`IO#timeout` を見る | `rb_io_maybe_wait_readable` / `_writable`、`rb_io_wait_readable` / `_writable`、`rb_wait_for_single_fd`、`rb_thread_fd_select` と `rb_fd_*` は無い。同じ `IO#wait` か `blop_wait` に |
-| `rb_nogvl`・`rb_thread_call_without_gvl` | そのまま呼び、戻った後に signal を見る。`ubf` は呼ばない | 待つ呼び出し（`accept`・`recvmsg`・`connect`）が signal で止まらない。fd を `O_NONBLOCK` にして「試す → EAGAIN → 待つ」に |
-| `rb_io_blocking_region` | 無い | 上と同じ道 |
-| `rb_io_descriptor`・`rb_io_check_closed`・`rb_io_set_nonblock` | 動く（`fileno`・`fcntl`） | そのまま |
-| `rb_io_check_readable` / `_writable`・`rb_io_mode` | IO の mode で決める / 無い | `rb_io_mode` を足す |
-| `rb_io_read_pending`・`rb_io_get_write_io` | 先読みの残りの byte 数 / 自分を返す（仮） | `recv` は先読みが残っていると IOError にする。socket は duplex でも fd が 1 つなので、自分でよい |
-| `rb_native_cond_*`・`rb_nativethread_lock_*`・`rb_thread_prevent_fork` | 無い | `getaddrinfo` を別の thread で呼ぶため。pthread の薄い包みで足りる。**その thread から `rb_*` は呼べない**（docs/unsafe.md 6.1 の 4） |
-| `rb_ary_ptr_use_start` / `_end`・`rb_str_tmp_frozen_*`・`rb_str_locktmp` | 無い / 無い / garuby の method は lock を見ない | `RARRAY_PTR` への書き込みは end で書き戻す（3 章） |
+済み（8.6、設計は 10 章）。
 
 ### 9.3 落とし穴
 
@@ -295,9 +309,67 @@ railsbench の `shimgate` は、骨組み 5 つ（etc・zlib・io/console・io/n
 **拡張ごとの落とし穴**:
 
 - `-DHAVE_...` は、その gem の `extconf.rb` と、CRuby で install したときの `mkmf.log` / `Makefile` から取る。足りないと別の道の C になる（json 2.17 は `HAVE_CPUID_H` が無いと build できない）。gem の Ruby の側と C の側の版を揃える（json は `JSON_GEM`）。
-- socket: 9.2。`openssl.rb` は `require "socket"` するので、いまは骨組み（`cext/test/stage2/stub/`）。
+- socket: `openssl.rb` が `require "socket"` するので、openssl を使う所では socket も build する。
 - zlib・io/console・io/nonblock・etc・nokogiri は済み（8.5）。nokogiri の Ruby の側は `Gem::Version` を使う（rubygems が無い間は `stage3/stub/gem.rb`）。
 - 試験の `t` は例外も 1 行として比べるので、試験の側の書き間違いも「両方で同じ NoMethodError」で一致する。新しい試験は CRuby の出力の `raised` の行を 1 回読む（nokogiri の最初の版で、大半の行がこれだった）。
 - monitor・stringio・strscan は garuby 自身のものを使う。strscan は Onigmo の構造体を直接触るので作らない。
 
 **試験の足し方**: 関数ごとの試験は `cext/test/review/NAME.c` と `NAME.rb`（1 行 1 件の `label: 値`。CRuby でも build して出力を比べ、6 通り中の 4 通りで流れる）。拡張は `build-ext.sh` の recipe と `cext/test/stage2/NAME.rb`、`run.sh` の `two` に名前。garuby 本体の不足による違いだけ、理由を付けて `known-diff.txt` に書く。直した所は、わざと壊した版で試験が落ちることを 1 回確かめる。最後に `CHECKING=1`（検査 build、呼び出しごとの GC）と `shimgate`。メモリは同じ操作を数万回くり返して RSS を見る。
+
+## 10. socket（段 3 の (b)、sock-1）
+
+CRuby の `ext/socket` を、ソースを変えずに build する。`socket.rb` も CRuby の lib のまま。
+
+### 10.1 `rb_io_t`: C が書いたものを IO に届ける
+
+socket は `MakeOpenFile` した構造体に fd と mode を書き、後から `mode` の bit を立てたり消したりし（`close_read`、`FMODE_NOREVLOOKUP`、family の覚え）、`pathv` を置き、先読みの残り（`rbuf`）を自分で取っていく。garuby の IO の本体は `IoData`（docs/io.md 1）で、C に番地を渡せない。
+
+| 案 | 良い点 | 悪い点 |
+|---|---|---|
+| **写しを持ち、C と Rust の境目で差分を合わせる**（採用） | `io.rs` はほとんど変えない。拡張を使わない IO に費用が無い | 合わせる所を漏らすと食い違う。だから境目を 1 か所（関数の表）にまとめる |
+| `IoData` の fd と mode を、C と共有する構造体に移す | 食い違いが起きない | IO の全部の道が 1 段の間接になる。構造体を読むたびに `unsafe` か `Cell` が要る |
+| 読み書きを関数にする | 単純 | `fp->fd = fd` は代入なので、ソースを変えないとできない |
+
+決まり: **Rust が動くときは `IoData` が、C が続きを走るときは写しが、いつも今の値。**
+
+- 写しは IO ごとに 1 つで、最初に `GetOpenFile` した拡張の frame が終わるまで生きる（`buffer_new`）。同じ IO を 2 回 `GetOpenFile` しても同じ番地が返る（CRuby と同じ）。
+- C から Rust へ行く関数のうち Ruby を動かしうるもの（`send`・`core`・`yield_values`・`check_ints` ほか）は、表の入口を包んである: 呼ぶ前に C が書いた**差分**（変わった bit だけ）を `IoData` に届け、戻ったら写しを取り直す。写しが 1 つも無ければ、比較 1 回だけ。
+  - 一覧（`HOOKED`）の漏れは `tools/check_cext_hooked.rb` が見る（関門の `static` の段）。Ruby を動かすには空いている register の番号（`top`）が要るので、表の関数が `a.top()`・`a.blk` を使うか、`top` を自分で見つける関数（`ec.sp`・0）を呼ぶかで分かる。後の形は、凍結した object に書いたときの FrozenError の文面が利用者の `inspect` を呼ぶ道（`str_cat`・`ary_push`・`ivar_set`）で、最初の版では漏れていた。signal の handler は `check_ints` と、待つ関数だけで動く。回収（`Drop`・`dfree`）は Ruby を動かさない。除外は `block_proc` と `frame`（理由は道具の中）。
+- `gcx_enter` を抜けるとき（普通に戻る・例外の両方）にも届ける。`fp->fd = fd` の後に例外で抜けても、fd は IO の持ち物になり、GC が閉じる。
+- 写しの列は Fiber ごと（`gcx_swap`）。2 つの Fiber が同じ IO を持っていても、届けるのは差分なので上書きし合わない。
+- `rbuf` は、残りがあるときだけ String に写して `ptr` / `len` を見せ、`off` が進んだ分を `IoData` から捨てる。`wbuf` は `len` だけ。残りがあるうちは毎回写し直す: 長さが同じでも中身は違いうる（最初の版は長さだけを見て、前の byte を渡した）。
+
+### 10.2 BasicSocket
+
+`IO` の子で、`IoData` を 1 つ持つ普通の IO（`Kind::Io`）。双方向で fd は 1 本、`wfd` は -1。先読み（`rbuf`）と書き残し（`wbuf`）は別の buffer で、socket では `lseek` が失敗するので、読み書きを切り替えても先読みは残る。`sync` なので `write` は溜めない。
+
+- `close` は `IO#close`（書き残しを書き、待っている blop を終わらせ、fd を閉じる）。`close_read` / `close_write` / `shutdown` は拡張のもの: `shutdown(2)` を呼び、mode の bit を消す。両方消えれば `rb_io_close`。
+- `FMODE_NOREVLOOKUP`・`FMODE_UNIX`・`FMODE_INET`・`FMODE_INET6` は `IoData::mode` の空いている bit に置く（`dup` で写る）。
+- `RFILE(io)->fptr` は、初期化していない IO で NULL。
+
+### 10.3 待つ所
+
+| C の関数 | garuby |
+|---|---|
+| `rb_io_wait`・`rb_io_maybe_wait*` | `blop_wait(Poll)`（popen の書く側だけ `IO#wait`）。先読みの残りは見ない。hang up は「読める」、error は「読めて書ける」で、頼んでいない分も返す。期限は引数か `IO#timeout`。`EINTR` なら signal を見て、待たずにもう一度 |
+| `rb_wait_for_single_fd`・`rb_thread_fd_select`・`rb_thread_wait_fd`・`rb_io_wait_readable(fd)` | fd の番号の列で `blop_wait(Poll)`（表に `poll` を 1 つ足す） |
+| `rb_io_blocking_region`・`rb_thread_call_without_gvl` | その場で呼ぶ。socket は拡張が `SOCK_NONBLOCK` で作るので、`accept`・`recvfrom`・`send`・`connect` は `EAGAIN` / `EINPROGRESS` で戻り、上の関数で待つ |
+| `getaddrinfo`・`getnameinfo` | 拡張が自分の thread で呼び、条件変数で待つ（`rb_native_cond_*` は pthread の薄い包み）。**garuby はその場で待つので、名前解決の間は signal の handler も Thread も止まる**（`ubf` を呼ばない）。`resolv_timeout:` は拡張が条件変数の期限で行うので効く |
+
+**blocking の fd**（`for_fd`・`recv_io` でよそから来たもの、利用者が戻したもの）: そのまま system call に入ると、signal の handler も Thread も止まる。`O_NONBLOCK` は open file description の印で、同じ fd を持つほかの process にも見えるので、変えない。代わりに、拡張が呼ぶ system call をその 1 回だけ待たせない（`include/ruby/garuby_socket.h`。`build-ext.sh` が `-include` で読ませるので、ソースは変わらない）:
+
+| 呼び出し | blocking の fd で |
+|---|---|
+| `recvfrom`・`recvmsg`・`sendto`・`sendmsg` | `MSG_DONTWAIT` を足す。`EAGAIN` なら拡張がいつもの所で待つ。stream の `MSG_WAITALL` は、残りを待って読む |
+| `send` | 同じ。blocking の socket の `send` は全部送るまで戻らないので、残りを待って送る（signal の handler が例外を投げれば、そこまで） |
+| `accept` | `poll(0)` で聞き、無ければ `EAGAIN`。聞いてから呼ぶまでの間にほかの process が取ると、次の接続まで中で待つ（signal は `EINTR` で効く） |
+| `connect` | 手段が無いので、つながるか失敗するまで中で待つ（signal は効く）。`connect_timeout:` は、CRuby と同じで blocking の fd には効かない |
+| `sendmsg`（stream、大きい data） | 送れた分だけの数を返す（CRuby は全部送る） |
+
+拡張が作る thread（名前解決）は signal を全部止めて始まる（同じ header が `pthread_create` を包む）。signal の handler は interpreter の thread だけで動く決まりのため（docs/unsafe.md 5）。その thread から `rb_*` は呼べない（呼ぶのは `rb_native_*`・`rb_thread_prevent_fork`・`rb_thread_register_exiting` だけで、どれも VM に触らない）。
+
+EMFILE は拡張が `rb_gc_for_fd` で GC してからもう一度試す。
+
+### 10.4 `rb_io_t *` を持ち続ける所
+
+ext/socket の `fptr` は全部、1 つの関数の変数か、その関数の stack の上の構造体（`recvfrom_arg`・`udp_send_arg`）にある。static や T_DATA の中に置く所は無い（`ext/socket/*.c` の `rb_io_t` を全部見た、2026-12-25）。ブロックを呼ぶ前後で持ち続ける所も無い。待つ関数（`rb_io_maybe_wait*`）をまたいで使うのは `rsock_s_recvfrom`・`rsock_bsock_sendmsg` / `recvmsg`・`udp_send_internal`・`rsock_s_accept` で、写しはそこで取り直される。

@@ -765,6 +765,7 @@
 1 vm.rs call_site_flags: `m` through_missing
 1 vm.rs call_site_flags: `names` splat_marked
 1 vm.rs call_site_flags: `recv` tail_args
+1 vm.rs call_with_proc: `h` call_kw
 1 vm.rs catch_tag: `r` taken
 1 vm.rs check_match: `e` call
 1 vm.rs check_match: `x` call

@@ -862,9 +862,16 @@ class IO
     self
   end
 
-  def wait_readable(timeout = nil) = (__readable!; __io_wait(self, 1, IO.__time(timeout)) && self)
-  def wait_writable(timeout = nil) = (__writable!; __io_wait(self, 4, IO.__time(timeout)) && self)
-  def wait_priority(timeout = nil) = (__readable!; __io_wait(self, 2, IO.__time(timeout)) && self)
+  def wait_readable(timeout = nil) = (__readable!; __wait(1, timeout, self))
+  def wait_writable(timeout = nil) = (__writable!; __wait(4, timeout, self))
+  def wait_priority(timeout = nil) = (__readable!; __wait(2, timeout, self))
+
+  # `value`, or (nil) the events: nil when the time is over, false if only something else is there (CRuby's io_wait_event).
+  private def __wait(events, timeout, value)
+    r = __io_wait(self, events, IO.__time(timeout))
+    return r && (value ? true : 1) if r == true || r.nil?
+    r & events == 0 ? false : value || r
+  end
 
   private def __readable! = (__io_fd(self); __io_flags(self) & 1 == 0 and raise IOError, "not opened for reading")
   private def __writable! = (__io_fd(self); __io_flags(self) & 2 == 0 and raise IOError, "not opened for writing")
@@ -873,7 +880,7 @@ class IO
   def wait(*args)
     if args.size == 2 && Integer === args[0] && !(Symbol === args[1])
       raise ArgumentError, "Events must be positive integer!" if args[0] <= 0
-      return __io_wait(self, args[0], IO.__time(args[1]))
+      return __wait(args[0], args[1], nil)
     end
     time = nil
     ev = 0
@@ -889,7 +896,7 @@ class IO
       else time = a
       end
     end
-    __io_wait(self, ev == 0 ? 1 : ev, IO.__time(time)) && self
+    __wait(ev == 0 ? 1 : ev, time, self)
   end
 end
 
