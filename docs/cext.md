@@ -301,3 +301,47 @@ railsbench の `shimgate` は、骨組み 5 つ（etc・zlib・io/console・io/n
 - monitor・stringio・strscan は garuby 自身のものを使う。strscan は Onigmo の構造体を直接触るので作らない。
 
 **試験の足し方**: 関数ごとの試験は `cext/test/review/NAME.c` と `NAME.rb`（1 行 1 件の `label: 値`。CRuby でも build して出力を比べ、6 通り中の 4 通りで流れる）。拡張は `build-ext.sh` の recipe と `cext/test/stage2/NAME.rb`、`run.sh` の `two` に名前。garuby 本体の不足による違いだけ、理由を付けて `known-diff.txt` に書く。直した所は、わざと壊した版で試験が落ちることを 1 回確かめる。最後に `CHECKING=1`（検査 build、呼び出しごとの GC）と `shimgate`。メモリは同じ操作を数万回くり返して RSS を見る。
+
+## 10. socket（段 3 の (b)、sock-1）
+
+CRuby の `ext/socket` を、ソースを変えずに build する。`socket.rb` も CRuby の lib のまま。
+
+### 10.1 `rb_io_t`: C が書いたものを IO に届ける
+
+socket は `MakeOpenFile` した構造体に fd と mode を書き、後から `mode` の bit を立てたり消したりし（`close_read`、`FMODE_NOREVLOOKUP`、family の覚え）、`pathv` を置き、先読みの残り（`rbuf`）を自分で取っていく。garuby の IO の本体は `IoData`（docs/io.md 1）で、C に番地を渡せない。
+
+| 案 | 良い点 | 悪い点 |
+|---|---|---|
+| **写しを持ち、C と Rust の境目で差分を合わせる**（採用） | `io.rs` はほとんど変えない。拡張を使わない IO に費用が無い | 合わせる所を漏らすと食い違う。だから境目を 1 か所（関数の表）にまとめる |
+| `IoData` の fd と mode を、C と共有する構造体に移す | 食い違いが起きない | IO の全部の道が 1 段の間接になる。構造体を読むたびに `unsafe` か `Cell` が要る |
+| 読み書きを関数にする | 単純 | `fp->fd = fd` は代入なので、ソースを変えないとできない |
+
+決まり: **Rust が動くときは `IoData` が、C が続きを走るときは写しが、いつも今の値。**
+
+- 写しは IO ごとに 1 つで、最初に `GetOpenFile` した拡張の frame が終わるまで生きる（`buffer_new`）。同じ IO を 2 回 `GetOpenFile` しても同じ番地が返る（CRuby と同じ）。
+- C から Rust へ行く関数のうち Ruby を動かしうるもの（`send`・`core`・`yield_values`・`check_ints` ほか）は、表の入口を包んである: 呼ぶ前に C が書いた**差分**（変わった bit だけ）を `IoData` に届け、戻ったら写しを取り直す。写しが 1 つも無ければ、比較 1 回だけ。
+- `gcx_enter` を抜けるとき（普通に戻る・例外の両方）にも届ける。`fp->fd = fd` の後に例外で抜けても、fd は IO の持ち物になり、GC が閉じる。
+- 写しの列は Fiber ごと（`gcx_swap`）。2 つの Fiber が同じ IO を持っていても、届けるのは差分なので上書きし合わない。
+- `rbuf` は、残りがあるときだけ String に写して `ptr` / `len` を見せ、`off` が進んだ分を `IoData` から捨てる。`wbuf` は `len` だけ。
+
+### 10.2 BasicSocket
+
+`IO` の子で、`IoData` を 1 つ持つ普通の IO（`Kind::Io`）。双方向で fd は 1 本、`wfd` は -1。先読み（`rbuf`）と書き残し（`wbuf`）は別の buffer で、socket では `lseek` が失敗するので読み書きの切り替えで先読みは捨てられない。`sync` なので `write` は溜めない。
+
+- `close` は `IO#close`（書き残しを書き、待っている blop を終わらせ、fd を閉じる）。`close_read` / `close_write` / `shutdown` は拡張のもの: `shutdown(2)` を呼び、mode の bit を消す。両方消えれば `rb_io_close`。
+- `FMODE_NOREVLOOKUP`・`FMODE_UNIX`・`FMODE_INET`・`FMODE_INET6` は `IoData::mode` の空いている bit に置く（`dup` で写る）。
+- `RFILE(io)->fptr` は、初期化していない IO で NULL。
+
+### 10.3 待つ所
+
+| C の関数 | garuby |
+|---|---|
+| `rb_io_wait`・`rb_io_maybe_wait*` | `IO#wait` → `blop_wait(Poll)`。期限は引数か `IO#timeout`。`EINTR` なら signal を見て、待たずにもう一度 |
+| `rb_wait_for_single_fd`・`rb_thread_fd_select`・`rb_thread_wait_fd`・`rb_io_wait_readable(fd)` | fd の番号の列で `blop_wait(Poll)`（表に `poll` を 1 つ足す） |
+| `rb_io_blocking_region` | その場で呼ぶ。socket は拡張が `SOCK_NONBLOCK` で作るので、`accept`・`recvfrom`・`send`・`connect` は `EAGAIN` / `EINPROGRESS` で戻り、上の関数で待つ。**blocking の fd**（`for_fd`・`recv_io` でよそから来たもの）は、その 1 回の呼び出しの間だけ `O_NONBLOCK` にする。そうしないと signal も Thread も止まる |
+| `rb_thread_call_without_gvl`（`sendmsg`・`recvmsg`） | その場で呼ぶ。blocking の fd ではその中で止まる（signal は `EINTR` で効く。直前に来た signal は次に起きるまで遅れる） |
+| `getaddrinfo`・`getnameinfo` | 拡張が自分の thread で呼び、条件変数で待つ（`rb_native_cond_*` は pthread の薄い包み）。**garuby はその場で待つので、名前解決の間は signal の handler も Thread も止まる**（`ubf` を呼ばない）。`resolv_timeout:` は拡張が条件変数の期限で行うので効く |
+
+拡張が作る thread は signal を全部止めて始まる（`build.sh` が `pthread_create` を `gcx_pthread_create` に置き換える）。signal の handler は interpreter の thread だけで動く決まりのため（docs/unsafe.md 5）。その thread から `rb_*` は呼べない（呼ぶのは `rb_native_*`・`rb_thread_prevent_fork`・`rb_thread_register_exiting` だけで、どれも VM に触らない）。
+
+EMFILE は拡張が `rb_gc_for_fd` で GC してからもう一度試す。
