@@ -10,6 +10,7 @@
 
 ## いまの作業と次
 
+- [ ] `[P3][S]` 要旨: 例外が、String でない message の object を持ち続けない（jit-pic 2026-12-25、素のインタプリタでも）。`f = File.open(..); f.flock(..); raise ArgumentError, f` を `rescue => e` した後、`GC.start` で file が閉じる（actual: ロックが外れる、expected: e が生きている間は残る）。文字列にして持つためと見られる（コードは未確認）
 - [ ] `[P2][M]` 要旨: IO の残り（io-2 2026-12-25、docs/io.md 6 の「CRuby と違う所」）。`xml: :attr`、`IO::Buffer`、`rlimit_*:`、`fork`、epoll / io_uring の engine（形だけある）、C 拡張の `rb_thread_fd_writable`・`rb_nogvl` を blop に載せる（`__io_wait`・`Vm::blop_wait` が口）、`ARGF` の `inplace_mode`、`Process.detach` の Thread（束 6）。
 - [ ] `[P1][M]` 要旨: IO を行と文字で読む速さ（io-2 の merge の後の最初の作業、lead 2026-12-25）。1 行あたりの命令数（起動を含む）: `while f.gets` 8,987（CRuby 2,136）、`gets(chomp: true)` 12,678（3,328）。変換つきの `each_char` は 1 文字 8〜10 µs。`__line_args`・keyword・`$.`・`$_`・`Vec` の写しが候補（まだ測っていない）。
 - [ ] `[P3][S]` 要旨: 変数が離した object が残る形（rev-io2-a の `r3_two_nil` の `go`・`r2_release` の 12・15・20・23。残るのは 1〜3 個で溜まらない）: 呼ぶ側の引数の register（`f(File.open("x"))` で、f が引数の変数に nil を入れても呼ぶ側の一時の値が残る）、loop の後の `l = m = o = nil`、`l = c ? mk : l` の loop の後の `l = nil`。
