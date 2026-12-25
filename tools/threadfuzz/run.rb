@@ -50,18 +50,28 @@ work = Queue.new
 work.close
 runs = 0
 bad = []
+slow = []
 lock = Mutex.new
 jobs.times.map do
   Thread.new do
     while (s = work.pop)
       f = "#{out}/#{s}.rb"
       system(RUBY, gen, s.to_s, *spin, out: f)
+      t = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       cap({}, RUBY, f, "#{out}/#{s}.exp", "#{out}/#{s}.experr")
+      ruby_ok = $?.success?
+      t = Process.clock_gettime(Process::CLOCK_MONOTONIC) - t
       want = File.binread("#{out}/#{s}.exp")
       # (CRuby loses bytes when two Threads read one IO now and then: what must hold is that none is lost)
       want = want.gsub(/^(shared_io \d+) false$/, '\1 true')
-      unless $?.success? && want.include?("\nend ")
+      unless ruby_ok && want.include?("\nend ")
         lock.synchronize { puts "seed #{s}: CRuby itself failed" }
+        next
+      end
+      if t > LIMIT / 4
+        # (Threads that compute beside many a `Thread.pass`: near the limit a garuby that is as slow would be an error)
+        lock.synchronize { slow << s }
+        FileUtils.rm_f([f, "#{out}/#{s}.exp", "#{out}/#{s}.experr"])
         next
       end
       fine = true
@@ -86,4 +96,5 @@ jobs.times.map do
   end
 end.each(&:join)
 puts "threadfuzz: #{runs} runs, #{bad.size} bad"
+puts "left out, CRuby needs more than #{LIMIT / 4} s: #{slow.size}#{" (#{slow.sort.join(" ")})" unless slow.empty?}"
 exit bad.empty?

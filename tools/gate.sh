@@ -296,7 +296,7 @@ tfuzz() {
   [ -n "${TFUZZ:-}" ] && [ "$TFUZZ" -lt "$count" ] && count=$TFUZZ
   LIMIT=$l cap 8G 10800 "$RUBY" "$T/tools/threadfuzz/run.rb" --garuby "$b" --out "$D/out/$n" --jobs $((JOBS < 6 ? JOBS : 6)) "$@" "$from" $((from + count - 1)) > "$D/out/$n.txt" 2>&1; rc=$?
   x=$(grep '^threadfuzz: ' "$D/out/$n.txt") || { echo "no summary (exit $rc): out/$n.txt"; return 1; }
-  echo "${x#threadfuzz: }; CRuby itself failed: $(grep -c 'CRuby itself failed' "$D/out/$n.txt")"
+  echo "${x#threadfuzz: }; CRuby itself failed: $(grep -c 'CRuby itself failed' "$D/out/$n.txt"); $(sed -n 's/^\(left out.*: [0-9]*\).*/\1/p' "$D/out/$n.txt")"
   [ $rc = 0 ]
 }
 st_tfuzz-spin()  { tfuzz tfuzz-spin "$G" 100 10000 1050 --modes plain --spin; }
