@@ -17,7 +17,7 @@ Dir.mktmpdir do |dir|
     w.write("END")
     $in = false
     trap("USR1") { ($in = false; raise "stop") if $in }
-    pid = spawn("while [ ! -e over ]; do sleep 0.05; kill -USR1 #{$$}; done")
+    pid = spawn("i=0; while [ ! -e over ] && [ $i -lt 400 ]; do sleep 0.05; kill -USR1 #{$$} 2> /dev/null || exit 0; i=$((i+1)); done")
     begin; $in = true; w.close; rescue => e; p e.message; end
     p w.closed?
     File.write("over", "")
@@ -39,7 +39,7 @@ Dir.mktmpdir do |dir|
     $w = nil
     $in = false
     trap("USR1") { ($in = false; $w = File.open("ff", File::WRONLY | File::NONBLOCK) rescue nil; sleep 0.05; raise "stop") if $in }
-    pid = spawn("while [ ! -e over ]; do sleep 0.05; kill -USR1 #{$$}; done")
+    pid = spawn("i=0; while [ ! -e over ] && [ $i -lt 400 ]; do sleep 0.05; kill -USR1 #{$$} 2> /dev/null || exit 0; i=$((i+1)); done")
     5.times do
       begin
         $in = true
