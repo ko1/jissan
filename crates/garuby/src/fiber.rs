@@ -579,7 +579,8 @@ pub fn define(vm: &mut Vm) {
         let i = vm.fiber_index(vm.recv(&a));
         let f = &mut vm.fibers.list[i];
         match f.state {
-            State::Terminated => {}
+            // (as CRuby)
+            State::Terminated => return Ok(Value::FALSE),
             State::Created => (f.state, f.block) = (State::Terminated, Value::NIL),
             _ => {
                 let tag = f.serial as usize;
