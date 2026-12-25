@@ -6,6 +6,7 @@
 #include <ruby.h>
 #include <ruby/re.h>
 #include <dlfcn.h>
+#include <malloc.h>
 #include <poll.h>
 #include <setjmp.h>
 
@@ -115,7 +116,9 @@ struct gcx_data { const rb_data_type_t *type; void *data; RUBY_DATA_FUNC dmark, 
     X(VALUE, break_tag, (VALUE tag)) \
     X(int, stack_is_low, (void)) \
     X(VALUE, require, (const char *p, long n)) \
-    X(void *, resolve, (const char *feature, long n, const char *symbol, long len))
+    X(void *, resolve, (const char *feature, long n, const char *symbol, long len)) \
+    X(long, io, (VALUE v, int what)) \
+    X(void, malloced, (long n))
 #define X(ret, name, args) ret (*name) args;
 static struct gcx_api { GCX_API(X) } const *api;
 #undef X
@@ -187,6 +190,7 @@ API VALUE rb_eException, rb_eStandardError, rb_eRuntimeError, rb_eArgError, rb_e
           rb_eNoMemError, rb_eScriptError, rb_eSyntaxError, rb_eEncodingError, rb_eEncCompatError, rb_eInterrupt, rb_eSignal,
           rb_eFatal, rb_eSystemExit, rb_eLocalJumpError, rb_eMathDomainError, rb_eThreadError, rb_eSysStackError;
 API VALUE rb_eIOTimeoutError, rb_mWaitReadable, rb_mWaitWritable;
+API VALUE rb_default_rs;
 
 static ID op_ids[128];                    /* the Symbol of each operator of one character */
 static const char op_chars[] = "+-*/%<>!~^&|`";
@@ -217,6 +221,8 @@ init_globals(void)
     INIT(rb_eIOTimeoutError, "IO::TimeoutError"); INIT(rb_mWaitReadable, "IO::WaitReadable"); INIT(rb_mWaitWritable, "IO::WaitWritable");
 #undef INIT
     for (const char *p = op_chars; *p; p++) op_ids[(int)*p] = api->intern_name(p, 1);
+    rb_default_rs = rb_obj_freeze(rb_str_new("\n", 1));
+    rb_gc_register_mark_object(rb_default_rs);
 }
 
 static VALUE
@@ -547,6 +553,7 @@ API void rb_syserr_fail(int err, const char *msg) { rb_exc_raise(rb_syserr_new(e
 API void rb_sys_fail(const char *msg) { rb_syserr_fail(errno, msg); }
 API void rb_sys_fail_str(VALUE msg) { rb_syserr_fail_str(errno, msg); }
 API void rb_notimplement(void) { rb_raise(rb_eNotImpError, "%s() function is unimplemented on this machine", api->frame(3) ? rb_id2name(rb_frame_this_func()) : "?"); }
+API VALUE rb_f_notimplement(int argc, const VALUE *argv, VALUE obj, VALUE marker) { (void)argc; (void)argv; (void)obj; (void)marker; rb_notimplement(); }
 API void rb_memerror(void) { rb_raise(rb_eNoMemError, "failed to allocate memory"); }
 API void rb_num_zerodiv(void) { rb_raise(rb_eZeroDivError, "divided by 0"); }
 API void rb_eof_error(void) { rb_raise(rb_eEOFError, "end of file reached"); }
@@ -584,14 +591,14 @@ vwarn(const char *fmt, va_list ap)
 #define WARN_VA(fmt) do { va_list ap; va_start(ap, fmt); vwarn(fmt, ap); va_end(ap); } while (0)
 API void rb_warn(const char *fmt, ...) { if (!NIL_P(rb_gv_get("$VERBOSE"))) WARN_VA(fmt); }
 API void rb_warning(const char *fmt, ...) { if (rb_gv_get("$VERBOSE") == Qtrue) WARN_VA(fmt); }
-API void
-rb_category_warn(rb_warning_category_t cat, const char *fmt, ...)
+static int
+category_enabled(rb_warning_category_t cat)
 {
     static const char *const names[] = { NULL, "deprecated", "experimental", "performance", "strict_unused_block" };
-    if (NIL_P(rb_gv_get("$VERBOSE"))) return;
-    if (cat > 0 && cat < sizeof names / sizeof *names && !RTEST(SEND1(rb_path2class("Warning"), "[]", rb_id2sym(rb_intern(names[cat]))))) return;
-    WARN_VA(fmt);
+    return !(cat > 0 && cat < sizeof names / sizeof *names) || RTEST(SEND1(rb_path2class("Warning"), "[]", rb_id2sym(rb_intern(names[cat]))));
 }
+API void rb_category_warn(rb_warning_category_t cat, const char *fmt, ...) { if (!NIL_P(rb_gv_get("$VERBOSE")) && category_enabled(cat)) WARN_VA(fmt); }
+API void rb_category_warning(rb_warning_category_t cat, const char *fmt, ...) { if (RTEST(rb_gv_get("$VERBOSE")) && category_enabled(cat)) WARN_VA(fmt); }
 
 /* ---- types ---- */
 API int rb_type(VALUE v) { return RB_FIXNUM_P(v) ? T_FIXNUM : api->type_of(v); }
@@ -651,13 +658,22 @@ product(size_t n, size_t size)
 }
 /* (a block the size of which is no size_t of a real one: malloc says so, and nothing is touched) */
 static void can_have(long n) { if (n >= 1L << 28) { void *volatile p = malloc((size_t)n); mem(p); free(p); } }   /* (volatile: a malloc that is only freed is taken out) */
-API void *ruby_xmalloc(size_t n) { if ((ssize_t)n < 0) rb_raise(rb_eNoMemError, "too large allocation size"); return mem(malloc(n ? n : 1)); }
+/* What extensions allocate brings the next collection nearer, as CRuby's malloc_increase does: the objects of a document of
+ * nokogiri are small, what they free is not.  A block that is freed before it was counted is taken off. */
+static long grown;
+static void *
+counted(void *p, size_t old)
+{
+    if ((grown += (long)malloc_usable_size(p) - (long)old) > 1 << 16) { const long n = grown; grown = 0; api->malloced(n); }
+    return p;
+}
+API void *ruby_xmalloc(size_t n) { if ((ssize_t)n < 0) rb_raise(rb_eNoMemError, "too large allocation size"); return counted(mem(malloc(n ? n : 1)), 0); }
 API void *ruby_xmalloc2(size_t n, size_t size) { return ruby_xmalloc(product(n, size)); }
-API void *ruby_xcalloc(size_t n, size_t size) { return mem(calloc(n ? n : 1, size ? size : 1)); }
-API void *ruby_xrealloc(void *p, size_t n) { return mem(realloc(p, n ? n : 1)); }
+API void *ruby_xcalloc(size_t n, size_t size) { return counted(mem(calloc(n ? n : 1, size ? size : 1)), 0); }
+API void *ruby_xrealloc(void *p, size_t n) { const size_t old = malloc_usable_size(p); return counted(mem(realloc(p, n ? n : 1)), old); }
 API void *ruby_xrealloc2(void *p, size_t n, size_t size) { return ruby_xrealloc(p, product(n, size)); }
-API void ruby_xfree(void *p) { free(p); }
-API void ruby_xfree_sized(void *p, size_t n) { (void)n; free(p); }
+API void ruby_xfree(void *p) { if ((grown -= (long)malloc_usable_size(p)) < 0) grown = 0; free(p); }
+API void ruby_xfree_sized(void *p, size_t n) { (void)n; ruby_xfree(p); }
 API void *ruby_xrealloc_sized(void *p, size_t n, size_t old) { (void)old; return ruby_xrealloc(p, n); }
 API void *ruby_xrealloc2_sized(void *p, size_t n, size_t size, size_t old) { (void)old; return ruby_xrealloc2(p, n, size); }
 API int ruby_stack_check(void) { return api->stack_is_low(); }
@@ -703,7 +719,7 @@ num2long(VALUE v, const char *type, int is_unsigned)
     v = rb_to_int(v);
     const int fits = api->int_fits(v);
     if (fits == 1 || (fits == 2 && is_unsigned)) return api->int_value(v);
-    if (is_unsigned && strcmp(type, "unsigned long") == 0) rb_raise(rb_eRangeError, "bignum out of range of unsigned long");
+    if (is_unsigned && rb_absint_size(v, NULL) <= sizeof(long)) rb_raise(rb_eRangeError, "bignum out of range of %s", type);     /* (a negative one) */
     rb_raise(rb_eRangeError, "bignum too big to convert into '%s'", type);
 }
 API long rb_num2long(VALUE v) { return num2long(v, "long", 0); }
@@ -1111,18 +1127,31 @@ rb_str_format(int argc, const VALUE *argv, VALUE fmt)
     return rb_f_sprintf(argc + 1, a);
 }
 
-/* ---- encodings: an rb_encoding * is CRuby's index + 1 ---- */
-#define ENC(i) ((rb_encoding *)(uintptr_t)((i) + 1))
-#define ENC_INDEX(e) ((int)(uintptr_t)(e) - 1)
+/* ---- encodings: by CRuby's index; filled at the first use (extensions read ->name) ---- */
+static struct rb_garuby_encoding encodings[128];
+static rb_encoding *
+encoding_at(int i)
+{
+    struct rb_garuby_encoding *const e = &encodings[i];
+    const ID name = api->enc_name(i);
+    if (!name || i >= (int)(sizeof encodings / sizeof *encodings)) return NULL;
+    e->ruby_encoding_index = i;
+    e->min_enc_len = api->enc_is(i, 0);
+    e->max_enc_len = api->enc_is(i, 1);
+    e->name = api->id_name(name);
+    return e;
+}
+#define ENC(i) (encodings[i].name ? &encodings[i] : encoding_at(i))
+#define ENC_INDEX(e) ((e) ? (e)->ruby_encoding_index : -1)
 API int rb_ascii8bit_encindex(void) { return 0; }
 API int rb_utf8_encindex(void) { return 1; }
 API int rb_usascii_encindex(void) { return 2; }
 API rb_encoding *rb_ascii8bit_encoding(void) { return ENC(0); }
 API rb_encoding *rb_utf8_encoding(void) { return ENC(1); }
 API rb_encoding *rb_usascii_encoding(void) { return ENC(2); }
-API rb_encoding *rb_enc_from_index(int i) { return api->enc_name(i) ? ENC(i) : NULL; }
+API rb_encoding *rb_enc_from_index(int i) { return i < 0 ? NULL : i < (int)(sizeof encodings / sizeof *encodings) && encodings[i].name ? &encodings[i] : encoding_at(i); }
 API int rb_enc_to_index(rb_encoding *e) { return e ? ENC_INDEX(e) : 0; }
-API const char *rb_enc_name(rb_encoding *e) { return api->id_name(api->enc_name(ENC_INDEX(e))); }
+API const char *rb_enc_name(rb_encoding *e) { return e->name; }
 /* the index of an Encoding object, or of what a name names (-1) */
 API int
 rb_to_encoding_index(VALUE v)
@@ -1263,6 +1292,206 @@ rb_str_conv_enc(VALUE s, rb_encoding *from, rb_encoding *to)
     return r;
 }
 API VALUE rb_str_export_to_enc(VALUE s, rb_encoding *e) { return rb_str_conv_enc(s, rb_enc_get(s), e); }
+
+/* ---- conversions with options (rb_econv_*): what zlib uses, over String#encode ---- */
+API int
+rb_econv_prepare_opts(VALUE opt, VALUE *opts)
+{
+    if (NIL_P(opt)) { *opts = Qnil; return 0; }
+    int flags = 0, newline = 0;
+    VALUE v = rb_hash_aref(opt, SYMBOL("invalid"));
+    if (v == SYMBOL("replace")) flags |= ECONV_INVALID_REPLACE;
+    else if (!NIL_P(v)) rb_raise(rb_eArgError, "unknown value for invalid character option");
+    v = rb_hash_aref(opt, SYMBOL("undef"));
+    if (v == SYMBOL("replace")) flags |= ECONV_UNDEF_REPLACE;
+    else if (!NIL_P(v)) rb_raise(rb_eArgError, "unknown value for undefined character option");
+    v = rb_hash_aref(opt, SYMBOL("replace"));
+    if (!NIL_P(v) && !(flags & ECONV_INVALID_REPLACE)) flags |= ECONV_UNDEF_REPLACE;
+    v = rb_hash_aref(opt, SYMBOL("xml"));
+    if (v == SYMBOL("text")) flags |= ECONV_XML_TEXT_DECORATOR | ECONV_UNDEF_HEX_CHARREF;
+    else if (v == SYMBOL("attr")) flags |= ECONV_XML_ATTR_CONTENT_DECORATOR | ECONV_XML_ATTR_QUOTE_DECORATOR | ECONV_UNDEF_HEX_CHARREF;
+    else if (SYMBOL_P(v)) rb_raise(rb_eArgError, "unexpected value for xml option: %"PRIsVALUE, rb_sym2str(v));
+    else if (!NIL_P(v)) rb_raise(rb_eArgError, "unexpected value for xml option");
+    v = rb_hash_aref(opt, SYMBOL("newline"));
+    if (!NIL_P(v)) {
+        newline = 2;
+        if (v == SYMBOL("universal")) flags |= ECONV_UNIVERSAL_NEWLINE_DECORATOR;
+        else if (v == SYMBOL("crlf")) flags |= ECONV_CRLF_NEWLINE_DECORATOR;
+        else if (v == SYMBOL("cr")) flags |= ECONV_CR_NEWLINE_DECORATOR;
+        else if (v == SYMBOL("lf")) flags |= ECONV_LF_NEWLINE_DECORATOR;
+        else if (SYMBOL_P(v)) rb_raise(rb_eArgError, "unexpected value for newline option: %"PRIsVALUE, rb_sym2str(v));
+        else rb_raise(rb_eArgError, "unexpected value for newline option");
+    }
+    int set = 0;
+#define NEWLINE(name, flag) v = rb_hash_aref(opt, SYMBOL(name)); if (RTEST(v)) set |= flag; newline |= !NIL_P(v)
+    NEWLINE("universal_newline", ECONV_UNIVERSAL_NEWLINE_DECORATOR);
+    NEWLINE("crlf_newline", ECONV_CRLF_NEWLINE_DECORATOR);
+    NEWLINE("cr_newline", ECONV_CR_NEWLINE_DECORATOR);
+    NEWLINE("lf_newline", ECONV_LF_NEWLINE_DECORATOR);
+#undef NEWLINE
+    if (newline == 1) flags |= set;
+    else if (newline == 3) rb_warning(":newline option precedes other newline options");
+
+    VALUE h = Qnil;
+    v = rb_hash_aref(opt, SYMBOL("replace"));
+    if (!NIL_P(v)) {
+        StringValue(v);
+        if (rb_enc_str_coderange(v) == ENC_CODERANGE_BROKEN) rb_raise(rb_eArgError, "replacement string is broken: %"PRIsVALUE" as %s", CORE0(rb_cString, v, "dump"), rb_enc_name(rb_enc_get(v)));
+        h = rb_hash_new();
+        rb_hash_aset(h, SYMBOL("replace"), rb_str_new_frozen(v));
+    }
+    v = rb_hash_aref(opt, SYMBOL("fallback"));
+    if (!NIL_P(v)) {
+        const VALUE hash = rb_check_hash_type(v);
+        if (!NIL_P(hash) || rb_respond_to(v, rb_intern("[]"))) {
+            if (NIL_P(h)) h = rb_hash_new();
+            rb_hash_aset(h, SYMBOL("fallback"), NIL_P(hash) ? v : hash);
+        }
+    }
+    if (!NIL_P(h)) rb_hash_freeze(h);
+    *opts = h;
+    return flags;
+}
+/* the options of String#encode that `flags` and `replace` (or nil) are */
+static VALUE
+encode_options(int flags, VALUE replace)
+{
+    const VALUE h = rb_hash_new();
+#define SET(name, v) rb_hash_aset(h, SYMBOL(name), v)
+    if ((flags & ECONV_INVALID_MASK) == ECONV_INVALID_REPLACE) SET("invalid", SYMBOL("replace"));
+    if ((flags & ECONV_UNDEF_MASK) == ECONV_UNDEF_REPLACE) SET("undef", SYMBOL("replace"));
+    if (!NIL_P(replace)) SET("replace", replace);
+    if (flags & ECONV_XML_TEXT_DECORATOR) SET("xml", SYMBOL("text"));
+    if (flags & ECONV_XML_ATTR_CONTENT_DECORATOR) SET("xml", SYMBOL("attr"));
+    if (flags & ECONV_UNIVERSAL_NEWLINE_DECORATOR) SET("universal_newline", Qtrue);
+    if (flags & ECONV_CRLF_NEWLINE_DECORATOR) SET("crlf_newline", Qtrue);
+    if (flags & ECONV_CR_NEWLINE_DECORATOR) SET("cr_newline", Qtrue);
+    if (flags & ECONV_LF_NEWLINE_DECORATOR) SET("lf_newline", Qtrue);
+#undef SET
+    return h;
+}
+struct encode { VALUE str; rb_encoding *from, *to; int flags; VALUE replace; };
+static VALUE
+encode_with(VALUE p)
+{
+    const struct encode *const e = (const struct encode *)p;
+    const VALUE a[3] = { rb_enc_from_encoding(e->to), rb_enc_from_encoding(e->from), encode_options(e->flags, e->replace) };
+    int n = 3;
+    const int kw = kw_args(&n, a, 1);
+    return ck(api->send(e->str, NAME("encode"), n, a, 0, kw));
+}
+/* as it was when it cannot be converted */
+API VALUE
+rb_str_conv_enc_opts(VALUE s, rb_encoding *from, rb_encoding *to, int flags, VALUE opts)
+{
+    if (!to) return s;
+    if (!from) from = rb_enc_get(s);
+    if (from == to) return s;
+    if ((rb_enc_asciicompat(to) && rb_enc_asciicompat(from) && rb_enc_str_asciionly_p(s)) || to == rb_ascii8bit_encoding()) {
+        return rb_enc_get(s) == to ? s : rb_enc_associate(rb_str_dup(s), to);
+    }
+    const struct encode e = { s, from, to, flags, NIL_P(opts) ? Qnil : rb_hash_aref(opts, SYMBOL("replace")) };
+    int state = 0;
+    const VALUE outer = rb_errinfo(), r = rb_protect(encode_with, (VALUE)&e, &state);
+    if (state) { rb_set_errinfo(outer); return s; }
+    return r;
+}
+/* A conversion of parts: `rest` is the start of a character that has no end yet, `order` what the mark of UTF-16 and UTF-32 said.
+ * (No VALUE in it: it is closed by a dfree.) */
+struct rb_econv_t { rb_encoding *from, *to, *order; int flags, unit, rest_len; unsigned char rest[8]; rb_encoding *replace_enc; long replace_len; char replace[]; };
+API rb_econv_t *
+rb_econv_open_opts(const char *source, const char *destination, int flags, VALUE opts)
+{
+    rb_encoding *const from = rb_enc_find(source), *const to = rb_enc_find(destination);
+    if (!from || !to) return NULL;
+    /* (CRuby's NULL is a conversion there is none of; garuby has fewer, and must not pass text on as it is) */
+    if (rb_enc_dummy_p(from) && strcmp(from->name, "UTF-16") != 0 && strcmp(from->name, "UTF-32") != 0)
+        rb_raise(rb_eNotImpError, "garuby does not convert from %s to %s", source, destination);
+    if (!rb_enc_dummy_p(from) && from != to) {
+        const VALUE a[4] = { rb_enc_str_new("\xa1\xa1", 2, from), INT2FIX(ENC_INDEX(from)), INT2FIX(ENC_INDEX(to)), INT2FIX(0) }, more[4] = { a[1], a[2], a[3], Qfalse };
+        if (rb_ary_entry(ck(api->send(a[0], NAME("__convert"), 4, more, 0, 0)), 1) == INT2FIX(4)) rb_raise(rb_eNotImpError, "garuby does not convert from %s to %s", source, destination);
+    }
+    const VALUE rep = NIL_P(opts) ? Qnil : rb_hash_aref(opts, SYMBOL("replace"));
+    const long n = NIL_P(rep) ? 0 : RSTRING_LEN(rep);
+    rb_econv_t *const ec = ruby_xcalloc(1, sizeof *ec + (size_t)n);
+    ec->from = from;
+    ec->to = to;
+    ec->flags = flags;
+    ec->unit = strcmp(from->name, "UTF-32") == 0 ? 4 : 2;
+    if (!NIL_P(rep)) { ec->replace_enc = rb_enc_get(rep); ec->replace_len = n; memcpy(ec->replace, RSTRING_PTR(rep), (size_t)n); }
+    return ec;
+}
+API void rb_econv_close(rb_econv_t *ec) { ruby_xfree(ec); }
+API void rb_econv_check_error(rb_econv_t *ec) { (void)ec; }        /* (they were raised) */
+static VALUE
+econv_part(const rb_econv_t *ec, rb_encoding *from, const void *p, long n)
+{
+    const VALUE rep = ec->replace_enc ? rb_enc_str_new(ec->replace, ec->replace_len, ec->replace_enc) : Qnil;
+    const struct encode e = { rb_str_new(p, n), from, ec->to, ec->flags, rep };
+    return encode_with((VALUE)&e);
+}
+/* the byte order, once its mark is there: how long the mark is.  (It raises: `rest` is empty by then, or the next call writes on
+ * from where this one stopped; `order` stays unset, and the reader is asked for its mark again, as CRuby's) */
+static int
+econv_mark(rb_econv_t *ec, const unsigned char *p)
+{
+    static const unsigned char marks[4][4] = { { 0xfe, 0xff }, { 0xff, 0xfe }, { 0, 0, 0xfe, 0xff }, { 0xff, 0xfe, 0, 0 } };
+    static const char *const names[4] = { "UTF-16BE", "UTF-16LE", "UTF-32BE", "UTF-32LE" };
+    const int at = ec->unit == 2 ? 0 : 2;
+    for (int i = at; i < at + 2; i++) if (memcmp(p, marks[i], (size_t)ec->unit) == 0) { ec->order = rb_enc_find(names[i]); return ec->unit; }
+    econv_part(ec, ec->from, p, ec->unit);      /* (raises, or replaces) */
+    ec->order = rb_enc_find(names[at]);
+    return ec->unit;
+}
+/* the length of the character at p, 0 when more is to come */
+static long
+econv_char(const rb_econv_t *ec, const unsigned char *p, long n)
+{
+    if (n < ec->unit) return 0;
+    if (ec->unit == 2 && (p[strcmp(ec->order->name, "UTF-16BE") == 0 ? 0 : 1] & 0xfc) == 0xd8) return n < 4 ? 0 : 4;
+    return ec->unit;
+}
+API VALUE
+rb_econv_str_convert(rb_econv_t *ec, VALUE src, int flags)
+{
+    (void)flags;        /* (always a part) */
+    VALUE all = rb_str_new((const char *)ec->rest, ec->rest_len);
+    rb_str_cat(all, RSTRING_PTR(src), RSTRING_LEN(src));
+    ec->rest_len = 0;       /* (what raises below has taken it) */
+    const unsigned char *p = (const unsigned char *)RSTRING_PTR(all);
+    long n = RSTRING_LEN(all), used = 0;
+    VALUE r = rb_enc_str_new(NULL, 0, ec->to);
+    if (!ec->order && n >= ec->unit) used = econv_mark(ec, p);
+    if (ec->order) {
+        const long from = used;
+        for (long c; (c = econv_char(ec, p + used, n - used)) > 0; ) used += c;
+        if (used > from) r = econv_part(ec, ec->order, p + from, used - from);
+    }
+    ec->rest_len = (int)(n - used);
+    memcpy(ec->rest, p + used, (size_t)(n - used));
+    RB_GC_GUARD(all);
+    return r;
+}
+/* One character at the most, as with ECONV_AFTER_OUTPUT: all that GzipReader#getc asks for. */
+API rb_econv_result_t
+rb_econv_convert(rb_econv_t *ec, const unsigned char **sp, const unsigned char *se, unsigned char **dp, unsigned char *de, int flags)
+{
+    if (!(flags & ECONV_AFTER_OUTPUT)) rb_raise(rb_eNotImpError, "rb_econv_convert without ECONV_AFTER_OUTPUT");
+    while (*sp < se) {
+        ec->rest[ec->rest_len++] = *(*sp)++;
+        if (!ec->order) { if (ec->rest_len == ec->unit) { ec->rest_len = 0; econv_mark(ec, ec->rest); } continue; }
+        const long n = econv_char(ec, ec->rest, ec->rest_len);
+        if (n == 0) continue;
+        ec->rest_len = 0;
+        VALUE r = econv_part(ec, ec->order, ec->rest, n);
+        if (RSTRING_LEN(r) > de - *dp) rb_raise(rb_eNotImpError, "rb_econv_convert: a character of %ld bytes", RSTRING_LEN(r));
+        memcpy(*dp, RSTRING_PTR(r), (size_t)RSTRING_LEN(r));
+        *dp += RSTRING_LEN(r);
+        RB_GC_GUARD(r);
+        return econv_after_output;
+    }
+    return econv_source_buffer_empty;
+}
 
 /* ---- Arrays ---- */
 API VALUE rb_ary_new(void) { return ck(api->ary_new(0, NULL)); }
@@ -1478,10 +1707,16 @@ API VALUE rb_module_new(void) { return SEND0(rb_cModule, "new"); }
 API void rb_include_module(VALUE k, VALUE m) { Check_Type(m, T_MODULE); ck(api->mix(k, m, 0)); }
 API void rb_prepend_module(VALUE k, VALUE m) { ck(api->mix(k, m, 1)); }
 API void rb_extend_object(VALUE o, VALUE m) { ck(api->mix(rb_singleton_class(o), m, 0)); }
-API void rb_define_method_id(VALUE k, ID id, void *f, int arity) { ck(api->def_method(k, id_in(id), f, arity, 0)); }
+static void
+def_method(VALUE k, ID id, void *f, int arity, int vis)
+{
+    const int none = f == (void *)rb_f_notimplement;
+    ck(api->def_method(k, id_in(id), f, none ? -1 : arity, vis | none << 2));
+}
+API void rb_define_method_id(VALUE k, ID id, void *f, int arity) { def_method(k, id, f, arity, 0); }
 API void rb_define_method(VALUE k, const char *name, void *f, int arity) { rb_define_method_id(k, rb_intern(name), f, arity); }
-API void rb_define_private_method(VALUE k, const char *name, void *f, int arity) { ck(api->def_method(k, id_in(rb_intern(name)), f, arity, 1)); }
-API void rb_define_protected_method(VALUE k, const char *name, void *f, int arity) { ck(api->def_method(k, id_in(rb_intern(name)), f, arity, 2)); }
+API void rb_define_private_method(VALUE k, const char *name, void *f, int arity) { def_method(k, rb_intern(name), f, arity, 1); }
+API void rb_define_protected_method(VALUE k, const char *name, void *f, int arity) { def_method(k, rb_intern(name), f, arity, 2); }
 API void rb_define_singleton_method(VALUE o, const char *name, void *f, int arity) { rb_define_method(rb_singleton_class(o), name, f, arity); }
 API void rb_define_module_function(VALUE m, const char *name, void *f, int arity) { rb_define_private_method(m, name, f, arity); rb_define_singleton_method(m, name, f, arity); }
 API void rb_define_global_function(const char *name, void *f, int arity) { rb_define_module_function(rb_mKernel, name, f, arity); }
@@ -1863,13 +2098,21 @@ rb_io_print(int argc, const VALUE *argv, VALUE io)
 }
 API VALUE rb_get_path(VALUE v) { if (RB_TYPE_P(v, T_STRING)) return v; const VALUE p = rb_check_funcall(v, rb_intern("to_path"), 0, NULL); VALUE s = UNDEF_P(p) ? v : p; return rb_string_value(&s); }
 API int rb_cloexec_open(const char *path, int flags, mode_t mode) { return open(path, flags | O_CLOEXEC, mode); }
+API VALUE rb_file_open_str(VALUE path, const char *mode) { return SEND2(rb_cFile, "new", rb_get_path(path), rb_str_new_cstr(mode)); }
 API void rb_update_max_fd(int fd) { (void)fd; }
 API int rb_thread_wait_fd(int fd) { struct pollfd p = { fd, POLLIN, 0 }; return poll(&p, 1, -1) > 0; }
 API int rb_thread_fd_writable(int fd) { struct pollfd p = { fd, POLLOUT, 0 }; return poll(&p, 1, -1) > 0; }
 /* (one thread runs Ruby: the function is just called; docs/cext.md 7) */
 API void *rb_thread_call_without_gvl(void *(*f)(void *), void *p, rb_unblock_function_t *ubf, void *q) { (void)ubf; (void)q; void *const r = f(p); rb_thread_check_ints(); return r; }
 API void *rb_thread_call_without_gvl2(void *(*f)(void *), void *p, rb_unblock_function_t *ubf, void *q) { (void)ubf; (void)q; return f(p); }
-API void *rb_nogvl(void *(*f)(void *), void *p, rb_unblock_function_t *ubf, void *q, int flags) { (void)ubf; (void)q; (void)flags; return f(p); }
+API void *rb_nogvl(void *(*f)(void *), void *p, rb_unblock_function_t *ubf, void *q, int flags) {
+    (void)ubf; (void)q;
+    void *const r = f(p);
+    const int e = errno;
+    if (!(flags & RB_NOGVL_INTR_FAIL)) rb_thread_check_ints();
+    errno = e;
+    return r;
+}
 API void *rb_thread_call_with_gvl(void *(*f)(void *), void *p) { return f(p); }
 API int ruby_thread_has_gvl_p(void) { return 1; }
 API void rb_thread_check_ints(void) { ck(api->check_ints()); }
@@ -1878,6 +2121,10 @@ API void rb_thread_schedule(void) { SEND0(rb_cThread, "pass"); }
 API VALUE rb_thread_local_aref(VALUE th, ID id) { return SEND1(th, "[]", rb_id2sym(id)); }
 API VALUE rb_thread_local_aset(VALUE th, ID id, VALUE v) { return SEND2(th, "[]=", rb_id2sym(id), v); }
 
+API VALUE rb_mutex_new(void) { return SEND0(rb_path2class("Thread::Mutex"), "new"); }
+static VALUE mutex_unlock(VALUE m) { return SEND0(m, "unlock"); }
+API VALUE rb_mutex_synchronize(VALUE m, VALUE (*f)(VALUE), VALUE arg) { SEND0(m, "lock"); return rb_ensure(f, arg, mutex_unlock, m); }
+
 /* one ractor: a key is its slot */
 struct rb_ractor_local_key_struct { void *ptr; VALUE val; };
 API rb_ractor_local_key_t rb_ractor_local_storage_ptr_newkey(const struct rb_ractor_local_storage_type *t) { (void)t; rb_ractor_local_key_t const k = ruby_xcalloc(1, sizeof *k); k->val = Qnil; return k; }
@@ -1885,35 +2132,134 @@ API void *rb_ractor_local_storage_ptr(rb_ractor_local_key_t k) { return k->ptr; 
 API void rb_ractor_local_storage_ptr_set(rb_ractor_local_key_t k, void *p) { k->ptr = p; }
 API rb_ractor_local_key_t rb_ractor_local_storage_value_newkey(void) { rb_ractor_local_key_t const k = rb_ractor_local_storage_ptr_newkey(NULL); rb_gc_register_address(&k->val); return k; }
 API VALUE rb_ractor_local_storage_value(rb_ractor_local_key_t k) { return k->val; }
+API bool rb_ractor_local_storage_value_lookup(rb_ractor_local_key_t k, VALUE *v) { if (NIL_P(k->val)) return false; *v = k->val; return true; }
 API void rb_ractor_local_storage_value_set(rb_ractor_local_key_t k, VALUE v) { k->val = v; }
 
 /* An IO by its descriptor: the parts of rb_io_t that extensions which hand a socket to a C library look at. */
-API int rb_io_descriptor(VALUE io) { return NUM2INT(SEND0(io, "fileno")); }
+API int rb_io_descriptor(VALUE io) { const long fd = api->io(io, 0); return fd >= 0 ? (int)fd : NUM2INT(SEND0(io, "fileno")); }     /* (that raises) */
 API rb_io_t *
 rb_io_get_fptr(VALUE io)
 {
     rb_io_t *const f = api->buffer_new(sizeof *f);     /* (as long as the call; it names `io`) */
     f->fd = rb_io_descriptor(io);
     f->self = io;
-    f->mode = 3;
+    const long mode = api->io(io, 1);
+    f->mode = mode >= 0 ? (int)mode : FMODE_READWRITE;
+    f->pathv = rb_io_path(io);
     return f;
 }
 API VALUE rb_io_taint_check(VALUE io) { rb_check_frozen(io); return io; }
 API void rb_io_check_closed(rb_io_t *f) { if (f->fd < 0) rb_raise(rb_eIOError, "closed stream"); }
-/* (as the descriptor was opened: garuby does not tell the mode of the IO) */
-static int opened_as(const rb_io_t *f, int mode) { const int fl = fcntl(f->fd, F_GETFL); return fl >= 0 && (fl & O_ACCMODE) == mode; }
-API void rb_io_check_readable(rb_io_t *f) { rb_io_check_closed(f); if (opened_as(f, O_WRONLY)) rb_raise(rb_eIOError, "not opened for reading"); }
-API void rb_io_check_writable(rb_io_t *f) { rb_io_check_closed(f); if (opened_as(f, O_RDONLY)) rb_raise(rb_eIOError, "not opened for writing"); }
+API void rb_io_check_readable(rb_io_t *f) { rb_io_check_closed(f); if (!(f->mode & FMODE_READABLE)) rb_raise(rb_eIOError, "not opened for reading"); }
+API void rb_io_check_writable(rb_io_t *f) { rb_io_check_closed(f); if (!(f->mode & FMODE_WRITABLE)) rb_raise(rb_eIOError, "not opened for writing"); }
 API void rb_io_set_nonblock(rb_io_t *f) { const int fl = fcntl(f->fd, F_GETFL); if (fl >= 0 && !(fl & O_NONBLOCK)) (void)fcntl(f->fd, F_SETFL, fl | O_NONBLOCK); }
 API VALUE rb_io_timeout(VALUE io) { return SEND0(io, "timeout"); }
+API VALUE rb_io_path(VALUE io) { return RESPONDS(io, "path") ? SEND0(io, "path") : Qnil; }
+/* (the two ends of a popen are one object, whose descriptor is the end that reads: docs/cext.md 9.1) */
+API VALUE rb_io_get_write_io(VALUE io) { return io; }
+API VALUE rb_io_getbyte(VALUE io) { return SEND0(io, "getbyte"); }
+static VALUE gets_line(VALUE io) { return SEND1(io, "gets", rb_default_rs); }
+static VALUE set_last_line(VALUE s) { rb_gv_set("$_", s); return Qnil; }
+/* (it is IO#gets that sets `$_`) */
+API VALUE rb_io_gets(VALUE io) { return rb_ensure(gets_line, io, set_last_line, rb_gv_get("$_")); }
+API int rb_io_read_pending(rb_io_t *f) { const long n = api->io(f->self, 2); return n > 0 ? (int)n : 0; }
+API void rb_lastline_set(VALUE s) { rb_gv_set("$_", s); }
+struct open_io { VALUE klass; int fd, mode; VALUE path; };
+static VALUE
+open_io(VALUE p)
+{
+    const struct open_io *const o = (const struct open_io *)p;
+    const VALUE h = rb_hash_new(), a[3] = { INT2FIX(o->fd), rb_str_new_cstr((o->mode & FMODE_READWRITE) == FMODE_READWRITE ? "r+" : o->mode & FMODE_WRITABLE ? "w" : "r"), h };
+    if (!NIL_P(o->path)) rb_hash_aset(h, SYMBOL("path"), o->path);
+    int n = 3;
+    const int kw = kw_args(&n, a, 1);
+    return ck(api->send(o->klass, NAME("for_fd"), n, a, 0, kw));
+}
+/* the descriptor is the object's, or closed */
+API VALUE
+rb_io_open_descriptor(VALUE klass, int fd, int mode, VALUE path, VALUE timeout, struct rb_io_encoding *encoding)
+{
+    (void)encoding;
+    const struct open_io o = { klass, fd, mode, path };
+    int state = 0;
+    const VALUE io = rb_protect(open_io, (VALUE)&o, &state);
+    if (state) { close(fd); rb_jump_tag(state); }
+    if (mode & FMODE_SYNC) SEND1(io, "sync=", Qtrue);
+    if (!NIL_P(timeout)) SEND1(io, "timeout=", timeout);
+    return io;
+}
+static void
+ext_int_to_encs(rb_encoding *ext, rb_encoding *intern, rb_encoding **enc, rb_encoding **enc2)
+{
+    const int is_default = !ext;
+    if (is_default) ext = rb_default_external_encoding();
+    if (ext == rb_ascii8bit_encoding()) intern = NULL;
+    else if (!intern) intern = rb_default_internal_encoding();
+    if (!intern || intern == (rb_encoding *)Qnil || intern == ext) { *enc = is_default && intern != ext ? NULL : ext; *enc2 = NULL; }
+    else { *enc = intern; *enc2 = ext; }
+}
+static void unsupported_encoding(VALUE name) { rb_warn("Unsupported encoding %"PRIsVALUE" ignored", name); }
+/* "ext" or "ext:int" or "ext:-" (after BOM|, which only an IO heeds) */
+static void
+parse_encs(VALUE s, rb_encoding **enc, rb_encoding **enc2, enum rb_io_mode *mode)
+{
+    const char *p = StringValueCStr(s), *const colon = strrchr(p, ':');
+    long n = colon ? colon - p : (long)strlen(p);
+    if (n > 4 && STRNCASECMP(p, "bom|", 4) == 0) {
+        p += 4;
+        n -= 4;
+        if (STRNCASECMP(p, "utf", 3) != 0) rb_warn("BOM with non-UTF encoding %s is nonsense", p);
+        else if (mode) *mode |= 0x00100000;     /* FMODE_SETENC_BY_BOM */
+    }
+    VALUE name = rb_str_new(p, n);
+    rb_encoding *const ext = rb_enc_find(StringValueCStr(name));
+    if (!ext) unsupported_encoding(name);
+    rb_encoding *intern = NULL;
+    if (colon && strcmp(colon + 1, "-") == 0) intern = (rb_encoding *)Qnil;
+    else if (colon) {
+        intern = rb_enc_find(colon + 1);
+        if (!intern) unsupported_encoding(rb_str_new_cstr(colon + 1));
+        else if (intern == ext) intern = (rb_encoding *)Qnil;
+    }
+    ext_int_to_encs(ext, intern, enc, enc2);
+    RB_GC_GUARD(s);
+}
+API int
+rb_io_extract_encoding_option(VALUE opt, rb_encoding **enc, rb_encoding **enc2, enum rb_io_mode *mode)
+{
+    if (NIL_P(opt)) return 0;
+    VALUE both = rb_hash_lookup2(opt, SYMBOL("encoding"), Qnil), ext = rb_hash_lookup2(opt, SYMBOL("external_encoding"), Qundef);
+    const VALUE intern = rb_hash_lookup2(opt, SYMBOL("internal_encoding"), Qundef);
+    if (NIL_P(ext)) ext = Qundef;
+    if ((!UNDEF_P(ext) || !UNDEF_P(intern)) && !NIL_P(both)) {
+        if (!NIL_P(rb_gv_get("$VERBOSE"))) {
+            const int i = rb_to_encoding_index(both);
+            if (i >= 0) both = rb_enc_from_encoding(rb_enc_from_index(i));
+            rb_warn("Ignoring encoding parameter '%"PRIsVALUE"': %s_encoding is used", both, UNDEF_P(ext) ? "internal" : "external");
+        }
+        both = Qnil;
+    }
+    rb_encoding *e = UNDEF_P(ext) ? NULL : rb_to_encoding(ext), *i = NULL;
+    if (!UNDEF_P(intern)) {
+        const VALUE s = NIL_P(intern) ? Qnil : rb_check_string_type(intern);
+        i = NIL_P(intern) || (!NIL_P(s) && RSTRING_LEN(s) == 1 && *RSTRING_PTR(s) == '-') ? (rb_encoding *)Qnil : rb_to_encoding(intern);
+        if (e == i) i = (rb_encoding *)Qnil;
+    }
+    if (!NIL_P(both)) {
+        const VALUE s = rb_check_string_type(both);
+        if (NIL_P(s)) ext_int_to_encs(rb_to_encoding(both), NULL, enc, enc2); else parse_encs(s, enc, enc2, mode);
+        return 1;
+    }
+    if (UNDEF_P(ext) && UNDEF_P(intern)) return 0;
+    ext_int_to_encs(e, i, enc, enc2);
+    return 1;
+}
+/* (IO#wait: garuby's one place to wait, docs/io.md 2) */
 API VALUE
 rb_io_wait(VALUE io, VALUE events, VALUE timeout)
 {
-    const long ev = NUM2LONG(events);
-    if (NIL_P(timeout)) timeout = rb_io_timeout(io);
-    const VALUE one = rb_ary_new_from_values(1, &io);
-    const VALUE a[4] = { ev & RUBY_IO_READABLE ? one : Qnil, ev & RUBY_IO_WRITABLE ? one : Qnil, Qnil, timeout };
-    return NIL_P(SENDV(rb_cIO, "select", 4, a)) ? Qfalse : events;
+    const VALUE r = CORE2(rb_cIO, io, "wait", events, timeout);
+    return NIL_P(r) ? Qfalse : r;
 }
 API VALUE
 rb_io_maybe_wait(int error, VALUE io, VALUE events, VALUE timeout)

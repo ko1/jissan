@@ -1,0 +1,24 @@
+open w block: File
+read: ["one\ntwo\nthree!\n", "one", "two", 15]
+readlines: [["one\n", "two\n", "three!\n"], ["one", "two", "three!"], 3]
+open r: ["one\n", "two", 7, false, 0, "one\n", "D/a.txt", Integer, false, true]
+rb: ["one\n", "ASCII-8BIT", 0, "!\n", "", nil]
+mode with encoding: #<Encoding:UTF-8>
+readline at eof: EOFError: end of file reached
+append: "\nx\n"
+flags: 0
+no file: Errno::ENOENT: No such file or directory @ rb_sysopen - D/none
+File.new fd: "zz"
+each_line: [4, 4, 7, 2]
+File.x: [["D", "a.txt"], false, "D/a.txt", Time, "D/a.txt", true]
+FileTest: [true, false, true]
+each_child: ["a.rb", "b.rb", "t"]
+foreach: [".", "..", "a.rb", "b.rb", "t"]
+Dir.open: [["a.rb", "b.rb", "t"], "D/s"]
+glob: [["D/s/a.rb", "D/s/b.rb", "D/s/t/c.rb"], ["s", "s/t"], ["D/s/a.rb", "D/s/b.rb", "D/n"], ["/", "s/", "s/t/"], [".", ".h", "a.txt", "n", "s"], ["s/a.rb", "s/b.rb"], []]
+IO consts: [1, 4, 2]
+errors: [StandardError, IOError, IOError, SystemCallError, 11]
+closed: IOError: closed stream
+popen: "hi\n"
+STDIN: true
+stdout: [true, 1, FalseClass]

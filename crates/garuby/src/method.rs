@@ -36,6 +36,9 @@ pub fn define(vm: &mut Vm) {
         let mid = vm.name_arg(&a, 0)?;
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
         vm.settle(c, mid, a.top())?;
+        if vm.lookup_entry(c, mid).is_none() {
+            vm.load_stubbed(vm.recv(&a), mid, a.top())?;
+        }
         // (a refinement inherits the class it refines)
         let found = vm.lookup_entry(c, mid).or_else(|| vm.lookup_entry(vm.refined_class(c)?, mid));
         let Some((entry, _, owner)) = found else { return undefined(vm, Value::class(c), mid, true) };
@@ -274,7 +277,8 @@ fn shown_as_c(vm: &Vm, d: &MethodData) -> bool {
         (ClassId::STRING, "unpack" | "unpack1") => true,
         _ => false,
     };
-    !ruby_there && vm.internal_func(id)
+    // (those of Queue, Mutex and ConditionVariable are Ruby there: thread_sync.rb)
+    !ruby_there && vm.internal_func(id) && !vm.func_file(id).ends_with(":sync>")
 }
 
 /// `Method#arity` of a method entry.

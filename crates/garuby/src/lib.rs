@@ -30,6 +30,8 @@ pub mod fiber;
 pub mod fiber_os;
 pub mod float;
 pub mod hash;
+mod held;
+pub mod locals;
 pub mod math;
 pub mod pack;
 #[allow(unsafe_code)] // the heap over raw memory (docs/heap2.md, docs/unsafe.md 4)
@@ -49,6 +51,12 @@ pub mod signal_os;
 pub mod cvar;
 pub mod env;
 pub mod stdio;
+pub mod blop;
+pub mod io;
+pub mod dirglob;
+#[allow(unsafe_code)] // the system calls of IO (docs/unsafe.md IO1..)
+pub mod io_fd;
+pub mod process;
 pub mod enc;
 mod vm_str;
 pub mod encoding;

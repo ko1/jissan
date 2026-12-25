@@ -82,7 +82,6 @@
 - 印つきの空の Hash を `def m(a = 0, **nil)` に `m(*[h])` で渡すと、actual 0、expected `{}`
 - lambda への `L.call(*[1], k: 1)` で引数の数が合わないとき、CRuby の message の「given」は Hash を数えない（`L.call(1, k: 1)` では数える）。garuby はどちらも数える
 - 同じ `_x` を位置引数とキーワードの両方に使う形（`def z(_x, _x: 5)`）で、本体の `_x` がどちらを指すか（CRuby と違う。前から）
-- `Proc#call` を通る呼び出しの backtrace に、garuby は `Proc#call` の行がある（前から）
 
 ## 8. 試験
 

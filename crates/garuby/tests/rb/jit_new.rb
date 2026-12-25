@@ -22,7 +22,7 @@ t = 0
 p t
 p mk_empty.class, mk_empty.instance_variables, mk_empty.equal?(mk_empty)
 a = (0...100).map { mk_empty }
-p a.uniq.size, a.all? { |o| o.class == Empty }
+p a.uniq.size, a.all? { |o| o.class == Empty }; a = nil # (a variable keeps its object: GC stress would copy it each time)
 
 # the result is not used
 def drop(i)
@@ -57,7 +57,7 @@ r = []
     r << lines(e).first(3) if i == 3
   end
 end
-p r
+p r; r = nil # (a variable keeps its object: GC stress would copy it each time)
 p Picky.made.size, Picky.made.map(&:a).sum
 
 # the wrong number of arguments
@@ -91,7 +91,7 @@ class Heavy
 end
 def mk_heavy(i) = Heavy.new(i)
 hs = (0...200).map { |i| mk_heavy(i) }
-p hs.sum(&:n), hs.sum(&:m), hs.map(&:sum).uniq
+p hs.sum(&:n), hs.sum(&:m), hs.map(&:sum).uniq; hs = nil # (a variable keeps its object: GC stress would copy it each time)
 
 # `initialize` with a block, keywords, a splat, optional arguments: the interpreter's send
 class Blk
@@ -159,7 +159,7 @@ gs = (0...80).map { |i| mk_grow(i) }
 gs.each_with_index { |g, i| g.more if i >= 40 }
 gs += (80...200).map { |i| mk_grow(i).more }
 p gs[0].all, gs[39].all, gs[40].all, gs[199].all, gs.sum { |g| g.all.compact.sum }
-p gs[0].instance_variables, gs[199].instance_variables
+p gs[0].instance_variables, gs[199].instance_variables; gs = nil # (a variable keeps its object: GC stress would copy it each time)
 
 # many variables in `initialize`
 class Wide
@@ -184,7 +184,7 @@ end
 def mk_cond(i) = Cond.new(i)
 cs = (0...100).map { |i| mk_cond(i) }
 p cs[0].state, cs[1].state, cs[2].state, cs[5].state
-p cs.count { |c| (c.poke; true) rescue false }
+p cs.count { |c| (c.poke; true) rescue false }; cs = nil # (a variable keeps its object: GC stress would copy it each time)
 
 # Class.new, Struct, an Exception's subclass, a class with singleton methods, a singleton class
 Anon = Class.new do
@@ -377,7 +377,7 @@ def live_new(n)
   r
 end
 lv = live_new(200)
-p lv.count { |x| x == :replaced }, lv[100].n, lv[101]
+p lv.count { |x| x == :replaced }, lv[100].n, lv[101]; lv = nil # (a variable keeps its object: GC stress would copy it each time)
 class Live2
   def initialize(n) = @n = n
   attr_reader :n
@@ -411,7 +411,7 @@ def live_ext(n)
   r
 end
 le = live_ext(200)
-p le[100].n, le[101], le.count { |x| x.is_a?(String) }
+p le[100].n, le[101], le.count { |x| x.is_a?(String) }; le = nil # (a variable keeps its object: GC stress would copy it each time)
 
 # recursion through `initialize`, to the end of the stack
 class Rec

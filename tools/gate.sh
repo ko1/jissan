@@ -119,6 +119,7 @@ cat > "$D/one_rb.sh" <<'EOS'
 #!/bin/bash
 # one_rb.sh LOG BIN FILE ENV..
 log=$1 g=$2 f=$3; shift 3
+case ${!#} in RB_LIMIT=*) RB_LIMIT=${!##*=}; set -- "${@:1:$#-1}";; esac
 o=$(mktemp) e=$(mktemp)
 cd "$(dirname "$f")" || exit 255
 env -u TZ "$@" GARUBY_GC_QUIET=1 systemd-run --user --scope -q -p MemoryMax=4G -p MemorySwapMax=0 nice -n 5 timeout -s KILL "${RB_LIMIT:-300}" "$g" "$(basename "$f")" < /dev/null > "$o" 2> "$e"; rc=$?
@@ -136,6 +137,9 @@ st_rbcheck() {
     # no signal comes, but every place where one could be taken goes its slow way (docs/interrupts.md 7)
     echo "$G $f GARUBY_INT_STRESS=1000000007"
     echo "$G $f GARUBY_INT_STRESS=1000000007 GARUBY_JIT=1 GARUBY_JIT_THRESHOLD=3"
+    # does each variable keep its object (crates/garuby/src/locals.rs)
+    echo "$G $f GARUBY_CHECK_LOCALS=1 GARUBY_GC_THRESHOLD_MIN=4096"
+    echo "$G $f GARUBY_CHECK_LOCALS=1 GARUBY_GC_STRESS=7"
   done | run_rb "$D/out/rbcheck.txt"
 }
 st_gcbuild() {
@@ -156,16 +160,18 @@ st_cext() {
 }
 # gc_root_*, jit_* : the checking build, and the plain one with small heaps (docs/gc.md "Validation")
 st_gcmodes() {
-  local f t c=$D/garuby-chk
+  local f t l c=$D/garuby-chk
   [ -x "$c" ] || { echo "no garuby-chk (stage gcbuild)"; return 1; }
   for f in "$T"/crates/garuby/tests/rb/{gc_root,jit}_*.rb; do
     for t in 1 30; do echo "$G $f GARUBY_JIT=1 GARUBY_JIT_THRESHOLD=$t GARUBY_GC_THRESHOLD_MIN=4096 GARUBY_GC_POISON=1"; done
     # 300 s are not enough for it on the checking build (2026-12-24); it runs in the lines above and in cargo test
     case $f in */jit_array_leaf.rb) continue;; esac
-    echo "$c $f GARUBY_GC_STRESS=1 GARUBY_GC_STRESS_CALLS=1 GARUBY_GC_BACKING=fresh-ranges"
+    # 70 to 100 s each, but more than 300 under load (2026-12-25: the instructions are those of master)
+    case $f in */jit_new.rb | */jit_last_match_gc.rb | */jit_shape_ops_*.rb) l=RB_LIMIT=900;; *) l=;; esac
+    echo "$c $f GARUBY_GC_STRESS=1 GARUBY_GC_STRESS_CALLS=1 GARUBY_GC_BACKING=fresh-ranges GARUBY_CHECK_LOCALS=1 $l"
     for t in 1 30; do
-      echo "$c $f GARUBY_JIT=1 GARUBY_JIT_THRESHOLD=$t GARUBY_GC_STRESS=1 GARUBY_GC_STRESS_CALLS=1 GARUBY_GC_BACKING=fresh-ranges"
-      echo "$c $f GARUBY_JIT=1 GARUBY_JIT_THRESHOLD=$t GARUBY_GC_THRESHOLD_MIN=4096 GARUBY_GC_STRESS_CALLS=1"
+      echo "$c $f GARUBY_JIT=1 GARUBY_JIT_THRESHOLD=$t GARUBY_GC_STRESS=1 GARUBY_GC_STRESS_CALLS=1 GARUBY_GC_BACKING=fresh-ranges $l"
+      echo "$c $f GARUBY_JIT=1 GARUBY_JIT_THRESHOLD=$t GARUBY_GC_THRESHOLD_MIN=4096 GARUBY_GC_STRESS_CALLS=1 $l"
     done
   done | run_rb "$D/out/gcmodes.txt"
 }
@@ -235,7 +241,7 @@ st_mt-jit1()      { mt jit1 15 known-hangs.list GARUBY_JIT=1 GARUBY_JIT_THRESHOL
 st_mt-jit30()     { mt jit30 15 known-hangs.list GARUBY_JIT=1 GARUBY_JIT_CHECK=1; }
 st_mt-exit()      { mt exit 15 known-hangs.list GARUBY_JIT=1 GARUBY_JIT_THRESHOLD=1 GARUBY_JIT_EXIT_STRESS=3; }
 st_mt-jitnoopt()  { mt jitnoopt 15 known-hangs.list GARUBY_JIT=1 GARUBY_JIT_THRESHOLD=1 GARUBY_NO_OPT=1; }
-st_mt-stress()    { mt stress 120 known-hangs-stress.list GARUBY_GC_STRESS=1 GARUBY_GC_QUIET=1; }
+st_mt-stress()    { mt stress 120 known-hangs-stress.list GARUBY_GC_STRESS=1 GARUBY_GC_QUIET=1 GARUBY_CHECK_LOCALS=1; }
 st_mt-jitstress() { mt jitstress 120 known-hangs-stress.list GARUBY_GC_STRESS=1 GARUBY_GC_QUIET=1 GARUBY_JIT=1 GARUBY_JIT_THRESHOLD=1; }
 # CRuby's own tests (tools/upstream): per file against tools/upstream/baseline/<kind>.tsv, which says the CRuby revision its
 # sources are of; run.rb takes the sources of that revision, so a CRuby of another day does not move them.

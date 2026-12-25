@@ -1,0 +1,25 @@
+"stop"
+false
+true
+true
+"stop"
+"stop"
+"stop"
+"stop"
+"stop"
+0
+3
+"line2\n"
+nil
+"line3\n"
+nil
+alive
+[:readpartial, NoMemoryError]
+[:sysread, NoMemoryError]
+[:read_nonblock, NoMemoryError]
+[:pread, NoMemoryError]
+[:readpartial, NoMemoryError]
+[:sysread, NoMemoryError]
+[:read_nonblock, NoMemoryError]
+[:pread, NoMemoryError]
+0

@@ -423,7 +423,7 @@ impl<'p> Vm<'p> {
         let set = self.refine_set(self.cur().cref);
         let Some((m, vis, owner)) = self.lookup_refined(class, s.mid, set) else { return Method::Missing(s.mid, if s.form.vcall() { Missing::Vcall } else { Missing::NoEntry }) };
         match vis {
-            Visibility::Private if !s.fcall => return Method::Missing(s.mid, Missing::Private),
+            Visibility::Private if !s.fcall && !self.kernel_function(class, owner, s.mid) => return Method::Missing(s.mid, Missing::Private),
             Visibility::Protected if !s.fcall => {
                 let owner = self.refined_class(owner).unwrap_or(owner);
                 if !self.subclass_of(self.class_of(self.ec.regs[base]), owner) {
@@ -581,8 +581,10 @@ impl<'p> Vm<'p> {
         };
         let class = self.class_of(recv);
         let set = if plain_first && self.lookup(class, name).is_some() { 0 } else { self.refine_set(cref) };
-        match self.lookup_refined(class, name, set).or_else(|| self.lookup_entry(class, name)) {
-            Some((_, vis @ (Visibility::Private | Visibility::Protected), _)) => self.method_missing(recv, name, args, NO_BLOCK, kw, top, Self::missing_of(vis)),
+        let refined = self.lookup_refined(class, name, set);
+        match refined.or_else(|| self.lookup_entry(class, name)) {
+            // (CRuby calls a refined one that is private)
+            Some((_, vis @ (Visibility::Private | Visibility::Protected), _)) if refined.is_none() => self.method_missing(recv, name, args, NO_BLOCK, kw, top, Self::missing_of(vis)),
             Some((m, ..)) => self.call_kw(m, recv, args, NO_BLOCK, kw, top),
             None => self.method_missing(recv, name, args, NO_BLOCK, kw, top, Missing::NoEntry),
         }
@@ -607,7 +609,7 @@ impl<'p> Vm<'p> {
         if self.string_bytes(s).is_some() {
             return Ok(s);
         }
-        let text = self.any_to_s(self.ec.regs[r]);
+        let text = crate::builtins::addr_to_s(self, self.ec.regs[r]);
         Ok(self.new_string(text.into_bytes()))
     }
 

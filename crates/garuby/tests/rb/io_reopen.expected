@@ -1,0 +1,26 @@
+back
+"in the file\nand this\na child\nw\n"
+28
+34
+"HEADERthe file\nand this\na child\nw\n"
+"closed stream"
+"1\n2\n3\n:sym\n"
+Errno::ENOENT
+"1\n"
+"1\n"
+"2\n"
+nil
+nil
+"1\n2\n"
++1
++2
+"2\n"
+"1\n"
+"1\n2"
+"x"
+"1\n2\n"
+nil
+"there\n"
+true
+"Blocking operation timed out!"
+IOError

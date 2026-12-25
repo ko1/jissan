@@ -286,7 +286,7 @@ mod tests {
         let run = move || {
             let mut st = compile::CompileState::new(true);
             let units = [unit(&mut st, include_bytes!("prelude.rb"), compile::PRELUDE, "<internal:prelude>"), unit(&mut st, b"nil", compile::SCRIPT, "t.rb")];
-            let mut vm = Vm::new(st, Box::new(std::io::sink()), crate::heap::Config::from_env().unwrap());
+            let mut vm = Vm::new(st, crate::heap::Config::from_env().unwrap());
             units.into_iter().for_each(|u| vm.add_unit(u));
             vm.set_native_limit(24 << 20);
             assert!(vm.run_main("t.rb").is_ok());

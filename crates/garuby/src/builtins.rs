@@ -11,7 +11,6 @@ use crate::insn::{APPEND_FEATURES, BinaryOp, EXTEND_OBJECT, METHOD_REMOVED, PREP
 use crate::value::{ClassId, Kind, Value, symbol_inspect};
 use crate::vm::{Args, Builtin, DefaultVisibility, Method, NO_BLOCK, NO_CLASS, Result, Visibility, Vm, err, err_named};
 use std::cmp::Ordering;
-use std::io::Write;
 
 pub fn define(vm: &mut Vm) {
     crate::array::define(vm);
@@ -55,18 +54,23 @@ pub fn define(vm: &mut Vm) {
     ruby_constants(vm);
 }
 
-/// `RUBY_VERSION` and the others: the oracle's at build time (build.rs; none without it), but
-/// `RUBY_ENGINE` is garuby's own.
+/// `RUBY_DESCRIPTION` and the `-v` banner: CRuby's form, with garuby in the parentheses (as koruby's).
+pub fn ruby_description() -> String {
+    format!("ruby {} (garuby {}) [{}]", option_env!("GARUBY_RUBY_VERSION").unwrap_or("?"), env!("CARGO_PKG_VERSION"), option_env!("GARUBY_RUBY_PLATFORM").unwrap_or("?"))
+}
+
+/// `RUBY_VERSION` and the others: the oracle's at build time (build.rs; none without it).
+/// `RUBY_ENGINE` is "ruby" and `RUBY_ENGINE_VERSION` is `RUBY_VERSION` (user 2026-12-24, as koruby);
+/// `RUBY_DESCRIPTION` says garuby.
 fn ruby_constants(vm: &mut Vm) {
-    let version = env!("CARGO_PKG_VERSION");
     let platform = option_env!("GARUBY_RUBY_PLATFORM");
-    let description = format!("garuby {version} ({}) [{}]", option_env!("GARUBY_RUBY_VERSION").unwrap_or("?"), platform.unwrap_or("?"));
+    let description = ruby_description();
     let strings = [
         ("RUBY_VERSION", option_env!("GARUBY_RUBY_VERSION").map(str::to_string)),
         ("RUBY_PLATFORM", platform.map(str::to_string)),
         ("RUBY_RELEASE_DATE", option_env!("GARUBY_RUBY_RELEASE_DATE").map(str::to_string)),
-        ("RUBY_ENGINE", Some("garuby".to_string())),
-        ("RUBY_ENGINE_VERSION", Some(version.to_string())),
+        ("RUBY_ENGINE", Some("ruby".to_string())),
+        ("RUBY_ENGINE_VERSION", option_env!("GARUBY_RUBY_VERSION").map(str::to_string)),
         ("RUBY_DESCRIPTION", Some(description)),
     ];
     for (name, v) in strings {
@@ -240,6 +244,11 @@ fn kernel(vm: &mut Vm) {
     let m = vm.lookup(kernel, block_given).expect("Kernel#block_given?");
     vm.module_function(kernel, block_given, m, 0).expect("no hook at boot");
     vm.def_private(kernel, "puts", -1, |vm, a| {
+        if let Some(at) = plain_stdout(vm) {
+            let r = crate::stdio::puts(vm, crate::io::At::Root(at), &a);
+            vm.ec.roots.truncate(at);
+            return r.map(|()| Value::NIL);
+        }
         if let Some(o) = redirected(vm, "$stdout") {
             if o == vm.recv(&a) {
                 return puts_to_obj(vm, o, &a).map(|()| Value::NIL);
@@ -247,14 +256,7 @@ fn kernel(vm: &mut Vm) {
             let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
             return vm.send(o, intern("puts"), &args, a.top());
         }
-        if a.argc == 0 {
-            writeln!(vm.out).ok();
-        }
-        for i in 0..a.argc {
-            let x = vm.arg(&a, i);
-            puts(vm, x, a.top())?;
-        }
-        Ok(Value::NIL)
+        with_stdout(vm, |vm, io| crate::stdio::puts(vm, io, &a)).map(|()| Value::NIL)
     });
     vm.def_private(kernel, "print", -1, |vm, a| {
         if let Some(o) = redirected(vm, "$stdout") {
@@ -264,31 +266,18 @@ fn kernel(vm: &mut Vm) {
             let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
             return vm.send(o, intern("print"), &args, a.top());
         }
-        // As rb_io_print: no argument prints `$_`; `$,` goes between, `$\` after.  The globals are
-        // read again after each to_s (a GC point).
-        let (fs, rs, last) = (intern("$,"), intern("$\\"), intern("$_"));
-        for i in 0..a.argc.max(1) {
-            if i > 0 {
-                if let Some(b) = vm.string_bytes(vm.global(fs)) {
-                    let b = b.to_vec();
-                    vm.out.write_all(&b).ok();
-                }
-            }
-            let x = if a.argc == 0 { vm.global(last) } else { vm.arg(&a, i) };
-            let s = to_s(vm, x, a.top())?;
-            let bytes = vm.string_bytes(s).unwrap().to_vec();
-            vm.out.write_all(&bytes).ok();
-        }
-        if let Some(b) = vm.string_bytes(vm.global(rs)) {
-            let b = b.to_vec();
-            vm.out.write_all(&b).ok();
-        }
-        Ok(Value::NIL)
+        with_stdout(vm, |vm, io| crate::stdio::print(vm, io, &a)).map(|()| Value::NIL)
     });
     vm.def_private(kernel, "p", -1, |vm, a| {
         let redirect = redirected(vm, "$stdout");
         for i in 0..a.argc {
             let s = inspect(vm, vm.arg(&a, i), a.top())?;
+            if redirect.is_none() && let Some(at) = plain_stdout(vm) {
+                let r = vm.io_write_line(crate::io::At::Root(at), s, true, a.top());
+                vm.ec.roots.truncate(at);
+                r?;
+                continue;
+            }
             if redirect.is_some() {
                 vm.push_root(s);
                 let nl = vm.new_string(b"\n".to_vec());
@@ -303,9 +292,13 @@ fn kernel(vm: &mut Vm) {
                 r?;
                 continue;
             }
-            let bytes = vm.string_bytes(s).unwrap().to_vec();
-            vm.out.write_all(&bytes).ok();
-            vm.out.write_all(b"\n").ok();
+            with_stdout(vm, |vm, io| crate::stdio::write_line(vm, io, s, true, a.top()))?;
+        }
+        // (as CRuby's: what `p` prints is out when it returns)
+        if a.argc > 0 && let Some(at) = plain_stdout(vm) {
+            let r = vm.io_flush(crate::io::At::Root(at), a.top());
+            vm.ec.roots.truncate(at);
+            r?;
         }
         match a.argc {
             0 => Ok(Value::NIL),
@@ -490,7 +483,7 @@ fn kernel(vm: &mut Vm) {
         if vm.send_entry(vm.class_of(vm.recv(&a)), name).is_none() {
             vm.load_stubbed(vm.recv(&a), name, a.top())?;
         }
-        if vm.send_entry(vm.class_of(vm.recv(&a)), name).is_some_and(|(_, vis)| all || vis == Visibility::Public) {
+        if vm.send_entry(vm.class_of(vm.recv(&a)), name).is_some_and(|(m, vis)| (all || vis == Visibility::Public) && !vm.cext.is_unimplemented(m)) {
             return Ok(Value::TRUE);
         }
         // Not found or not visible: as CRuby's basic_obj_respond_to, ask respond_to_missing?.
@@ -848,6 +841,9 @@ fn classes(vm: &mut Vm) {
                 Some(_) => {
                     vm.methods.remove(&(c, name));
                     vm.visibility.remove(&(c, name));
+                    if vm.classes[ClassId::KERNEL.0 as usize].meta == Some(c) {
+                        vm.kernel_gone.push(name);
+                    }
                     vm.methods_changed(Some(name));
                     vm.method_hook(c, name, METHOD_REMOVED, a.top())?;
                 }
@@ -1162,6 +1158,8 @@ fn alloc_kind(vm: &Vm, c: ClassId) -> Option<HeapKind> {
         HeapKind::Array
     } else if vm.subclass_of(b, ClassId::HASH) {
         HeapKind::Hash
+    } else if vm.subclass_of(b, crate::io::class_named(vm, "IO")) {
+        HeapKind::Io
     } else if vm.subclass_of(b, ClassId::REGEXP) {
         HeapKind::Regexp
     } else if [ClassId::INTEGER, ClassId::FLOAT, ClassId::SYMBOL, ClassId::NIL_CLASS, ClassId::TRUE_CLASS, ClassId::FALSE_CLASS, ClassId::CLASS, ClassId::MODULE, ClassId::RANGE, ClassId::METHOD, ClassId::UNBOUND_METHOD, ClassId::MATCH_DATA, ClassId::PROC].iter().any(|&k| vm.subclass_of(b, k)) {
@@ -1209,6 +1207,7 @@ fn new_of_kind(vm: &mut Vm, c: ClassId, kind: HeapKind) -> Value {
         HeapKind::String => vm.new_string_tagged(c, b"", Tag::BINARY),
         HeapKind::Array => vm.new_array_of(c, Vec::new()),
         HeapKind::Hash => vm.new_external(c, RHash::default()),
+        HeapKind::Io => vm.new_external(c, crate::io::IoData::default()),
         HeapKind::Regexp => crate::regexp::allocate(vm, c),
         HeapKind::Plain => vm.new_object(c),
         _ => unreachable!("alloc_kind gives no {kind:?}"),
@@ -1544,6 +1543,7 @@ fn dup_with(vm: &mut Vm, a: Args, hook: Option<Sym>) -> Result {
             let d = *vm.heap.binding(r).unwrap();
             vm.new_binding(class, d)
         }
+        HeapKind::Io => vm.new_external(class, crate::io::IoData::default()),
         HeapKind::Data if crate::cext::alloc_func(vm, class).is_some_and(|f| f != 0) => crate::cext::allocate(vm, class, a.top())?,
         _ => match crate::regexp::dup(vm, r, class) {
             Some(c) => c,
@@ -2066,6 +2066,13 @@ fn set_message(vm: &mut Vm, e: Value, m: Value) {
     }
 }
 
+/// The message that exception `e` was made with, whatever its `to_s` is.
+fn own_message(vm: &mut Vm, e: Value) -> Value {
+    let Some(d) = vm.heap.external::<ExceptionData>(e) else { return vm.new_ascii(b"") };
+    let (b, e) = (d.raw.as_ref().map_or_else(|| d.msg.as_bytes().to_vec(), |r| r.to_vec()), d.enc);
+    vm.new_str(b, e)
+}
+
 fn exception(vm: &mut Vm) {
     let exc = ClassId::EXCEPTION;
     vm.def(exc, "initialize", -1, |vm, a| {
@@ -2078,17 +2085,26 @@ fn exception(vm: &mut Vm) {
         }
         Ok(Value::NIL)
     });
-    let message: Builtin = |vm, a| {
-        let Some(d) = vm.heap.external::<ExceptionData>(vm.recv(&a)) else { return Ok(vm.new_ascii(b"")) };
-        let (b, e) = (d.raw.as_ref().map_or_else(|| d.msg.as_bytes().to_vec(), |r| r.to_vec()), d.enc);
-        Ok(vm.new_str(b, e))
-    };
-    vm.def(exc, "message", 0, message);
-    vm.def(exc, "to_s", 0, message);
+    vm.def(exc, "message", 0, |vm, a| {
+        let (e, name) = (vm.recv(&a), intern("to_s"));
+        if vm.is_default(vm.class_of(e), name) { Ok(own_message(vm, e)) } else { vm.send(e, name, &[], a.top()) }
+    });
+    vm.def(exc, "to_s", 0, |vm, a| {
+        let e = vm.recv(&a);
+        Ok(own_message(vm, e))
+    });
     vm.def(exc, "inspect", 0, |vm, a| {
         let s = vm.recv(&a);
         let class = vm.class_display(vm.real_class(vm.class_of(s)));
-        let (mut msg, raw) = vm.heap.external::<ExceptionData>(s).map_or_else(Default::default, |d| (d.msg.clone(), d.raw.clone().map(|r| (r, d.enc))));
+        let (mut msg, raw) = if vm.is_default(vm.class_of(s), intern("to_s")) {
+            vm.heap.external::<ExceptionData>(s).map_or_else(Default::default, |d| (d.msg.clone(), d.raw.clone().map(|r| (r, d.enc))))
+        } else {
+            let m = to_s(vm, s, a.top())?;
+            let m = vm.str(m).unwrap();
+            let text = crate::vm_str::text(m);
+            let raw = (text.as_bytes() != m.b).then(|| (m.b.into(), m.enc()));
+            (text, raw)
+        };
         if msg.is_empty() {
             return Ok(vm.new_text(class));
         }
@@ -2102,13 +2118,14 @@ fn exception(vm: &mut Vm) {
         }
         Ok(vm.new_formatted(format!("#<{class}: {msg}>")))
     });
-    // Exception#==: the same class, and `message` and `backtrace` ==.
+    // Exception#==: the same class, and what they were made with and `backtrace` ==.
     vm.def(exc, "==", 1, |vm, a| {
         let (s, o) = (vm.recv(&a), vm.arg(&a, 0));
         if s == o {
             return Ok(Value::TRUE);
         }
         let (rs, ro) = (vm.push_root(s), vm.push_root(o));
+        let mut converted = false;
         // Another class's object is converted with its #exception (a delegator); an error there is false.
         if vm.real_class(vm.class_of(s)) != vm.real_class(vm.class_of(o)) {
             let resp = vm.send(vm.root(ro), intern("respond_to?"), &[Value::symbol(intern("exception"))], a.top()).is_ok_and(|r| r.truthy());
@@ -2119,15 +2136,18 @@ fn exception(vm: &mut Vm) {
                 return Ok(Value::FALSE);
             };
             vm.ec.roots[ro] = conv;
+            converted = true;
         }
         let mut result = Ok(true);
         for name in ["message", "backtrace"] {
-            let x = vm.send(vm.root(rs), intern(name), &[], a.top());
+            // (no `to_s` or `message` of the program is called, but that of a converted one)
+            let own = name == "message";
+            let x = if own { Ok(own_message(vm, vm.root(rs))) } else { vm.send(vm.root(rs), intern(name), &[], a.top()) };
             let x = match x {
                 Ok(x) => vm.push_root(x),
                 Err(e) => { result = Err(e); break; }
             };
-            let y = vm.send(vm.root(ro), intern(name), &[], a.top());
+            let y = if own && !converted { Ok(own_message(vm, vm.root(ro))) } else { vm.send(vm.root(ro), intern(name), &[], a.top()) };
             result = match y {
                 Ok(y) => crate::array::equal(vm, vm.root(x), y, a.top()),
                 Err(e) => Err(e),
@@ -3089,14 +3109,12 @@ fn method_list(vm: &mut Vm, owners: &[ClassId], vis: &[Visibility]) -> Value {
 
 fn file_helpers(vm: &mut Vm) {
     vm.def_private(ClassId::KERNEL, "__file_basename", 2, |vm, a| {
-        let path = vm.bytes_arg(&a, 0)?;
+        let (path, e) = path_bytes(vm, &a)?;
         let suffix = if vm.arg(&a, 1) == Value::NIL { Vec::new() } else { vm.bytes_arg(&a, 1)? };
-        let e = vm.heap.tag(vm.arg(&a, 0)).enc();
         Ok(vm.new_str(path_basename(&path, &suffix).to_vec(), e))
     });
     vm.def_private(ClassId::KERNEL, "__file_extname", 1, |vm, a| {
-        let path = vm.bytes_arg(&a, 0)?;
-        let e = vm.heap.tag(vm.arg(&a, 0)).enc();
+        let (path, e) = path_bytes(vm, &a)?;
         Ok(vm.new_str(path_extname(path_base(&path)).to_vec(), e))
     });
     // The contents, or [errno, message] if the file cannot be read.
@@ -3119,7 +3137,7 @@ fn file_helpers(vm: &mut Vm) {
         Ok(vm.new_string(m.into_bytes()))
     });
     vm.def_private(ClassId::KERNEL, "__file_binread", 1, |vm, a| {
-        let path = vm.bytes_arg(&a, 0)?;
+        let (path, _) = path_bytes(vm, &a)?;
         use std::os::unix::ffi::OsStrExt;
         match std::fs::read(std::ffi::OsStr::from_bytes(&path)) {
             Ok(bytes) => Ok(vm.new_str(bytes, Enc::BINARY)),
@@ -3148,6 +3166,13 @@ pub(crate) fn file_stub(vm: &mut Vm) {
         fileext_helpers(vm);
         lazy_load(vm, &a, "File", "<internal:fileext>", include_bytes!("fileext.rb"))
     });
+}
+
+/// fileext.rb, by a constant that it makes.
+pub(crate) fn load_fileext(vm: &mut Vm, top: usize) -> Result<()> {
+    let file = vm.classes[ClassId::OBJECT.0 as usize].constants[&intern("File")];
+    // (what its `method_missing` does with a method that is there then)
+    vm.send(file, intern("__loaded"), &[], top).map(|_| ())
 }
 
 fn time_now_def(vm: &mut Vm) {
@@ -3179,6 +3204,12 @@ pub(crate) fn time_stub(vm: &mut Vm) {
     let dir = vm.new_class(ClassId::OBJECT, intern("Dir"), Some(ClassId::OBJECT), false);
     let dsc = vm.singleton_class(Value::class(dir)).expect("Dir has a singleton class");
     vm.def_private(dsc, "method_missing", -1, |vm, a| {
+        if let Kind::Class(dir) = vm.classes[ClassId::OBJECT.0 as usize].constants[&intern("Dir")].kind() {
+            let dsc = vm.singleton_class(Value::class(dir))?;
+            vm.methods.remove(&(dsc, intern("new")));
+            vm.visibility.remove(&(dsc, intern("new")));
+        }
+        crate::dirglob::define(vm);
         // nil, or the errno.
         vm.def_private(ClassId::KERNEL, "__dir_mkdir", 2, |vm, a| {
             use std::os::unix::{ffi::OsStrExt, fs::DirBuilderExt};
@@ -3240,6 +3271,12 @@ pub(crate) fn time_stub(vm: &mut Vm) {
             }
         });
         lazy_load(vm, &a, "Dir", "<internal:dirext>", include_bytes!("dirext.rb"))
+    });
+    // (Class#new, once dirext.rb has `initialize`)
+    vm.def(dsc, "new", -1, |vm, a| {
+        let recv = vm.recv(&a);
+        let args: Vec<Value> = std::iter::once(Value::symbol(intern("new"))).chain((0..a.argc).map(|i| vm.arg(&a, i))).collect();
+        vm.send_kw(recv, intern("method_missing"), &args, a.blk, a.kw, a.top())
     });
     let time = vm.new_class(ClassId::OBJECT, intern("Time"), Some(ClassId::OBJECT), false);
     let sc = vm.singleton_class(Value::class(time)).expect("Time has a singleton class");
@@ -3468,7 +3505,6 @@ pub(crate) fn ext_natives(vm: &mut Vm) {
     // exit!: no at_exit, no ensure.
     vm.def_private(ClassId::KERNEL, "__exit_now", 1, |vm, a| {
         let code = vm.arg(&a, 0).as_fixnum() as i32;
-        vm.flush_out();
         std::process::exit(code)
     });
     crate::vm::signals::define(vm);
@@ -3872,16 +3908,25 @@ fn lazy_load(vm: &mut Vm, a: &Args, cname: &str, path: &str, src: &[u8]) -> Resu
     vm.send_kw(recv, name, &args, a.blk, a.kw, a.top())
 }
 
+/// `[mode, size, uid, gid, mtime, mtime_ns, atime, atime_ns, ctime, ctime_ns, ino, dev, nlink, blksize, blocks, rdev, birth, birth_ns]`.
+pub(crate) fn stat_array(vm: &mut Vm, m: &std::fs::Metadata) -> Result {
+    let born = m.created().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+    use std::os::unix::fs::MetadataExt;
+    let f = |n: i64| Value::fixnum(n).unwrap();
+    Ok(vm.new_array(vec![
+        f(m.mode() as i64), f(m.size() as i64), f(m.uid() as i64), f(m.gid() as i64), f(m.mtime()), f(m.mtime_nsec()), f(m.atime()), f(m.atime_nsec()), f(m.ctime()), f(m.ctime_nsec()),
+        f(m.ino() as i64), f(m.dev() as i64), f(m.nlink() as i64), f(m.blksize() as i64), f(m.blocks() as i64), f(m.rdev() as i64),
+        born.map_or(Value::NIL, |d| f(d.as_secs() as i64)), born.map_or(Value::NIL, |d| f(d.subsec_nanos() as i64)),
+    ]))
+}
+
 /// The helpers of fileext.rb; defined when it is loaded (not at start, for the startup cost).
 fn fileext_helpers(vm: &mut Vm) {
+    crate::io::define_path_helpers(vm);
     // [mode, size, uid, gid], or the errno.
     fn stat_result(vm: &mut Vm, r: std::io::Result<std::fs::Metadata>) -> Result {
-        use std::os::unix::fs::MetadataExt;
         match r {
-            Ok(m) => {
-                let f = |n: u64| Value::fixnum(n as i64).unwrap();
-                Ok(vm.new_array(vec![f(m.mode() as u64), f(m.size()), f(m.uid() as u64), f(m.gid() as u64)]))
-            }
+            Ok(m) => stat_array(vm, &m),
             Err(e) => Ok(Value::fixnum(e.raw_os_error().unwrap_or(0) as i64).unwrap()),
         }
     }
@@ -3920,21 +3965,65 @@ fn fileext_helpers(vm: &mut Vm) {
             Err(e) => Ok(Value::fixnum(e.raw_os_error().unwrap_or(0) as i64).unwrap()),
         }
     });
-    // [uid, gid] of the process (the owner of /proc/self).
+    // [uid, gid, effective uid, gid, [groups]] of the process.
     vm.def_private(ClassId::KERNEL, "__file_ids", 0, |vm, _a| {
-        use std::os::unix::fs::MetadataExt;
-        let m = match std::fs::metadata("/proc/self") {
-            Ok(m) => m,
-            Err(e) => return err(ClassId::RUNTIME_ERROR, e.to_string()),
-        };
-        let f = |n: u32| Value::fixnum(n as i64).unwrap();
-        Ok(vm.new_array(vec![f(m.uid()), f(m.gid())]))
+        let st = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+        let line = |k: &str| st.lines().find_map(|l| l.strip_prefix(k)).map_or(Vec::new(), |l| l.split_whitespace().filter_map(|n| n.parse::<i64>().ok()).collect::<Vec<_>>());
+        let (u, g) = (line("Uid:"), line("Gid:"));
+        if u.len() < 2 || g.len() < 2 {
+            return err(ClassId::RUNTIME_ERROR, "/proc/self/status has no ids");
+        }
+        let f = |n: i64| Value::fixnum(n).unwrap();
+        let groups = line("Groups:").into_iter().map(f).collect();
+        let groups = vm.new_array(groups);
+        Ok(vm.new_array(vec![f(u[0]), f(g[0]), f(u[1]), f(g[1]), groups]))
     });
-    vm.def_private(ClassId::KERNEL, "__file_expand_path", 2, |vm, a| {
+    vm.def_private(ClassId::KERNEL, "__file_dirname", 2, |vm, a| {
+        let path = vm.bytes_arg(&a, 0)?;
+        let e = vm.str(vm.arg(&a, 0)).expect("a String").enc();
+        Ok(vm.new_str(path_dirname(&path, usize::try_from(vm.arg(&a, 1).as_fixnum()).unwrap_or(0)).to_vec(), e))
+    });
+    // __file_join(an Array of Strings), as CRuby's rb_file_join.
+    vm.def_private(ClassId::KERNEL, "__file_join", 1, |vm, a| {
+        let n = vm.array(vm.arg(&a, 0)).map_or(0, |x| x.len());
+        let mut out = crate::vm_str::Builder::new(crate::enc::Enc::US_ASCII);
+        for i in 0..n {
+            let x = vm.array(vm.arg(&a, 0)).expect("an Array")[i];
+            let Some(s) = vm.str(x) else { return err(ClassId::TYPE_ERROR, "no implicit conversion into String") };
+            if s.b.contains(&0) {
+                return err(ClassId::ARGUMENT_ERROR, "string contains null byte");
+            }
+            if i == 0 {
+                out = crate::vm_str::Builder::new(s.enc());
+            } else if s.b.first() == Some(&b'/') {
+                while out.b.last() == Some(&b'/') {
+                    out.b.pop();
+                }
+            } else if out.b.last() != Some(&b'/') {
+                out.ascii("/");
+            }
+            if let Err((x, y)) = out.push(s) {
+                return vm.incompatible(x, y, a.top());
+            }
+        }
+        Ok(out.finish(vm))
+    });
+    vm.def_private(ClassId::KERNEL, "__file_expand_path", 3, |vm, a| {
         let path = vm.bytes_arg(&a, 0)?;
         let dir = if vm.arg(&a, 1) == Value::NIL { None } else { Some(vm.bytes_arg(&a, 1)?) };
-        match expand_path(&path, dir.as_deref(), 0) {
-            Ok(r) => Ok(vm.new_string(r)),
+        // (an ASCII path takes the encoding of what it is under)
+        let p = vm.str(vm.arg(&a, 0)).expect("a String");
+        let below = !matches!(p.b.first(), Some(b'/')) && !(vm.arg(&a, 2).truthy() && p.b.first() == Some(&b'~'));
+        let e = match vm.str(vm.arg(&a, 1)) {
+            _ if !p.is_ascii() => p.enc(),
+            Some(d) if below => d.enc(),
+            None if below || p.enc() == crate::enc::Enc::US_ASCII => vm.default_external(),
+            _ => p.enc(),
+        };
+        match expand_path(vm, &path, dir.as_deref(), vm.arg(&a, 2).truthy()) {
+            Ok(r) => Ok(vm.new_str(r, e)),
+            // (the directory is gone)
+            Err(m) if m == "getcwd" => crate::io::errno_error(vm, 2, None, Some(b"getcwd")),
             Err(m) => err(ClassId::ARGUMENT_ERROR, m),
         }
     });
@@ -3982,7 +4071,7 @@ pub(crate) fn keyword_arg(vm: &Vm, a: &Args, name: &str) -> Value {
 }
 
 /// `puts`'s text of `x` appended to `out`.
-pub(crate) fn puts_text(vm: &mut Vm, x: Value, top: usize, out: &mut Vec<u8>) -> Result<()> {
+fn puts_text(vm: &mut Vm, x: Value, top: usize, out: &mut Vec<u8>) -> Result<()> {
     puts_cut(vm, x, top, out, &mut None)
 }
 
@@ -4048,7 +4137,7 @@ fn write_parts(vm: &mut Vm, oi: usize, base: usize, n: usize, top: usize) -> Res
 /// `print` of an object that is `$stdout` and not an IO (rb_io_print): `write(arg)` per argument (the object itself),
 /// `$,` between and `$\` after (`seps`); no argument prints `$_`.
 pub(crate) fn print_to_obj(vm: &mut Vm, o: Value, a: &Args, seps: bool) -> Result<()> {
-    let (fs, rs, last) = (intern("$,"), intern("$\\"), intern("$_"));
+    let (fs, rs) = (intern("$,"), intern("$\\"));
     let top = a.top();
     vm.push_root(o);
     let oi = vm.ec.roots.len() - 1;
@@ -4058,7 +4147,7 @@ pub(crate) fn print_to_obj(vm: &mut Vm, o: Value, a: &Args, seps: bool) -> Resul
             let x = match (sep, i) {
                 (true, 0) => continue,
                 (true, _) => vm.global(fs),
-                (false, _) if a.argc == 0 => vm.global(last),
+                (false, _) if a.argc == 0 => vm.last_line(),
                 (false, _) => vm.arg(a, i),
             };
             if sep && (x == Value::NIL || !seps) {
@@ -4130,21 +4219,31 @@ pub(crate) fn puts_to_obj(vm: &mut Vm, o: Value, a: &Args) -> Result<()> {
     r
 }
 
-/// The object `$stdout` / `$stderr` was set to, if it is not garuby's own IO (those carry `@__fd`):
+/// The object `$stdout` / `$stderr` was set to, if it is not an IO with the builtin `write`:
 /// `Kernel#puts` and friends then call its methods, as `$stdout = StringIO.new` capture needs.
 fn redirected(vm: &mut Vm, name: &str) -> Option<Value> {
     let v = vm.global(intern(name));
-    if v == Value::NIL {
-        return None;
-    }
-    // STDOUT (STDERR) itself, unless the program gave it methods of its own.
-    let fd = Value::fixnum(if name == "$stdout" { 1 } else { 2 }).unwrap();
-    let own = vm.get_ivar(v, intern("@__fd")) == fd && !vm.classes[vm.class_of(v).0 as usize].is_singleton;
-    if own {
+    if v == Value::NIL || crate::stdio::plain_io(vm, v) {
         return None;
     }
     crate::stdio::make_methods(vm, v);
     Some(v)
+}
+
+/// `$stdout`, if it is a plain IO, on the roots.
+#[inline]
+fn plain_stdout(vm: &mut Vm) -> Option<usize> {
+    let v = vm.global(vm.stdout_sym);
+    crate::stdio::plain_io(vm, v).then(|| vm.push_root(v))
+}
+
+/// `f` with the IO that `$stdout` is (`redirected` said None) in the roots.
+fn with_stdout<R>(vm: &mut Vm, f: impl FnOnce(&mut Vm, crate::io::At) -> Result<R>) -> Result<R> {
+    let v = vm.global(intern("$stdout"));
+    let at = vm.push_root(if v == Value::NIL { vm.std_streams[1] } else { v });
+    let r = f(vm, crate::io::At::Root(at));
+    vm.ec.roots.truncate(at);
+    r
 }
 
 fn root_top(vm: &Vm) -> Value { vm.ec.roots[vm.ec.roots.len() - 1] }
@@ -4186,6 +4285,17 @@ fn gc_module(vm: &mut Vm) {
         Ok(Value::NIL)
     });
     vm.def(meta, "count", 0, |vm, _| Ok(Value::fixnum(vm.heap.stats().collections as i64).unwrap()));
+    // [collections, bytes allocated, bytes the last collection kept]: GC.stat (ext.rb) names them
+    vm.def_private(ClassId::KERNEL, "__gc_stats", 0, |vm, _| {
+        let s = vm.heap.stats();
+        let v = [s.collections as i64, s.total_bytes as i64, s.live_bytes as i64].map(|n| Value::fixnum(n).unwrap());
+        Ok(vm.new_array(v.to_vec()))
+    });
+    // every class and module (singleton classes too), for ObjectSpace.each_object (objspace.rb)
+    vm.def_private(ClassId::KERNEL, "__all_classes", 0, |vm, _| {
+        let all: Vec<Value> = (0..vm.classes.len()).filter(|&i| !vm.classes[i].is_free()).map(|i| Value::class(ClassId(i as u32))).collect();
+        Ok(vm.new_array(all))
+    });
 }
 
 fn warning(vm: &mut Vm) {
@@ -4232,9 +4342,12 @@ fn warning(vm: &mut Vm) {
             r?;
             return Ok(Value::NIL);
         }
-        vm.flush_out();
-        std::io::Write::write_all(&mut std::io::stderr(), &bytes).ok();
-        Ok(Value::NIL)
+        let v = vm.global(intern("$stderr"));
+        let at = vm.push_root(if v == Value::NIL { vm.std_streams[2] } else { v });
+        // (closed: the process's own, as CRuby)
+        let r = if vm.heap.external::<crate::io::IoData>(vm.root(at)).is_some_and(|d| d.is(crate::io::CLOSED)) { _ = crate::io_fd::write(2, &bytes); Ok(()) } else { vm.io_write(crate::io::At::Root(at), &bytes, a.top()) };
+        vm.ec.roots.truncate(at);
+        r.map(|()| Value::NIL)
     });
     let kernel = ClassId::KERNEL;
     vm.def_private(kernel, "warn", -1, |vm, a| {
@@ -4280,6 +4393,20 @@ fn warning(vm: &mut Vm) {
 }
 
 /// The last component of a path without its trailing slashes ("/" for a path of slashes).
+/// Argument 0 of a path function: a String without a NUL, or what `IO.__path` makes of it.
+fn path_bytes(vm: &mut Vm, a: &Args) -> Result<(Vec<u8>, crate::enc::Enc)> {
+    if let Some(s) = vm.str(vm.arg(a, 0))
+        && !s.b.contains(&0)
+    {
+        return Ok((s.b.to_vec(), s.enc()));
+    }
+    crate::stdio::load_io(vm, a.top())?;
+    let io = vm.classes[ClassId::OBJECT.0 as usize].constants[&intern("IO")];
+    let s = vm.send(io, intern("__path"), &[vm.arg(a, 0)], a.top())?;
+    let s = vm.str(s).expect("a String");
+    Ok((s.b.to_vec(), s.enc()))
+}
+
 fn path_base(p: &[u8]) -> &[u8] {
     if p.is_empty() {
         return p;
@@ -4292,52 +4419,94 @@ fn path_base(p: &[u8]) -> &[u8] {
 }
 
 /// The extension of a base name: from its last dot, leaving out the dots it starts with.
-/// File.expand_path: `~` is HOME (`~user` is not supported); a relative `path` is under `dir` (default: the cwd).
-fn expand_path(path: &[u8], dir: Option<&[u8]>, depth: u32) -> std::result::Result<Vec<u8>, String> {
+/// The home that /etc/passwd has for the user that runs this.
+fn own_home() -> Option<Vec<u8>> {
+    use std::os::unix::fs::MetadataExt;
+    let uid = std::fs::metadata("/proc/self").ok()?.uid().to_string();
+    let file = std::fs::read("/etc/passwd").ok()?;
+    file.split(|&c| c == b'\n').map(|l| l.split(|&c| c == b':').collect::<Vec<_>>()).find(|f| f.len() > 5 && f[2] == uid.as_bytes()).map(|f| f[5].to_vec())
+}
+
+/// File.expand_path (`tilde`: `~` is HOME, `~user` that user's); a relative `path` is under `dir` (default: the cwd).
+/// As CRuby's: the slashes that it starts with stay, until a `..` goes back over them.
+fn expand_path(vm: &Vm, path: &[u8], dir: Option<&[u8]>, tilde: bool) -> std::result::Result<Vec<u8>, String> {
     use std::os::unix::ffi::OsStrExt;
-    let mut full: Vec<u8> = Vec::new();
-    if path.first() == Some(&b'~') {
+    let mut out: Vec<u8>;
+    let mut rest = path;
+    if tilde && path.first() == Some(&b'~') {
         let end = path.iter().position(|&c| c == b'/').unwrap_or(path.len());
+        rest = &path[end..];
         if end > 1 {
-            return Err(format!("user {} doesn't exist", String::from_utf8_lossy(&path[1..end])));
+            // (the file, not every source that the system has: getpwnam)
+            let file = std::fs::read("/etc/passwd").unwrap_or_default();
+            let home = file.split(|&c| c == b'\n').map(|l| l.split(|&c| c == b':').collect::<Vec<_>>()).find(|f| f.len() > 5 && f[0] == &path[1..end]).map(|f| f[5].to_vec());
+            out = home.ok_or_else(|| format!("user {} doesn't exist", String::from_utf8_lossy(&path[1..end])))?;
+        } else {
+            out = crate::env::var(vm, "HOME").or_else(own_home).ok_or("couldn't find HOME environment -- expanding '~'")?;
         }
-        let Some(home) = std::env::var_os("HOME") else {
-            return Err("couldn't find HOME environment -- expanding '~'".into());
-        };
-        if home.as_bytes().first() != Some(&b'/') {
-            return Err("non-absolute home".into());
+        if out.first() != Some(&b'/') {
+            return Err(if end > 1 { format!("non-absolute home of {}", String::from_utf8_lossy(&path[1..end])) } else { "non-absolute home".to_string() });
         }
-        full.extend_from_slice(home.as_bytes());
-        full.extend_from_slice(&path[end..]);
+        while out.len() > 1 && out.last() == Some(&b'/') {
+            out.pop();
+        }
     } else if path.first() == Some(&b'/') {
-        full.extend_from_slice(path);
+        let n = path.iter().take_while(|&&c| c == b'/').count();
+        out = path[..n].to_vec();
+        rest = &path[n..];
     } else {
-        match dir {
-            Some(d) if depth == 0 => full = expand_path(d, None, 1)?,
-            _ => full = std::env::current_dir().map(|p| p.as_os_str().as_bytes().to_vec()).unwrap_or_else(|_| b"/".to_vec()),
-        }
-        full.push(b'/');
-        full.extend_from_slice(path);
+        out = match dir {
+            Some(d) => expand_path(vm, d, None, tilde)?,
+            None => std::env::current_dir().map(|p| p.as_os_str().as_bytes().to_vec()).map_err(|_| "getcwd")?,
+        };
     }
-    let mut parts: Vec<&[u8]> = Vec::new();
-    for c in full.split(|&c| c == b'/') {
+    for c in rest.split(|&c| c == b'/') {
         match c {
             b"" | b"." => {}
+            b".." if out.iter().all(|&c| c == b'/') => {}
             b".." => {
-                parts.pop();
+                let to = out.iter().rposition(|&c| c == b'/').unwrap_or(0);
+                out.truncate(to);
+                while out.last() == Some(&b'/') {
+                    out.pop();
+                }
+                if out.is_empty() {
+                    out.push(b'/');
+                }
             }
-            _ => parts.push(c),
+            _ => {
+                if out.last() != Some(&b'/') {
+                    out.push(b'/');
+                }
+                out.extend_from_slice(c);
+            }
         }
     }
-    let mut out = Vec::new();
-    for p in &parts {
-        out.push(b'/');
-        out.extend_from_slice(p);
-    }
-    if out.is_empty() {
-        out.push(b'/');
-    }
     Ok(out)
+}
+
+/// File.dirname, as CRuby's rb_file_dirname_n: `n` parts less.
+fn path_dirname(path: &[u8], n: usize) -> &[u8] {
+    let root = path.iter().take_while(|&&c| c == b'/').count();
+    // (of the slashes at the start one stays)
+    let from = root.saturating_sub(1);
+    let mut seps = Vec::new();
+    let mut i = root;
+    while i < path.len() {
+        if path[i] == b'/' {
+            let at = i;
+            while i < path.len() && path[i] == b'/' {
+                i += 1;
+            }
+            if i < path.len() {
+                seps.push(at);
+            }
+        } else {
+            i += 1;
+        }
+    }
+    let end = if n == 0 { path.len() } else { seps.len().checked_sub(n).map_or(root, |k| seps[k]) };
+    if end == from && root == 0 { b"." } else { &path[from..end] }
 }
 
 fn path_extname(base: &[u8]) -> &[u8] {
@@ -4526,20 +4695,48 @@ pub(crate) fn const_class(vm: &Vm, owner: ClassId, name: &str) -> Option<ClassId
     }
 }
 
+const ERRNO_TABLE: &[(&str, i64)] = &[
+    ("EPERM", 1), ("ENOENT", 2), ("ESRCH", 3), ("EINTR", 4), ("EIO", 5), ("ENXIO", 6), ("E2BIG", 7), ("ENOEXEC", 8), ("EBADF", 9), ("ECHILD", 10), ("EAGAIN", 11), ("ENOMEM", 12), ("EACCES", 13), ("EFAULT", 14), ("ENOTBLK", 15), ("EBUSY", 16),
+    ("EEXIST", 17), ("EXDEV", 18), ("ENODEV", 19), ("ENOTDIR", 20), ("EISDIR", 21), ("EINVAL", 22), ("ENFILE", 23), ("EMFILE", 24), ("ENOTTY", 25), ("ETXTBSY", 26), ("EFBIG", 27), ("ENOSPC", 28), ("ESPIPE", 29), ("EROFS", 30), ("EMLINK", 31),
+    ("EPIPE", 32), ("EDOM", 33), ("ERANGE", 34), ("EDEADLK", 35), ("ENAMETOOLONG", 36), ("ENOLCK", 37), ("ENOSYS", 38), ("ENOTEMPTY", 39), ("ELOOP", 40), ("ENOMSG", 42), ("EIDRM", 43), ("ECHRNG", 44), ("EL2NSYNC", 45), ("EL3HLT", 46),
+    ("EL3RST", 47), ("ELNRNG", 48), ("EUNATCH", 49), ("ENOCSI", 50), ("EL2HLT", 51), ("EBADE", 52), ("EBADR", 53), ("EXFULL", 54), ("ENOANO", 55), ("EBADRQC", 56), ("EBADSLT", 57), ("EBFONT", 59), ("ENOSTR", 60), ("ENODATA", 61), ("ETIME", 62),
+    ("ENOSR", 63), ("ENONET", 64), ("ENOPKG", 65), ("EREMOTE", 66), ("ENOLINK", 67), ("EADV", 68), ("ESRMNT", 69), ("ECOMM", 70), ("EPROTO", 71), ("EMULTIHOP", 72), ("EDOTDOT", 73), ("EBADMSG", 74), ("EOVERFLOW", 75), ("ENOTUNIQ", 76),
+    ("EBADFD", 77), ("EREMCHG", 78), ("ELIBACC", 79), ("ELIBBAD", 80), ("ELIBSCN", 81), ("ELIBMAX", 82), ("ELIBEXEC", 83), ("EILSEQ", 84), ("ERESTART", 85), ("ESTRPIPE", 86), ("EUSERS", 87), ("ENOTSOCK", 88), ("EDESTADDRREQ", 89),
+    ("EMSGSIZE", 90), ("EPROTOTYPE", 91), ("ENOPROTOOPT", 92), ("EPROTONOSUPPORT", 93), ("ESOCKTNOSUPPORT", 94), ("ENOTSUP", 95), ("EPFNOSUPPORT", 96), ("EAFNOSUPPORT", 97), ("EADDRINUSE", 98), ("EADDRNOTAVAIL", 99), ("ENETDOWN", 100),
+    ("ENETUNREACH", 101), ("ENETRESET", 102), ("ECONNABORTED", 103), ("ECONNRESET", 104), ("ENOBUFS", 105), ("EISCONN", 106), ("ENOTCONN", 107), ("ESHUTDOWN", 108), ("ETOOMANYREFS", 109), ("ETIMEDOUT", 110), ("ECONNREFUSED", 111),
+    ("EHOSTDOWN", 112), ("EHOSTUNREACH", 113), ("EALREADY", 114), ("EINPROGRESS", 115), ("ESTALE", 116), ("EUCLEAN", 117), ("ENOTNAM", 118), ("ENAVAIL", 119), ("EISNAM", 120), ("EREMOTEIO", 121), ("EDQUOT", 122), ("ENOMEDIUM", 123),
+    ("EMEDIUMTYPE", 124), ("ECANCELED", 125), ("ENOKEY", 126), ("EKEYEXPIRED", 127), ("EKEYREVOKED", 128), ("EKEYREJECTED", 129), ("EOWNERDEAD", 130), ("ENOTRECOVERABLE", 131), ("ERFKILL", 132), ("EHWPOISON", 133),
+];
+
 /// The Errno class with `Errno::<name> == n` (made if it is in the table and not yet there).
 pub(crate) fn errno_class_of(vm: &mut Vm, n: i64) -> Option<ClassId> {
-    const NAMES: [&str; 40] = ["", "EPERM", "ENOENT", "ESRCH", "EINTR", "EIO", "ENXIO", "E2BIG", "ENOEXEC", "EBADF", "ECHILD", "EAGAIN", "ENOMEM", "EACCES", "EFAULT", "ENOTBLK", "EBUSY", "EEXIST", "EXDEV", "ENODEV", "ENOTDIR", "EISDIR", "EINVAL", "ENFILE", "EMFILE", "ENOTTY", "ETXTBSY", "EFBIG", "ENOSPC", "ESPIPE", "EROFS", "EMLINK", "EPIPE", "EDOM", "ERANGE", "EDEADLK", "ENAMETOOLONG", "ENOLCK", "ENOSYS", "ENOTEMPTY"];
-    let name = *usize::try_from(n).ok().and_then(|i| NAMES.get(i))?;
-    if name.is_empty() {
-        return None;
-    }
+    let name = ERRNO_TABLE.iter().find(|e| e.1 == n)?.0;
+    errno_class_named(vm, name)
+}
+
+/// `Errno::name`, made at its first use (also the aliases `EWOULDBLOCK`, `EDEADLOCK`, `ENOTSUP` and `NOERROR`).
+pub(crate) fn errno_class_named(vm: &mut Vm, name: &str) -> Option<ClassId> {
+    let orig = name;
+    let (name, n) = match name {
+        "EWOULDBLOCK" => ("EAGAIN", 11),
+        "EDEADLOCK" => ("EDEADLK", 35),
+        "EOPNOTSUPP" => ("ENOTSUP", 95),
+        "NOERROR" => ("NOERROR", 0),
+        _ => *ERRNO_TABLE.iter().find(|e| e.0 == name)?,
+    };
     let errno = const_class(vm, ClassId::OBJECT, "Errno")?;
-    if let Some(k) = const_class(vm, errno, name) {
-        return Some(k);
+    let k = match const_class(vm, errno, name) {
+        Some(k) => k,
+        None => {
+            let sce = const_class(vm, ClassId::OBJECT, "SystemCallError")?;
+            let k = vm.new_class(errno, intern(name), Some(sce), false);
+            vm.classes[k.0 as usize].constants.insert(intern("Errno"), Value::fixnum(n).unwrap());
+            k
+        }
+    };
+    if orig != name {
+        vm.classes[errno.0 as usize].constants.insert(intern(orig), Value::class(k));
     }
-    let sce = const_class(vm, ClassId::OBJECT, "SystemCallError")?;
-    let k = vm.new_class(errno, intern(name), Some(sce), false);
-    vm.classes[k.0 as usize].constants.insert(intern("Errno"), Value::fixnum(n).unwrap());
     Some(k)
 }
 
@@ -4701,11 +4898,6 @@ pub(crate) fn subclass_dup(vm: &mut Vm, a: &Args, copy: Value) -> Result {
     let copy = vm.pop_root();
     res?;
     Ok(copy)
-}
-
-/// Argument `i` as a Rust string: a String or what has `to_str` (a TypeError otherwise).  Read the receiver again afterwards.
-pub(crate) fn str_at(vm: &mut Vm, a: &Args, i: usize) -> Result<String> {
-    Ok(String::from_utf8_lossy(&str_bytes_at(vm, a, i)?).into_owned())
 }
 
 /// The bytes of argument `i`, a String or what has `to_str` (a TypeError otherwise).
@@ -4908,46 +5100,18 @@ fn case_ascii(vm: &Vm, a: &Args, downcase: bool) -> Result<bool> {
     }
 }
 
-/// Kernel#puts of one value: an Array is each of its elements (in order, read again after each).
-fn puts(vm: &mut Vm, x: Value, top: usize) -> Result<()> {
-    if vm.array(x).is_some() {
-        if rec_enter(vm, Rec::Puts, x, Value::NIL) {
-            vm.out.write_all(b"[...]\n").ok();
-            return Ok(());
-        }
-        vm.push_root(x);
-        let mut i = 0;
-        let r = loop {
-            let arr = vm.ec.roots[vm.ec.roots.len() - 1];
-            let Some(&e) = vm.array(arr).unwrap().get(i) else { break Ok(()) };
-            if let Err(e) = puts(vm, e, top) {
-                break Err(e);
-            }
-            i += 1;
-        };
-        vm.pop_root();
-        rec_leave(vm);
-        return r;
-    }
-    let s = to_s(vm, x, top)?;
-    let bytes = vm.string_bytes(s).unwrap().to_vec();
-    vm.out.write_all(&bytes).ok();
-    if !bytes.ends_with(b"\n") {
-        vm.out.write_all(b"\n").ok();
-    }
-    Ok(())
-}
-
-/// `v.to_s` as a String object (`#<Foo>` if `to_s` does not give a String).
+/// `v.to_s` as a String object (`#<Foo:0x...>` if `to_s` does not give a String).
 pub(crate) fn to_s(vm: &mut Vm, v: Value, top: usize) -> Result {
     gc_point!(vm, v);
     if vm.string_bytes(v).is_some() {
         return Ok(v);
     }
-    // `v` may move during the call: what is shown if `to_s` gives no String is made first.
-    let fallback = vm.any_to_s(v);
-    let s = vm.send(v, intern("to_s"), &[], top)?;
-    if vm.string_bytes(s).is_some() { Ok(s) } else { Ok(vm.new_string(fallback.into_bytes())) }
+    let at = vm.push_root(v);
+    let s = vm.send(v, intern("to_s"), &[], top);
+    let v = vm.root(at);
+    vm.pop_root();
+    let s = s?;
+    if vm.string_bytes(s).is_some() { Ok(s) } else { Ok(vm.new_string(addr_to_s(vm, v).into_bytes())) }
 }
 
 /// `v.inspect` as a String object.

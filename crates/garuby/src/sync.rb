@@ -1,11 +1,25 @@
 # Mutex, ConditionVariable, Queue, SizedQueue (also Thread::*), made at the first reference (vm.rs lazy_const).
 # garuby has Fibers and no Threads (as monitor.rb): the owner is the current Fiber, and a wait that nothing can end raises.
-class ThreadError < StandardError; end unless defined?(ThreadError)
+class ThreadError < StandardError; end
 class ClosedQueueError < StopIteration; end
 
 class Thread; end
 class Thread::Mutex
-  def sleep(*args) = Kernel.sleep(*args)
+  # (nothing wakes it before its time: nil)
+  def sleep(timeout = nil)
+    unless timeout.nil?
+      raise TypeError, "can't convert #{timeout.class} into time interval" unless timeout.is_a?(Numeric)
+      raise ArgumentError, "time interval must not be negative" if timeout < 0
+    end
+    unlock
+    begin
+      Kernel.sleep(*timeout)
+      nil
+    ensure
+      lock
+    end
+  end
+
   def initialize
     @owner = nil
   end
@@ -59,9 +73,9 @@ class Thread::Queue
     @q.concat(items.to_a)
   end
 
-  def push(obj)
+  def push(object)
     raise ClosedQueueError, "queue closed" if @closed
-    @q.push(obj)
+    @q.push(object)
     self
   end
   alias << push
@@ -101,14 +115,14 @@ class Thread::SizedQueue < Thread::Queue
     @max = n
   end
 
-  def push(obj, non_block = false, timeout: nil)
+  def push(object, non_block = false, timeout: nil)
     raise ClosedQueueError, "queue closed" if @closed
     if @q.size >= @max
       raise ThreadError, "queue full" if non_block
       return nil if timeout
       raise ThreadError, "No live threads left. Deadlock?"
     end
-    @q.push(obj)
+    @q.push(object)
     self
   end
   alias << push

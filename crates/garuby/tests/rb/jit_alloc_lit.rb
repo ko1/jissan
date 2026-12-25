@@ -13,6 +13,7 @@ r = (0...200).map { |i| [a0, a1(i), a2(i, i), a3(i), a8(i), a9(i)] }
 p r[0], r[199], r.sum { |a| a.sum(&:size) }, r.sum { |a| a.flatten.sum }
 p (0...100).map { |i| mixed(i) }.last
 p a0.equal?(a0), a0.frozen?, a1(1).class
+r = nil # (a variable keeps its object: GC stress would copy it each time)
 
 # a literal is a new Array each time; pushes, growth and writes do not reach another
 def grow(n)
@@ -59,6 +60,7 @@ GC.start
 p ps[0], ps[299], ps.sum { |x| x[1][0] }
 big = (0...50).map { |i| [i] * 600 }
 p (0...300).map { |i| a3(i) }.then { |x| GC.start; x.sum(&:sum) }, big.sum(&:size)
+ps = big = nil
 
 # String literals of 0 to 25 bytes (more than 24: the interpreter's), bytes of every kind
 def s0 = ""
@@ -75,6 +77,7 @@ def sesc = "a\nb\t\\"
 strs = (0...100).map { [s0, s1, s7, s8, s9, s16, s24, s25, sbin, sutf, sesc] }
 p strs[0].first(8), strs[0].last(2), strs[50][8].bytes, strs[99].map(&:size), strs[99].map(&:bytesize), strs.flatten.sum(&:bytesize)
 p sbin.bytes, sutf.encoding, sbin.encoding, s0.empty?, s8 == "abcdefgh", s9.hash == "abcdefghi".hash
+strs = nil
 
 # a literal is a new String each time: a change does not reach the next
 def lit = "abc"
@@ -113,6 +116,7 @@ def many_lits(n)
 end
 m = many_lits(5000)
 p m.size, m.sum(&:size), m.uniq
+m = nil
 
 # a set that adds an instance variable: in order, out of order, on some paths, past the room
 class Ord
@@ -157,6 +161,7 @@ oo = (0...100).map { Other.new }
 oo.each_with_index { |o, i| o.put(i) }
 oo.each_with_index { |o, i| o.put(i * 2) }
 p oo.sum(&:v)
+os = more = fs = oo = nil
 s = "str"
 class String; def put(v) = @v = v; def v = @v; end
 p (0...50).map { |i| s.put(i); s.v }.sum

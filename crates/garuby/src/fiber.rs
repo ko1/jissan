@@ -49,6 +49,8 @@ struct Fiber<'p> {
     obj: Value,
     /// Its block, as a Proc (nil once it has ended).
     block: Value,
+    /// Its storage (`Fiber[]`): a Hash of its own, or nil (none yet).
+    storage: Value,
 }
 
 pub(crate) struct Fibers<'p> {
@@ -72,7 +74,7 @@ pub(crate) struct Fibers<'p> {
 impl Fibers<'_> {
     pub(crate) fn new() -> Self {
         // The root's context is `Vm::ec` while it runs; this one only takes its place.
-        let root = Fiber { ec: Ctx::default(), stack: Some(Stack::thread()), state: State::Resumed, yielding: false, prev: None, resuming: None, obj: Value::NIL, block: Value::NIL };
+        let root = Fiber { ec: Ctx::default(), stack: Some(Stack::thread()), state: State::Resumed, yielding: false, prev: None, resuming: None, obj: Value::NIL, block: Value::NIL, storage: Value::NIL };
         Fibers { list: vec![root], cur: 0, zombie: None, xfer: Vec::new(), xfer_kw: false, xfer_err: None, xfer_ended: false, free: Vec::new() }
     }
 
@@ -96,7 +98,7 @@ impl Fibers<'_> {
 
     /// A new entry (Created) for a fiber with the block `block`; its object is set after.
     fn add(&mut self, block: Value) -> usize {
-        let f = Fiber { ec: Ctx::default(), stack: None, state: State::Created, yielding: false, prev: None, resuming: None, obj: Value::NIL, block };
+        let f = Fiber { ec: Ctx::default(), stack: None, state: State::Created, yielding: false, prev: None, resuming: None, obj: Value::NIL, block, storage: Value::NIL };
         match self.free.pop() {
             Some(i) => {
                 self.list[i] = f;
@@ -158,7 +160,7 @@ impl Fibers<'_> {
             if !t && f.state != State::Free {
                 debug_assert!(self.zombie != Some(i), "a fiber released before its stack was");
                 // Its native stack goes back to the pool; the Rust values on it are not dropped.
-                *f = Fiber { ec: Ctx::default(), stack: None, state: State::Free, yielding: false, prev: None, resuming: None, obj: Value::NIL, block: Value::NIL };
+                *f = Fiber { ec: Ctx::default(), stack: None, state: State::Free, yielding: false, prev: None, resuming: None, obj: Value::NIL, block: Value::NIL, storage: Value::NIL };
                 self.free.push(i);
                 freed = true;
             }
@@ -168,6 +170,10 @@ impl Fibers<'_> {
 
     /// The contexts of the fibers that are not released (not the one running: `Vm::ec`).
     pub(crate) fn contexts(&self) -> impl Iterator<Item = &Ctx> { self.list.iter().filter(|f| f.state != State::Free).map(|f| &f.ec) }
+
+    /// The same with their numbers (locals.rs).
+    pub(crate) fn numbered(&self) -> impl Iterator<Item = (usize, &Ctx)> { self.list.iter().enumerate().filter(|(_, f)| f.state != State::Free).map(|(i, f)| (i, &f.ec)) }
+    pub(crate) fn numbered_mut(&mut self, i: usize) -> Option<&mut Ctx> { self.list.get_mut(i).filter(|f| f.state != State::Free).map(|f| &mut f.ec) }
 
     pub(crate) fn contexts_mut(&mut self) -> impl Iterator<Item = &mut Ctx> { self.list.iter_mut().filter(|f| f.state != State::Free).map(|f| &mut f.ec) }
 
@@ -179,6 +185,7 @@ impl Fibers<'_> {
         }
         c.forward(&mut f.obj);
         c.forward(&mut f.block);
+        c.forward(&mut f.storage);
     }
 }
 
@@ -309,6 +316,7 @@ impl Vm<'_> {
         let f = &self.fibers.list[i];
         let refused = match f.state {
             State::Created if exc.is_some() => Some("cannot raise exception on unborn fiber"),
+            State::Created if f.block == Value::NIL && i != 0 => Some("uninitialized fiber"),
             State::Terminated => Some("attempt to resume a terminated fiber"),
             _ if i == cur => Some("attempt to resume the current fiber"),
             _ if f.prev.is_some() => Some("attempt to resume a resumed fiber (double resume)"),
@@ -384,18 +392,65 @@ impl Vm<'_> {
 
 pub fn define(vm: &mut Vm) {
     let meta = vm.classes[ClassId::FIBER.0 as usize].meta.unwrap();
-    // Its arguments (`blocking:`, `storage:`) are not looked at.
+    // `blocking:` is not looked at.  `storage:` true (the default) copies the storage of the fiber that makes it,
+    // nil gives it none, a Hash is copied.
     vm.def(meta, "new", -1, |vm, a| {
+        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        // In the table (a root while its object is nil) before the object is allocated.
+        let i = vm.fibers.add(Value::NIL);
+        let obj = vm.new_fiber(c, i as u32);
+        vm.fibers.list[i].obj = obj;
+        let at = vm.push_root(obj);
+        let r = if c == ClassId::FIBER {
+            fiber_init(vm, &a, i)
+        } else {
+            let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
+            vm.send_kw(obj, intern("initialize"), &args, a.blk, a.kw, a.top()).map(|_| ())
+        };
+        vm.ec.roots.truncate(at);
+        r?;
+        Ok(vm.fibers.list[i].obj)
+    });
+    vm.def_private(ClassId::FIBER, "initialize", -1, |vm, a| {
+        let i = vm.fiber_index(vm.recv(&a));
+        fiber_init(vm, &a, i)?;
+        Ok(vm.recv(&a))
+    });
+    fn fiber_init(vm: &mut Vm, a: &crate::vm::Args, i: usize) -> Result<()> {
         if a.blk == NO_BLOCK {
             return err(ClassId::ARGUMENT_ERROR, "tried to create Proc object without a block");
         }
-        let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        let want = Value::symbol(intern("storage"));
+        let given = if a.kw { vm.hash(vm.arg(a, a.argc - 1)).and_then(|h| h.pairs().find(|&(k, _)| k == want).map(|(_, v)| v)) } else { None };
+        // (a Hash passed as storage is copied after the block's Proc is made: it is read again then)
+        if let Some(x) = given && x != Value::TRUE && x != Value::NIL {
+            let Some(h) = vm.hash(x) else { return err(ClassId::TYPE_ERROR, "storage must be a hash") };
+            if let Some((k, _)) = h.pairs().find(|(k, _)| !matches!(k.kind(), Kind::Symbol(_))) {
+                let name = vm.class_name(vm.class_of(k));
+                return err(ClassId::TYPE_ERROR, format!("wrong argument type {name} (expected Symbol)"));
+            }
+        }
         let block = vm.block_to_proc(a.blk);
-        // In the table (a root while its object is nil) before the object is allocated.
-        let i = vm.fibers.add(block);
-        let obj = vm.new_fiber(c, i as u32);
-        vm.fibers.list[i].obj = obj;
-        Ok(obj)
+        vm.fibers.list[i].block = block;
+        let given = if a.kw { vm.hash(vm.arg(a, a.argc - 1)).and_then(|h| h.pairs().find(|&(k, _)| k == want).map(|(_, v)| v)) } else { None };
+        let from = match given {
+            Some(x) if x == Value::NIL => Value::NIL,
+            Some(x) if x != Value::TRUE => x,
+            _ => vm.fibers.list[vm.fibers.cur].storage,
+        };
+        if from != Value::NIL {
+            let h = vm.hash(from).unwrap().clone();
+            let copy = vm.new_external(ClassId::HASH, h);
+            vm.fibers.list[i].storage = copy;
+        }
+        Ok(())
+    }
+    // __fiber_storage(fiber): its Hash, or nil; __fiber_set_storage(fiber, hash_or_nil).
+    vm.def_private(ClassId::KERNEL, "__fiber_storage", 1, |vm, a| Ok(vm.fibers.list[vm.fiber_index(vm.arg(&a, 0))].storage));
+    vm.def_private(ClassId::KERNEL, "__fiber_set_storage", 2, |vm, a| {
+        let i = vm.fiber_index(vm.arg(&a, 0));
+        vm.fibers.list[i].storage = vm.arg(&a, 1);
+        Ok(Value::NIL)
     });
     vm.def(meta, "yield", -1, |vm, a| {
         let args = (0..a.argc).map(|i| vm.arg(&a, i)).collect();

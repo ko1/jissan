@@ -429,3 +429,28 @@ TypeError
 [:hid, []]
 [[:hid, []]]
 [:zz, [1]]
+{}
+[1]
+5
+6
+{}
+{z: 1}
+{z: 1}
+nil to_hash: TypeError: can't convert NilHash into Hash (NilHash#to_hash gives nil)
+  :354:in 'block in <main>' :24:in 'Object#try' :354:in '<main>'
+nil to_hash: TypeError: can't convert NilHash into Hash (NilHash#to_hash gives nil)
+  :355:in 'block in <main>' :24:in 'Object#try' :355:in '<main>'
+#<struct K2 a=1, b=2>
+#<struct S2 a=1, b=2>
+[]
+"1"
+[{a: 1, b: 2}, AskedH]
+true
+[]
+"constant"
+"constant"
+nil
+1
+-2
+-2
+[[:req, :object], [:opt, :non_block], [:key, :timeout]]
