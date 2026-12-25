@@ -184,7 +184,7 @@
 1 builtins.rs backtrace_location: `loc` caller
 1 builtins.rs case_bang: `s` set
 1 builtins.rs check_funcall_id: `call` call
-1 builtins.rs check_funcall_id: `recv` (param impl Fn(&Vm) -> Value) -> 3766 send -> use 3767
+1 builtins.rs check_funcall_id: `recv` (param impl Fn(&Vm) -> Value) -> 3778 send -> use 3779
 1 builtins.rs class_method_visibility: `meta` visibility_names
 1 builtins.rs classes: `class` new_array
 1 builtins.rs classes: `inherit` load_ext_for
@@ -266,14 +266,12 @@
 1 builtins.rs integer_bits: `i` block_call
 1 builtins.rs integer_bits: `int` int_bitop
 1 builtins.rs kernel: `all` load_ext_for
-1 builtins.rs kernel: `argc` send
 1 builtins.rs kernel: `args` method_missing
 2 builtins.rs kernel: `at` io_flush
 1 builtins.rs kernel: `at` io_write_line
 1 builtins.rs kernel: `at` puts
 1 builtins.rs kernel: `basic` send
 1 builtins.rs kernel: `class` new_ascii
-1 builtins.rs kernel: `e` check_funcall_arg
 1 builtins.rs kernel: `kernel` check_array_type
 1 builtins.rs kernel: `kind` check_array_type
 1 builtins.rs kernel: `m` module_function
@@ -335,6 +333,8 @@
 1 builtins.rs puts_to_obj: `cuts` puts_cut
 1 builtins.rs puts_to_obj: `end` new_string
 1 builtins.rs puts_to_obj: `r` new_string
+1 builtins.rs raise_makes: `argc` new_string
+1 builtins.rs raise_makes: `e` check_funcall_arg
 1 builtins.rs rb_inspect: `s` new_text
 1 builtins.rs redirected: `v` make_methods
 1 builtins.rs ruby_constants: `name` new_text
