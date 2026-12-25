@@ -388,3 +388,44 @@ w2: ArgumentError: wrong number of arguments (given 1, expected 0)
 [{z: 1}, nil, Hash, false]
 [{z: 1}, nil, Hash, false]
 [{z: 1}, nil, Hash, false]
+TypeError
+TypeError
+[2]
+[1, 2, {k: 3}]
+TypeError
+TypeError
+TypeError
+[2]
+[1, 2, {k: 3}]
+TypeError
+[1, 2, 0, {z: "zzz"}]
+[1, 2, 0, {1 => 2, z: "zzz"}]
+[0, 5, 6, {"s" => 1}]
+[1, 2, 3, {z: "zzz"}]
+[1, 2, 0, {z: "zzz", EK => 5, EK => 6}]
+5
+:again
+:again
+:again
+:again
+[1, 9, 9, 9, 9]
+[NoMethodError, "private method 'pr' called for an instance of PV"]
+[NoMethodError, "protected method 'pt' called for an instance of PV"]
+:public
+[NoMethodError, "private method 'pr' called for an instance of PV"]
+[NoMethodError, "protected method 'pt' called for an instance of PV"]
+[:public]
+[NoMethodError, "private method 'pr' called for an instance of PV"]
+[NoMethodError, "private method 'pr' called for an instance of PV"]
+[NoMethodError, "private method 'puts' called for an instance of PV"]
+[NoMethodError, "private method 'pr' called for an instance of PV"]
+[NoMethodError, "private method 'pr' called for an instance of PV"]
+[NoMethodError, "undefined method 'pr' for an instance of Array"]
+[NoMethodError, "private method 'puts' called for an instance of Integer"]
+[NoMethodError, "private method 'pr' called for an instance of PV"]
+[NoMethodError, "private method 'pr' called for an instance of PV"]
+[NoMethodError, "protected method 'pt' called for an instance of PV"]
+[NoMethodError, "protected method 'pt' called for an instance of PV"]
+[:hid, []]
+[[:hid, []]]
+[:zz, [1]]

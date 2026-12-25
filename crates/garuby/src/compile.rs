@@ -1711,6 +1711,17 @@ impl<'a> Compiler<'a> {
             let kw = arguments.last().is_some_and(|x| matches!(x.kind, Kind::KeywordHashNode { .. }));
             // `f(**h)` passes nothing if `h` is empty: as `f(*[**h])`, whose empty Hash `invoke_splat` drops.
             let kw_splat = matches!(arguments.last(), Some(Node { kind: Kind::KeywordHashNode { elements }, .. }) if elements.iter().any(|e| matches!(e.kind, Kind::AssocSplatNode { .. })));
+            // `f(*a, &b)`: the Array itself, read after the `to_proc` of `b`, as CRuby (`lone_splats` has `f(*a)`).
+            if named
+                && block.is_some_and(|b| !matches!(b.kind, Kind::BlockNode { .. }) && changes_nothing(b))
+                && let [Node { kind: Kind::SplatNode { expression }, .. }] = &arguments[..]
+            {
+                let v = match expression {
+                    Some(x) => self.expr(cx, x)?,
+                    None => self.anonymous(cx, n, ANON_REST)?,
+                };
+                return Ok((vec![cx.ins(|d| Insn::SplatArray(d, v, true))], Splat::Whole, Keywords::None));
+            }
             if kw_splat || arguments.iter().any(|x| matches!(x.kind, Kind::SplatNode { .. })) {
                 // `f(x, *a)`: `a` too, which says whether the last argument is one of the splat
                 // (a Hash that `ruby2_keywords` marked is keywords only there).

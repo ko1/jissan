@@ -308,3 +308,40 @@ def ko2(k: 0, **o) = [o, o.default, o.class, o.compare_by_identity?]
 def kk(h) = ko2(**h, k: 1)
 def k1(h) = ko2(k: 1, **h)
 [i, s].each { |h| p kk(h), k1(h) }
+
+# `send` of what is no name, with a splat after it
+2.times { p((send([:one, 5], *[2]) rescue $!.class), (send([:one, 5], *nil) rescue $!.class), send(:pos, *[2]), send(:pos, 1, *[2], k: 3), (send(*[[:pos, 1]]) rescue $!.class)) }
+
+# two and more names beside `**o`, with keys whose `eql?` is Ruby
+def nk(k: 0, l: 0, m: 0, **o) = [k, l, m, o]
+class EK
+  def initialize(s) = @s = s
+  def hash = @s.hash
+  def eql?(o) = (GC.start; false)
+  def inspect = "EK"
+end
+h = {k: 1, l: 2, z: "z" * 3}
+p nk(**h), nk(1 => 2, **h), nk(l: 5, "s" => 1, m: 6), nk(*[], **h, m: 3)
+h[EK.new(:k)] = 5
+h[EK.new(:l)] = 6
+5.times { raise unless nk(**h).first(3) == [1, 2, 0] && nk(**h)[3].size == 3 }
+p nk(**h), h.size
+
+# the Array read after the `to_proc` of a variable
+class TP; def initialize(a) = @a = a; def to_proc = (@a << 9; -> { 1 }); end
+a = [1]
+x = TP.new(a)
+p all(*a, &x), all(0, *a, &x), all(*a, **{}, &x), all(*a, &TP.new(a)), a
+
+# a Symbol as a block calls public methods
+def pvt = (yield rescue [$!.class, $!.message])
+class PV; private def pr = :private; protected def pt = :protected; public def pu = :public; end
+o = PV.new
+p pvt { :pr.to_proc.call(o) }, pvt { :pt.to_proc.call(o) }, pvt { :pu.to_proc.call(o) }
+p pvt { [o].map(&:pr) }, pvt { [o].map(&:pt) }, pvt { [o].map(&:pu) }, pvt { :pr.to_proc.(o) }, pvt { :pr.to_proc[o] }, pvt { :puts.to_proc.call(o) }, pvt { proc(&:pr).call(o) }
+def pvy(o) = yield(o)
+p pvt { pvy(o, &:pr) }, pvt { [[o, 1]].each(&:pr) }, pvt { [1].map(&:puts) }, pvt { o.instance_exec(o, &:pr) }
+class PV; def self_call = [self].map(&:pr); def self_pt = [self].map(&:pt); def sp = :pt.to_proc.call(self); end
+p pvt { o.self_call }, pvt { o.self_pt }, pvt { o.sp }
+class MM2; def method_missing(m, *a) = [m, a]; private def hid = 1; end
+p pvt { :hid.to_proc.call(MM2.new) }, pvt { [MM2.new].map(&:hid) }, pvt { :zz.to_proc.call(MM2.new, 1) }

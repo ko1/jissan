@@ -552,8 +552,8 @@
 1 random.rs shuffle_swaps: `i` limited
 1 refine.rs call_method_at: `args` reserve
 1 refine.rs call_method_at: `recv` reserve
-1 refine.rs call_refined_sym: `args` call_kw
-1 refine.rs call_refined_sym: `recv` call_kw
+1 refine.rs call_refined_sym: `args` method_missing
+1 refine.rs call_refined_sym: `recv` method_missing
 1 refine.rs define: `meta` new_array
 1 refine.rs define: `module` new_array
 1 refine.rs import_methods: `m` load_core_of
@@ -833,6 +833,8 @@
 1 vm.rs run_interp: `outer` run_body
 1 vm.rs run_main: `r` file_stub
 1 vm.rs run_toplevel: `since` run
+1 vm.rs send_as: `args` method_missing
+1 vm.rs send_as: `recv` method_missing
 1 vm.rs send_kw: `args` call_kw
 1 vm.rs send_kw: `recv` call_kw
 1 vm.rs send_op_full: `c` run_pushed

@@ -4399,7 +4399,8 @@ impl<'p> Vm<'p> {
             self.ec.regs[end - 1] = rest;
             if found > 0 && (size != found || special) {
                 for &name in names {
-                    self.hash_delete(rest, Value::symbol(name), self.ec.sp)?;
+                    // (read again: the search may run the `eql?` of a key)
+                    self.hash_delete(self.ec.regs[end - 1], Value::symbol(name), self.ec.sp)?;
                 }
             }
             return Ok(());
@@ -4790,10 +4791,11 @@ impl<'p> Vm<'p> {
     /// `send_kw`; `public`: as a call with an explicit receiver, which finds no private or protected method.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn send_as(&mut self, recv: Value, mid: Sym, args: &[Value], blk: Blk, kw: bool, public: bool, top: usize) -> Result {
-        if public && let Some((_, vis @ (Visibility::Private | Visibility::Protected), _)) = self.lookup_entry(self.class_of(recv), mid) {
-            return self.method_missing(recv, mid, args, blk, kw, top, Self::missing_of(vis));
+        match self.send_entry(self.class_of(recv), mid) {
+            Some((_, vis @ (Visibility::Private | Visibility::Protected))) if public => self.method_missing(recv, mid, args, blk, kw, top, Self::missing_of(vis)),
+            Some((m, _)) => self.call_kw(m, recv, args, blk, kw, top),
+            None => self.method_missing(recv, mid, args, blk, kw, top, Missing::NoEntry),
         }
-        self.send_kw(recv, mid, args, blk, kw, top)
     }
 
     /// The constant `name` of `c` itself (a core one that is made at its first use is made, an `autoload` loaded).
@@ -5020,7 +5022,7 @@ impl<'p> Vm<'p> {
             let Some((&recv, rest)) = args.split_first() else { return err(ClassId::ARGUMENT_ERROR, "no receiver given") };
             // (a builtin has no frame that `run` runs: this is the check of a loop around the block)
             let rest = rest.to_vec();
-            let v = if self.refine.is_some() { self.call_refined_sym(br.cref, br.home == 1, recv, name, &rest, kw, top)? } else { self.send_kw(recv, name, &rest, NO_BLOCK, kw, top)? };
+            let v = if self.refine.is_some() { self.call_refined_sym(br.cref, br.home == 1, recv, name, &rest, kw, top)? } else { self.send_as(recv, name, &rest, NO_BLOCK, kw, true, top)? };
             return if crate::interrupt::pending() { self.check_ints_with(v) } else { Ok(v) }.map(Some);
         }
         let code = self.code(br.func);
@@ -6583,7 +6585,7 @@ impl<'p> Vm<'p> {
                 _ => {}
             }
         }
-        if matches!(s.block, SiteBlock::None) && !s.kw.any() && self.is_send(m) && self.send_symbol(code, base, top, d, r, s) {
+        if matches!(s.block, SiteBlock::None) && !s.splat.tail() && !s.kw.any() && self.is_send(m) && self.send_symbol(code, base, top, d, r, s) {
             return if crate::interrupt::pending() { self.run_pushed(base + d as usize) } else { Ok(true) };
         }
         self.call_site(m, r, s.args.get(&code.pool), s.block, NO_BLOCK, base, top, base + d as usize, s.splat, s.kw)
