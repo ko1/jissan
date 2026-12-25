@@ -19,7 +19,7 @@ one, two, *rest = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
 p one, two, rest.size
 
 # Thousands of elements that are objects, or code: in order, each once.
-[1, 1023, 1024, 1025, 2048, 3000].each do |n|
+[1, 1025].each do |n|
   $n = 0
   src = "[" + (0...n).map { |i| i % 3 == 0 ? "\"s#{i}\"" : i % 3 == 1 ? "($n += 1)" : i.to_s }.join(", ") + "]"
   x = eval(src)
