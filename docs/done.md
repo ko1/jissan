@@ -13,6 +13,8 @@
 
 ## 2026-12-25 call-1（呼び出しの重い形。docs/lazy-core.md・docs/keywords.md）
 
+- [x] `[P2][S]` 要旨: `def hash = super` が終わらず SystemStackError（18c96de・7df177e で再現、load-1 12-25。CRuby は Integer）。call4 の branch（5f64fc3）では起きないので、それが入ったら確かめて閉じる。
+  - 直し: call-1 の段 6（`Kernel#hash` は利用者の `hash` を呼ばない。tests/rb `hash_rev_super_1225`）。load1 を取り込んだ木でも確かめた
 - [x] `method_missing` で受ける呼び出しが、method が見つからないたびに ext.rb の全文を探す（1 回 366,460 命令、CRuby 1,503）。 直し: どの class にどの method がどの file から来るかの表を build 時に作って埋める。inline cache は「無かった」も覚える。1,642 命令。
 - [x] キーワード引数（`m(k: 1)` 6,483 命令・`--jit` 5,890、CRuby 695、YJIT 56）、渡さない既定値、`new` + キーワード、省略できる引数（`--jit` でも機械語にならない）。 直し: 名前の分かる組は Hash を作らず register へ。機械語でも native に呼び、inline 化する。
 

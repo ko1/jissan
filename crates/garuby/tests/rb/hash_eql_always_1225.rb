@@ -1,3 +1,4 @@
+# (expected: not from CRuby)
 # An `eql?` that changes the Hash every time it is asked: the search ends (CRuby's starts again for ever, so what is
 # expected is not from CRuby).  Then: `eql?` makes the Hash compare_by_identity; every key is found after it (in CRuby not).
 class A

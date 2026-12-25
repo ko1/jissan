@@ -33,6 +33,7 @@ kinds.each do |k, (a, b)|
 rescue NoMethodError, NotImplementedError => e
   p [k, e.class]
 end
-# every kind against every other one: what is `eql?`
-all = kinds.map { |k, v| [k, v[0]] }
+# every kind against every other one: what is `eql?`  (but `module`, eql? to everything: CRuby asks it when one byte of the
+# hashes is the same, and that of a String is another each time)
+all = kinds.except(:module).map { |k, v| [k, v[0]] }
 all.each { |k, a| p [k, all.select { |_, b| a.eql?(b) }.map(&:first), all.count { |_, b| {a => 1}.key?(b) }] }
