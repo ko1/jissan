@@ -56,6 +56,7 @@ garuby は同じプログラムを何通りもの動かし方（JIT 有り無し
 | 同 old と new の行ごとの比較 | 1 行でも PASS から FAIL になったか、新しく途中で落ちるファイルが無いか | `tools/mt_cmp.rb` | make test の段（`--old` があるとき）が自動で | 段に含む（CRuby を数十本流し直す程度） | 毎回 |
 | 同 `GARUBY_NO_OPT=1` | `opt_*` 命令が無くても同じ | 同じテスト | 関門の段 `mt-noopt`・`mt-jitnoopt` | 未計測 | 命令・compiler を触ったら |
 | jitfuzz | CRuby・インタプリタ・JIT の 7 通り・GC stress が同じ結果 | 自作の生成器 | `ruby tools/jitfuzz/run.rb --garuby BIN --out DIR 1 1000` | 1,000 本で 9 分（load 12〜20、2 並列） | JIT・呼び出し・数値を触ったら。merge の**前** |
+| refuzz | 乱数の正規表現と文字列で、位置・捕捉・String の method・エラーの文面が CRuby と同じ | 自作の生成器 | `ruby tools/refuzz/run.rb --garuby BIN --out DIR 1 10000`（`GARUBY_RE_MEMO=1` でもう 1 度）、関門の段 `refuzz` | 段の時間は gates の記録 | `regexp/` を触ったら |
 | C 拡張（`cext/test/`） | C の API が CRuby と同じに動く、C だけが持つ VALUE が GC で生き残る、json と racc がそのまま動く | 自作 + koruby の `api_test.c` | `crates/garuby/cext/test/run.sh BIN OUT`、関門の段 `cext` | 1 分（load 10〜25）。検査 build も流すと 15 分 | `cext/`・`heap/`・Fiber・呼び出しを触ったら |
 | 検査 build | 古い参照を読んだら必ず止まる | tests/rb の `gc_root_*`・`jit_*` | 関門の段 `gcbuild`・`gcmodes` | 13 分（load 10） | GC・heap・割り当てを触ったら |
 | `gc_audit.rb --check` | 古い参照を持ちうる場所が増えていない（静的） | 自作 | `ruby tools/gc_audit.rb --check` | 37 秒（load 19） | 毎回 |
@@ -231,7 +232,7 @@ garuby 81e8bdc（`--jit` 無し）、テストは CRuby 8c579c076a のもの。�
 - 割り込みの mode（`int`・`jit-int`・`jit3-int`・`jit1-int`、2026-12-24）: `GARUBY_INT_STRESS` と `tools/jitfuzz/int_handler.rb`（GC する・メソッドの表を変える・演算子を一瞬だけ再定義する handler）。
 - プログラムの 7 割は文法から、3 割は狙いを絞った部品（constructor、名前での `send`、ループの後で読む変数など 14 種）から作る。
 - 途中でメソッドや演算子を再定義する・特異クラスを作る・凍らせるなど、「機械語にした後で前提が変わる」形を多く含む。
-- 作らないもの: object id、時刻、乱数、Regexp、thread、`ObjectSpace`、文字列の `eval`。
+- 作らないもの: object id、時刻、乱数、thread、`ObjectSpace`、文字列の `eval`。
 
 ### GC の試験
 
@@ -386,7 +387,7 @@ tools/gate.sh --list full                                # 段の一覧
 | 7 | GC の漏れの監査が、道具の外を見ていない | 記録（gc.md）。`gc_sites.rb` が「参照なし」とした 905 の呼び出しは読んでいない。検査 build で make test 全体を流した回は、FAIL の行を比べていない | 検査 build の make test を old / new で比べる。Rust の lint（todo、user に問い） | M |
 | 8 | 11 本のベンチと Optcarrot 以外の実プログラム | 記録（todo `[P1]`）。gem のテストも流していない | ruby-bench のうち動くものを数え、checksum の段に足す | M |
 | 10 | 時間切れが 1 本 15 秒で、負荷で動く | 記録（`cstack_overflow_1206` ほか）と 12-24 の実測。spec・btest は悪くなったファイルを並列 1 で流し直すようにした。make test は未 | 命令数の上限に替えるか、時間切れだけ単独で流し直す段 | S |
-| 11 | fuzzer が作らない形 | README に一覧。Regexp・文字列の `eval`・`ObjectSpace` など（refinement は 2026-12-24 に `refine_mix` を足した） | rubyharness と ruby/spec に任せるか、部品を足すかを形ごとに決める | M |
+| 11 | fuzzer が作らない形 | README に一覧。文字列の `eval`・`ObjectSpace` など（2026-12-24 に refinement は `refine_mix`、Regexp は `regexp_mix` を足した） | rubyharness と ruby/spec に任せるか、部品を足すかを形ごとに決める | M |
 | 12 | 長い時間動かす試験 | 記録なし。長くても 1 分ほど。機械語の領域（64 MiB）を使い切る道、shape・symbol が増え続ける道は、流した記録を見つけていない | 再定義しながら数十分回すプログラムを 1 本、小さい `--jit-code-size` でも | M |
 | 13 | Miri が Ruby のプログラムを通していない | 記録（gc.md）。heap の単体テストだけ | 小さい tests/rb を数本。FFI（prism）を越えられるかは未確認 | M |
 | 14 | debug build の cargo test 全体 | 記録（jit-fix4）。40 分の上限で終わらず、そこまでの失敗は 0 | GC stress の組だけ分けて、夜に | S |

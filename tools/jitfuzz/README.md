@@ -134,6 +134,9 @@ about in a `begin` whose `rescue` / `else` / `ensure` / `retry` reads locals tha
   `size`, Hash keys, `sub`, `setbyte`, `force_encoding` ... on Strings of three encodings, ASCII, of
   several bytes a character, broken, empty: what a header says of a String goes from one
   operation to the next (docs/encoding.md).  `--step 25` from 16 runs this family only.
+* `regexp_mix` (alone, `seed % 25 == 10`, regexp_mix.rb), 2026-12-24: hot loops of matches: literals, `/o`, `$~` and `$1`
+  across calls, blocks and iterations, `case`, `gsub` and `scan` with blocks that match too, and handlers.  What a
+  pattern matches is for tools/refuzz.
 * `mixins`: a class with Comparable, one with Enumerable.
 * `fibers`: a Fiber, an external Enumerator, `catch` / `throw`, `define_method` and
   `instance_exec`, all in one loop, past the end of both.
@@ -225,7 +228,7 @@ are only ever wrapped, never replaced.
   redefined `[]`, `new` of a class of `Struct.new` redefined, equal elements in `sort`, whose order
   is not specified).
 * The generator avoids, and so does not cover: object ids, addresses, `hash` values, time,
-  randomness, the order of anything unordered, Struct, Regexp, refinements, threads, deep
+  randomness, the order of anything unordered, Struct, refinements, threads, deep
   recursion to a SystemStackError, `ObjectSpace`, frozen string literals.
 
 ## Files

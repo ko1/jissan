@@ -7,6 +7,21 @@
 garuby はファイル全体を先にコンパイルするので、未対応の構文が 1 つあるとファイルの
 出力は全部なくなる。行単位の PASS 数は、ほとんど「コンパイルできたファイル」の数で決まる。
 
+## 2026-12-25（re-1: 本物の正規表現の前後）
+
+関門の `mt-plain` ほか（gates/re-1-1.txt、3,522 file、前 = master 66f04e1（encoding・C 拡張の段 1 まで）、後 = d23fdf4、正解は CRuby master fc64ea34e8）。単位は出力行。
+
+| | PASS 前 → 後 | PASS から FAIL |
+|---|---:|---:|
+| `--jit` 無し | 594,877 → 625,586 | 18 行（3 本） |
+| `--jit`（しきい値 30） | 594,568 → 625,586 | 同じ 18 行 |
+| GC stress | 590,656 → 620,541 | 同じ 18 行 |
+
+- 18 行のうち 10 行（`cov_fn299_1201`・`cov_ss340_1201`）は誤りで、直した（gates/re-1-3.txt で 0）。残る 8 行（`cov_sub52_1129`）は中身が CRuby と同じになった行で、前からある手前の違いで行番号がずれている。
+- `GARUBY_NO_OPT=1` と、GC stress + しきい値 1 では、このほかに時間切れの 6 本がある。`cov_branch14_1128`（負荷。前から）と、単独で流すと前後の命令数がほぼ同じ 5 本（docs/bug-ledger.md には載せない）。
+- 新しく時間切れになる `uniprop_*_1125p2` の 8 本は、全文字 × 約 200 式の重いテスト（CRuby は 100 秒で終わらない）。前はすぐエラーで終わっていた。known-hangs の一覧に入れた。
+- ruby/spec（language・core）は、master 171db18 の時の基準より良い file が 59、悪い file は `core/mutex/sleep_spec.rb` だけ（前からの todo）。基準を上げた。regexp・matchdata・string・stringscanner の 262 file では、失敗した例が 792 → 515、全部通る file が 117 → 165。
+
 ## 2026-12-24（rails-1c: autoload・include の hook・ruby2_keywords の前後、正解は CRuby master 97ba7325bc）
 
 関門の `mt-plain` / `mt-jit30`（gates/rails-1c-1.txt、3,514 file、前 = master 171db18、後 = ecb85e2）: PASS は `--jit` 無しで 593,648 → 598,843、`--jit`（しきい値 30）で 592,930 → 598,843。

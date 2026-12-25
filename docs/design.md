@@ -586,7 +586,6 @@ ASTro との比較も可能だが、JISSAN / garuby 自体の設計を ASTro と
 - 捨てた機械語の回収（いまは解放しない。docs/jit.md 4.7）
 - `--jit` を既定で入れるか
 - arm64
-- per-String の encoding と、本物の Regexp engine
 - BASSAN を file に保存する形（要るかどうかから）
 
 ## 16. キャッチコピー

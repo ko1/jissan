@@ -92,7 +92,9 @@ pub enum Op {
     GetConstantFrom(u32, u32, Sym),
     /// (scope, name, value)
     SetConstantIn(u32, Sym, u32),
-    GetGlobal(u32, Sym),
+    /// (destination, name), and `Insn::GetRegexp` and `Insn::GetSpecial` (the number of the literal or the group): one
+    /// variant, as two more cost gcd +0.6 % (`OptSize`).
+    GetGlobal(u32, Global),
     SetGlobal(Sym, u32),
     Raise(u32),
     /// (destination, start and length of the arguments in the function's pool, the last one is
@@ -184,6 +186,14 @@ pub enum Op {
     /// `GARUBY_CHECK_LOCALS=1` (locals.rs): variable `.0` has what is in register `.1` from here on (`u32::MAX`: no object).
     /// `.0 == u32::MAX`: the frame starts, with so many variables.
     Shadow(u32, u32),
+}
+
+/// What `Op::GetGlobal` reads.
+#[derive(Clone, Copy, Debug)]
+pub enum Global {
+    Name(Sym),
+    Regexp(u32),
+    Special(u32),
 }
 
 /// `Op::OptSize`'s bit for `opt_length` in the site operand (sites are below 2^24).
@@ -1670,7 +1680,9 @@ fn op_of(inst: &Insn, tables: &mut Tables, imm: Option<i32>) -> Op {
         Insn::SetMethodAlias(new, old) => Op::SetMethodAlias(new, old),
         Insn::UndefMethod(v) => Op::UndefMethod(v.0),
         Insn::SetConstantIn(scope, name, v) => Op::SetConstantIn(scope.0, name, v.0),
-        Insn::GetGlobal(d, name) => Op::GetGlobal(d.0, name),
+        Insn::GetGlobal(d, name) => Op::GetGlobal(d.0, Global::Name(name)),
+        Insn::GetRegexp(d, i) => Op::GetGlobal(d.0, Global::Regexp(i)),
+        Insn::GetSpecial(d, k) => Op::GetGlobal(d.0, Global::Special(k)),
         Insn::SetGlobal(name, v) => Op::SetGlobal(name, v.0),
         Insn::InvokeBlock(d, args, kw, splat) => Op::InvokeBlock(d.0, args.start, args.len, kw, splat),
         Insn::CheckMatch { dst, target, pattern, kind } => Op::CheckMatch(dst.0, target.0, pattern.0, kind),
@@ -1752,7 +1764,9 @@ impl fmt::Display for Code {
                 Op::UndefMethod(v) => write!(f, "undef_method v{v}")?,
                 Op::SetMethodAlias(new, old) => write!(f, "set_method_alias :{}, :{}", new.name(), old.name())?,
                 Op::SetConstantIn(scope, name, v) => write!(f, "set_constant_in v{scope}, :{}, v{v}", name.name())?,
-                Op::GetGlobal(d, name) => write!(f, "v{d} = get_global :{}", name.name())?,
+                Op::GetGlobal(d, Global::Name(name)) => write!(f, "v{d} = get_global :{}", name.name())?,
+                Op::GetGlobal(d, Global::Regexp(i)) => write!(f, "v{d} = get_regexp regexp{i}")?,
+                Op::GetGlobal(d, Global::Special(k)) => write!(f, "v{d} = get_special {k}")?,
                 Op::SetGlobal(name, v) => write!(f, "set_global :{}, v{v}", name.name())?,
                 Op::InvokeBlock(d, start, len, kw, splat) => write!(f, "v{d} = invoke_block {}pool[{start}..{}]{}", if splat { "*" } else { "" }, start + len, if kw { " keywords" } else { "" })?,
                 Op::CheckMatch(d, t, p, kind) => write!(f, "v{d} = checkmatch v{t}, v{p}, {}, array", kind.name())?,

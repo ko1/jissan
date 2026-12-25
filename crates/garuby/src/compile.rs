@@ -118,6 +118,12 @@ pub struct Unit {
     /// The bytes of the string literals new in this unit (`new_string`, `first_string + i`).
     pub first_string: u32,
     pub strings: Vec<(Vec<u8>, Tag)>,
+    /// Its Regexp literals without interpolations: the source, its encoding, the options.
+    pub regexps: Vec<(Vec<u8>, Tag, u8)>,
+    /// What compiling them warned of: the line, the message, for `$VERBOSE` only?
+    pub warnings: Vec<(u32, String, bool)>,
+    /// It has a Regexp literal or a `/#{x}/o`: each `eval` of the same text has its own.
+    pub once: bool,
     /// Of each `def`'s function: its parameters as `Method#inspect` shows them, and its line.
     pub sigs: HashMap<u32, (String, u32)>,
     /// Of each function but the prelude's: its locals, for `binding` (docs/eval.md 3.1).
@@ -184,13 +190,14 @@ pub struct CompileState {
     nclass_defs: u32,
     nivcs: u32,
     strings: HashMap<(Vec<u8>, u32), u32>,
+    nregexps: u32,
     /// The lowest native stack address the compiler's recursion may reach (0: unchecked); set
     /// by the caller, as a Fiber's stack is much smaller than the main thread's.
     pub native_floor: usize,
 }
 
 impl CompileState {
-    pub fn new(opt: bool) -> Self { CompileState { opt, jit: false, next_func: 0, nsites: 0, nclass_defs: 0, nivcs: 0, strings: HashMap::new(), native_floor: 0 } }
+    pub fn new(opt: bool) -> Self { CompileState { opt, jit: false, next_func: 0, nsites: 0, nclass_defs: 0, nivcs: 0, strings: HashMap::new(), nregexps: 0, native_floor: 0 } }
 }
 
 #[derive(Debug)]
@@ -401,7 +408,7 @@ pub fn refined_copy(st: &mut CompileState, u: &Unit, id: FuncId, file: u32) -> U
     let sites = tables.sites.into_iter().map(|s| s.unwrap_or(unused)).collect();
     let refined = olds.iter().map(|&o| (new_id(o).unwrap(), u.refined.contains(&(o, true)))).collect();
     let main = FuncId(first_func);
-    Unit { file, path: u.path.clone(), main, first_func, funcs, maps, infos, codes, first_site, sites, first_class_def: tables.first_class_def, class_defs: tables.class_defs, first_ivc: tables.first_ivc, nivcs: tables.nivcs, first_string: st.strings.len() as u32, strings: Vec::new(), sigs, scopes, refined }
+    Unit { file, path: u.path.clone(), main, first_func, funcs, maps, infos, codes, first_site, sites, first_class_def: tables.first_class_def, class_defs: tables.class_defs, first_ivc: tables.first_ivc, nivcs: tables.nivcs, first_string: st.strings.len() as u32, strings: Vec::new(), regexps: Vec::new(), warnings: Vec::new(), once: u.once, sigs, scopes, refined }
 }
 
 /// The scopes around the code of an `eval` (docs/eval.md 3.3).
@@ -517,7 +524,7 @@ pub fn compile_eval(st: &mut CompileState, pr: &ParseResult, file: u32, path: &s
 impl<'a> Compiler<'a> {
     fn new(st: &mut CompileState, pr: &'a ParseResult, file: u32) -> Self {
         let first_func = st.next_func;
-        let mut c = Compiler { pr, file, opt: st.opt, refined: false, refined_funcs: Vec::new(), using_in_file: false, dynamic_using: false, first_func, funcs: Vec::new(), ncaches: st.nsites, native_floor: st.native_floor, envs: Vec::new(), for_envs: Vec::new(), strings: std::mem::take(&mut st.strings), new_strings: Vec::new(), enc: Enc::find(pr.encoding.as_bytes()).unwrap_or(Enc::UTF8), method_params: Vec::new(), body_exits: Vec::new(), redo_in_file: false, flip_flop_in_file: false, marks: Vec::new(), begin_in_file: false, pre_targets: HashMap::new(), sigs: HashMap::new(), scopes: HashMap::new(), scope_ids: Vec::new(), eval_top: false, eval_regs: Vec::new(), eval_label: String::new(), eval_zsuper: None, toplevel_binding: false, proc_binding: false, internal: file == PRELUDE };
+        let mut c = Compiler { pr, file, opt: st.opt, refined: false, refined_funcs: Vec::new(), using_in_file: false, dynamic_using: false, first_func, funcs: Vec::new(), ncaches: st.nsites, native_floor: st.native_floor, envs: Vec::new(), for_envs: Vec::new(), strings: std::mem::take(&mut st.strings), new_strings: Vec::new(), first_regexp: st.nregexps, regexps: Vec::new(), warnings: Vec::new(), once: false, enc: Enc::find(pr.encoding.as_bytes()).unwrap_or(Enc::UTF8), method_params: Vec::new(), body_exits: Vec::new(), redo_in_file: false, flip_flop_in_file: false, marks: Vec::new(), begin_in_file: false, pre_targets: HashMap::new(), sigs: HashMap::new(), scopes: HashMap::new(), scope_ids: Vec::new(), eval_top: false, eval_regs: Vec::new(), eval_label: String::new(), eval_zsuper: None, toplevel_binding: false, proc_binding: false, internal: file == PRELUDE };
         // The prelude has no `redo`: looking for it there would cost every run.
         c.redo_in_file = file != PRELUDE && any_redo(&pr.root);
         c.flip_flop_in_file = file != PRELUDE && any_flip_flop(&pr.root);
@@ -558,12 +565,13 @@ impl<'a> Compiler<'a> {
         }).collect();
         st.next_func = first_func + funcs.len() as u32;
         st.nsites = ncaches;
+        st.nregexps += c.regexps.len() as u32;
         st.nclass_defs += tables.class_defs.len() as u32;
         st.nivcs += tables.nivcs;
         // A send in code that nothing reaches was dropped by the builder: its site stays unused.
         let unused = SendSite { mid: Sym(0), args: Default::default(), form: SiteForm::Call, fcall: false, block: SiteBlock::None, splat: false, kw: false };
         let sites = tables.sites.into_iter().map(|s| s.unwrap_or(unused)).collect();
-        Unit { file, path: path.to_string(), main, first_func, funcs, maps, infos, codes, first_site, sites, first_class_def: tables.first_class_def, class_defs: tables.class_defs, first_ivc: tables.first_ivc, nivcs: tables.nivcs, first_string, strings: c.new_strings, sigs: c.sigs, scopes, refined: c.refined_funcs }
+        Unit { file, path: path.to_string(), main, first_func, funcs, maps, infos, codes, first_site, sites, first_class_def: tables.first_class_def, class_defs: tables.class_defs, first_ivc: tables.first_ivc, nivcs: tables.nivcs, first_string, strings: c.new_strings, once: c.once || !c.regexps.is_empty(), regexps: c.regexps, warnings: c.warnings, sigs: c.sigs, scopes, refined: c.refined_funcs }
     }
 }
 
@@ -587,6 +595,10 @@ struct Compiler<'a> {
     /// The index of each string literal of all units so far; those new in this one.
     strings: HashMap<(Vec<u8>, u32), u32>,
     new_strings: Vec<(Vec<u8>, Tag)>,
+    first_regexp: u32,
+    once: bool,
+    warnings: Vec<(u32, String, bool)>,
+    regexps: Vec<(Vec<u8>, Tag, u8)>,
     /// The source's encoding.
     enc: Enc,
     /// The parameters of the method bodies (and other method scopes) around, innermost last:
@@ -1459,15 +1471,83 @@ impl<'a> Compiler<'a> {
         cx.reraise(exc);
     }
 
-    /// A Regexp literal: `Regexp.new(source, flags)`; `Regexp.__dynamic(pieces, flags)` of an Array of the `pieces` of an interpolation (regexp_stub.rs; its programs are cached).
-    fn regexp_new(&mut self, cx: &mut Cx, source: Value, prism_flags: u32, pieces: bool) -> Value {
+    /// A Regexp literal, also the one of `if /re/`.
+    fn regexp(&mut self, cx: &mut Cx<'a>, n: &'a Node) -> Result<Value> {
+        match &n.kind {
+            Kind::RegularExpressionNode { unescaped } | Kind::MatchLastLineNode { unescaped } => {
+                self.regexp_lit(cx, n, unescaped)
+            }
+            // `/#{x}/o`: made once, then a hidden global has it.
+            Kind::InterpolatedRegularExpressionNode { parts } | Kind::InterpolatedMatchLastLineNode { parts } if n.flags & pa::REGULAR_EXPRESSION_FLAGS_ONCE != 0 => {
+                self.once = true;
+                let name = intern(&format!("$re_once#{}_{}", self.file, n.loc.start));
+                let done = cx.ins(|d| Insn::GetGlobal(d, name));
+                let (make, join) = (cx.b.new_block(), cx.b.new_block());
+                cx.b.branch(done, join, make);
+                cx.b.seal(make);
+                cx.b.switch_to(make);
+                let r = self.interpolated_regexp(cx, parts, n.flags)?;
+                cx.push(Insn::SetGlobal(name, r));
+                cx.b.jump(join);
+                cx.b.seal(join);
+                cx.b.switch_to(join);
+                Ok(cx.ins(|d| Insn::GetGlobal(d, name)))
+            }
+            Kind::InterpolatedRegularExpressionNode { parts } | Kind::InterpolatedMatchLastLineNode { parts } => self.interpolated_regexp(cx, parts, n.flags),
+            k => self.unsupported(n, pa::kind_name(k)),
+        }
+    }
+
+    /// A Regexp literal without interpolations: checked here, made when it is first evaluated.
+    fn regexp_lit(&mut self, cx: &mut Cx, n: &Node, src: &[u8]) -> Result<Value> {
+        let enc = self.regexp_enc(n.flags);
+        let tag = Tag::new(enc, enc.scan(src));
+        let flags = Self::regexp_flags(n.flags);
+        let line = self.pr.line_of(n.loc.start);
+        match crate::regexp::check_literal(src, tag, flags) {
+            Ok(w) => self.warnings.extend(w.into_iter().map(|(m, verbose)| (line, m, verbose))),
+            Err(msg) => return Err(CompileError { too_deep: false, syntax: true, line, msg }),
+        }
+        self.regexps.push((src.to_vec(), tag, flags));
+        let i = self.first_regexp as usize + self.regexps.len() - 1;
+        Ok(cx.ins(|d| Insn::GetRegexp(d, i as u32)))
+    }
+
+    fn interpolated_regexp(&mut self, cx: &mut Cx<'a>, parts: &'a [Node], flags: u32) -> Result<Value> {
+        let (mut vals, mut lits, mut enc) = (Vec::with_capacity(parts.len()), vec![Vec::new()], None);
+        self.interpolation_parts(cx, parts, &mut vals, &mut lits, &mut enc, true)?;
+        // The pieces apart: each is looked at in its own encoding (`rb_reg_preprocess_dregexp`).
+        let own = if vals.len() == 1 && lits.iter().all(Vec::is_empty) { None } else { Some(self.regexp_enc(flags)) };
+        let mut pieces = Vec::with_capacity(vals.len() + lits.len() + 1);
+        // (`/#{x}/u`: the encoding is that of the first piece)
+        let asked = pa::REGULAR_EXPRESSION_FLAGS_UTF_8 | pa::REGULAR_EXPRESSION_FLAGS_EUC_JP | pa::REGULAR_EXPRESSION_FLAGS_WINDOWS_31J;
+        if flags & asked != 0 && lits[0].is_empty() {
+            pieces.push(self.string_lit(cx, b"", self.regexp_enc(flags), true));
+        }
+        for (i, l) in lits.iter().enumerate() {
+            if !l.is_empty() {
+                pieces.push(self.string_lit(cx, l, enc.or(own).unwrap_or(self.enc), true));
+            }
+            pieces.extend(vals.get(i));
+        }
+        let list = cx.b.list(&pieces);
+        let s = cx.ins(|d| Insn::NewArray(d, list));
+        Ok(self.regexp_new(cx, s, flags))
+    }
+
+    /// `Regexp.__dynamic(pieces, flags)` of an Array of the pieces of an interpolation (regexp/mod.rs; its programs are cached).
+    fn regexp_new(&mut self, cx: &mut Cx, pieces: Value, prism_flags: u32) -> Value {
+        let flags = cx.lit(V::fixnum(Self::regexp_flags(prism_flags) as i64).unwrap());
+        let class = cx.lit(V::class(ClassId::REGEXP));
+        self.send_fc(cx, class, intern("__dynamic"), &[pieces, flags], true)
+    }
+
+    fn regexp_flags(prism_flags: u32) -> u8 {
         // prism's IGNORE_CASE 4, EXTENDED 8, MULTI_LINE 16 are Ruby's 1, 2, 4; a `u`, `e` or `s`
         // is FIXEDENCODING (16), an `n` NOENCODING (32).
         let fixed = pa::REGULAR_EXPRESSION_FLAGS_UTF_8 | pa::REGULAR_EXPRESSION_FLAGS_EUC_JP | pa::REGULAR_EXPRESSION_FLAGS_WINDOWS_31J;
         let enc = if prism_flags & fixed != 0 { 16 } else if prism_flags & pa::REGULAR_EXPRESSION_FLAGS_ASCII_8BIT != 0 { 32 } else { 0 };
-        let flags = cx.lit(V::fixnum(i64::from(prism_flags >> 2 & 7) | enc).unwrap());
-        let class = cx.lit(V::class(ClassId::REGEXP));
-        self.send_fc(cx, class, intern(if pieces { "__dynamic" } else { "new" }), &[source, flags], pieces)
+        (prism_flags >> 2 & 7) as u8 | enc
     }
 
     /// The encoding of a Regexp literal's source.
@@ -2084,27 +2164,16 @@ impl<'a> Compiler<'a> {
                 let s = self.interpolation(cx, parts)?;
                 Ok(self.send_fc(cx, cx.self_v, intern("`"), &[s], true))
             }
-            Kind::RegularExpressionNode { unescaped } => {
-                let s = self.string_lit(cx, unescaped, self.regexp_enc(n.flags), false);
-                Ok(self.regexp_new(cx, s, n.flags, false))
+            Kind::RegularExpressionNode { .. } | Kind::InterpolatedRegularExpressionNode { .. } => self.regexp(cx, n),
+            // `if /re/` is `/re/ =~ $_`
+            Kind::MatchLastLineNode { .. } | Kind::InterpolatedMatchLastLineNode { .. } => {
+                let re = self.regexp(cx, n)?;
+                let line = cx.ins(|d| Insn::GetGlobal(d, intern("$_")));
+                Ok(self.send(cx, re, intern("=~"), &[line], false, false, BlockArg::None))
             }
-            Kind::InterpolatedRegularExpressionNode { parts } => {
-                let (mut vals, mut lits, mut enc) = (Vec::with_capacity(parts.len()), vec![Vec::new()], None);
-                self.interpolation_parts(cx, parts, &mut vals, &mut lits, &mut enc, true)?;
-                // The pieces apart: each is looked at in its own encoding (`rb_reg_preprocess_dregexp`).
-                let own = if vals.len() == 1 && lits.iter().all(Vec::is_empty) { None } else { Some(self.regexp_enc(n.flags)) };
-                let mut pieces = Vec::with_capacity(vals.len() + lits.len());
-                for (i, l) in lits.iter().enumerate() {
-                    if !l.is_empty() {
-                        pieces.push(self.string_lit(cx, l, enc.or(own).unwrap_or(self.enc), true));
-                    }
-                    pieces.extend(vals.get(i));
-                }
-                let list = cx.b.list(&pieces);
-                let s = cx.ins(|d| Insn::NewArray(d, list));
-                Ok(self.regexp_new(cx, s, n.flags, true))
-            }
-            Kind::NumberedReferenceReadNode { number } => Ok(cx.ins(|d| Insn::GetGlobal(d, intern(&format!("${number}"))))),
+            // (a number too large for prism is 0)
+            Kind::NumberedReferenceReadNode { number: 0 } => Ok(cx.nil()),
+            Kind::NumberedReferenceReadNode { number } => Ok(cx.ins(|d| Insn::GetSpecial(d, *number))),
             Kind::BackReferenceReadNode { name } => {
                 let name = intern(self.name(*name));
                 Ok(cx.ins(|d| Insn::GetGlobal(d, name)))

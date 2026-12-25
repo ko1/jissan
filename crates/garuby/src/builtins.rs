@@ -6,7 +6,7 @@ use crate::enc::{CR_ASCII, CR_BROKEN, CR_UNKNOWN, CR_VALID, Enc, RAW, Str, Tag};
 use crate::vm_str::Builder;
 use crate::hash::RHash;
 use crate::heap::{ExceptionData, Kind as HeapKind};
-use crate::regexp_stub::RegexpData;
+use crate::regexp::RegexpData;
 use crate::insn::{APPEND_FEATURES, BinaryOp, EXTEND_OBJECT, METHOD_REMOVED, PREPEND_FEATURES, Sym, intern};
 use crate::value::{ClassId, Kind, Value, symbol_inspect};
 use crate::vm::{Args, Builtin, DefaultVisibility, Method, NO_BLOCK, NO_CLASS, Result, Visibility, Vm, err, err_named};
@@ -27,8 +27,8 @@ pub fn define(vm: &mut Vm) {
     crate::strings::define(vm);
     crate::binding::define(vm);
     errno_classes(vm);
-    crate::regexp_stub::define(vm);
-    crate::regexp_stub::define_sub(vm);
+    crate::regexp::define(vm);
+    crate::regexp::define_sub(vm);
     kernel(vm);
     classes(vm);
     integer(vm);
@@ -1175,7 +1175,9 @@ fn alloc_kind(vm: &Vm, c: ClassId) -> Option<HeapKind> {
         HeapKind::Hash
     } else if vm.subclass_of(b, crate::io::class_named(vm, "IO")) {
         HeapKind::Io
-    } else if [ClassId::INTEGER, ClassId::FLOAT, ClassId::SYMBOL, ClassId::NIL_CLASS, ClassId::TRUE_CLASS, ClassId::FALSE_CLASS, ClassId::CLASS, ClassId::MODULE, ClassId::RANGE, ClassId::METHOD, ClassId::UNBOUND_METHOD, ClassId::MATCH_DATA, ClassId::PROC, ClassId::REGEXP].iter().any(|&k| vm.subclass_of(b, k)) {
+    } else if vm.subclass_of(b, ClassId::REGEXP) {
+        HeapKind::Regexp
+    } else if [ClassId::INTEGER, ClassId::FLOAT, ClassId::SYMBOL, ClassId::NIL_CLASS, ClassId::TRUE_CLASS, ClassId::FALSE_CLASS, ClassId::CLASS, ClassId::MODULE, ClassId::RANGE, ClassId::METHOD, ClassId::UNBOUND_METHOD, ClassId::MATCH_DATA, ClassId::PROC].iter().any(|&k| vm.subclass_of(b, k)) {
         return None;
     } else {
         HeapKind::Plain
@@ -1221,6 +1223,7 @@ fn new_of_kind(vm: &mut Vm, c: ClassId, kind: HeapKind) -> Value {
         HeapKind::Array => vm.new_array_of(c, Vec::new()),
         HeapKind::Hash => vm.new_external(c, RHash::default()),
         HeapKind::Io => vm.new_external(c, crate::io::IoData::default()),
+        HeapKind::Regexp => crate::regexp::allocate(vm, c),
         HeapKind::Plain => vm.new_object(c),
         _ => unreachable!("alloc_kind gives no {kind:?}"),
     }
@@ -1236,7 +1239,7 @@ pub(crate) fn class_allocate(vm: &mut Vm, a: Args) -> Result {
         return crate::cext::allocate(vm, c, a.top());
     }
     // These have an allocator in CRuby, but need a payload that garuby does not make without arguments.
-    if [ClassId::CLASS, ClassId::RANGE, ClassId::REGEXP, ClassId::FIBER].iter().any(|&b| vm.subclass_of(c, b)) {
+    if [ClassId::CLASS, ClassId::RANGE, ClassId::FIBER].iter().any(|&b| vm.subclass_of(c, b)) {
         return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("{}.allocate is not implemented", vm.class_name(c)));
     }
     // Binding: `vm.binding_class` is OBJECT until its first `binding` call.
@@ -1557,7 +1560,10 @@ fn dup_with(vm: &mut Vm, a: Args, hook: Option<Sym>) -> Result {
         }
         HeapKind::Io => vm.new_external(class, crate::io::IoData::default()),
         HeapKind::Data if crate::cext::alloc_func(vm, class).is_some_and(|f| f != 0) => crate::cext::allocate(vm, class, a.top())?,
-        _ => return err(ClassId::TYPE_ERROR, format!("can't dup {}", vm.class_name(class))),
+        _ => match crate::regexp::dup(vm, r, class) {
+            Some(c) => c,
+            None => return err(ClassId::TYPE_ERROR, format!("can't dup {}", vm.class_name(class))),
+        },
     };
     vm.heap.copy_slots(vm.recv(&a), copy);
     let copy = match hook {
@@ -2020,7 +2026,7 @@ fn string_aref(vm: &mut Vm, a: Args) -> Result {
     };
     if vm.heap.external::<RegexpData>(i).is_some() {
         // Regexp#match sets `$~`; the capture is a number or a name, as MatchData#[].
-        let m = vm.send(i, intern("match"), &[vm.recv(&a)], a.top())?;
+        let m = vm.send(i, intern("__match"), &[vm.recv(&a)], a.top())?;
         if m == Value::NIL {
             return Ok(m);
         }

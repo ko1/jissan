@@ -493,6 +493,10 @@ pub enum Insn {
     SetConstantIn(Value, Sym, Value),
     /// The value of the global variable `name` (nil if it was never set).
     GetGlobal(Value, Sym),
+    /// The Regexp literal of that number: the same object each time (made at the first).
+    GetRegexp(Value, u32),
+    /// `$1` and on: that group of the last match (YARV's `getspecial`).
+    GetSpecial(Value, u32),
     SetGlobal(Sym, Value),
     /// Raises an exception object (or a new instance of an exception class).
     Raise(Value),
@@ -516,7 +520,7 @@ impl Insn {
 impl Inst for Insn {
     fn def(&self) -> Option<Value> {
         match *self {
-            Lit(d, _) | Binary { dst: d, .. } | Not { dst: d, .. } | Send { dst: d, .. } | DefineClass { dst: d, .. } | GetConstant(d, _) | GetGlobal(d, _) => Some(d),
+            Lit(d, _) | Binary { dst: d, .. } | Not { dst: d, .. } | Send { dst: d, .. } | DefineClass { dst: d, .. } | GetConstant(d, _) | GetGlobal(d, _) | GetRegexp(d, _) | GetSpecial(d, _) => Some(d),
             GetConstantFrom(d, ..) | SingletonClass { dst: d, .. } => Some(d),
             InvokeBlock(d, ..) | BlockGiven { dst: d, .. } | Size { dst: d, .. } | Defined { dst: d, .. } | GetLocal(d, ..) | ArgumentMissing(d, _) | Super { dst: d, .. } | CheckMatch { dst: d, .. } => Some(d),
             NewEnv(d, ..) | OuterEnv(d) | BlockProc(d) | NewLambda(d, ..) => Some(d),
@@ -527,7 +531,7 @@ impl Inst for Insn {
     }
     fn def_mut(&mut self) -> Option<&mut Value> {
         match self {
-            Lit(d, _) | Binary { dst: d, .. } | Not { dst: d, .. } | Send { dst: d, .. } | DefineClass { dst: d, .. } | GetConstant(d, _) | GetGlobal(d, _) => Some(d),
+            Lit(d, _) | Binary { dst: d, .. } | Not { dst: d, .. } | Send { dst: d, .. } | DefineClass { dst: d, .. } | GetConstant(d, _) | GetGlobal(d, _) | GetRegexp(d, _) | GetSpecial(d, _) => Some(d),
             GetConstantFrom(d, ..) | SingletonClass { dst: d, .. } => Some(d),
             InvokeBlock(d, ..) | BlockGiven { dst: d, .. } | Size { dst: d, .. } | Defined { dst: d, .. } | GetLocal(d, ..) | ArgumentMissing(d, _) | Super { dst: d, .. } | CheckMatch { dst: d, .. } => Some(d),
             NewEnv(d, ..) | OuterEnv(d) | BlockProc(d) | NewLambda(d, ..) => Some(d),
@@ -577,7 +581,7 @@ impl Inst for Insn {
             Not { recv: v, .. } | BlockGiven { recv: v, .. } | Size { recv: v, .. } | Defined { recv: v, .. } | DefineSingletonMethod { obj: v, .. } | SetConstant(_, v) | SetGlobal(_, v) | Raise(v) | UndefMethod(v) => f(v),
             Break(v) | NonlocalReturn(v) | ArgumentMissing(_, v) | ToS(_, v) | ToSRefined(_, v) | Intern(_, v) | SetInstanceVariable(_, v) | SetClassVariable(_, v) => f(v),
             SplatArray(_, v) | ToArray(_, v) | ArrayElement(_, v, _) | ArrayRest(_, v, ..) | ArrayPost(_, v, ..) => f(v),
-            Lit(..) | DefineMethod { .. } | SetMethodAlias(..) | GetConstant(..) | GetGlobal(..) | InvokeBlock(..) | Super { .. } | OuterEnv(_) | BlockProc(_) | CheckInts(_) => {}
+            Lit(..) | DefineMethod { .. } | SetMethodAlias(..) | GetConstant(..) | GetGlobal(..) | GetRegexp(..) | GetSpecial(..) | InvokeBlock(..) | Super { .. } | OuterEnv(_) | BlockProc(_) | CheckInts(_) => {}
             NewString(..) | ConcatStrings(..) | GetInstanceVariable(..) | GetClassVariable(..) | NewArray(..) | NewHash(..) => {}
         }
     }
@@ -664,6 +668,8 @@ impl Inst for Insn {
             SetMethodAlias(new, old) => write!(f, "set_method_alias :{}, :{}", new.name(), old.name()),
             SetConstantIn(scope, name, v) => write!(f, "set_constant_in {scope}, :{}, {v}", name.name()),
             GetGlobal(d, name) => write!(f, "{d} = get_global :{}", name.name()),
+            GetRegexp(d, i) => write!(f, "{d} = get_regexp regexp{i}"),
+            GetSpecial(d, k) => write!(f, "{d} = get_special {k}"),
             SetGlobal(name, v) => write!(f, "set_global :{}, {v}", name.name()),
             Raise(v) => write!(f, "raise {v}"),
             CheckInts(_) => write!(f, "check_ints"),

@@ -119,11 +119,12 @@ is listed below.
 Strings have an encoding ([docs/encoding.md](docs/encoding.md)): all of CRuby's by name, conversion
 between UTF-8/16/32, US-ASCII, BINARY, ISO-8859-1 and Windows-1252 only.
 
+Regular expressions are all of Onigmo's Ruby syntax, by an engine of our own ([docs/regexp.md](docs/regexp.md)).
+
 Not there: `Encoding::Converter` and the other conversions (EUC-JP, Shift_JIS, ...),
 Thread (beyond a stub), Ractor, Marshal, `ObjectSpace.each_object`, `TracePoint`, C
 extensions but those built for garuby (docs/cext.md: `cext/build-ext.sh` has `json`, `racc`,
-`digest`, `date`, `psych`, `openssl`, `bigdecimal`, `sqlite3` and the `escape`s so far).  The Regexp engine is a stand-in (no look-behind,
-for one).  Builtins are added only as needed; what is known to be missing or different is in
+`digest`, `date`, `psych`, `openssl`, `bigdecimal`, `sqlite3` and the `escape`s so far).  Builtins are added only as needed; what is known to be missing or different is in
 [docs/todo.md](docs/todo.md).
 
 ## Tests
