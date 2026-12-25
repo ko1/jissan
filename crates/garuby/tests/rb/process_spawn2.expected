@@ -7,8 +7,6 @@ Errno::ENOENT
 7: Errno::ENOENT; file ""
 8: Errno::ENOENT; file ""
 9: Errno::ENOENT; file ""
-false
-3
 ArgumentError
 "important"
 true

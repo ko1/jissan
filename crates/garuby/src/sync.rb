@@ -5,7 +5,21 @@ class ClosedQueueError < StopIteration; end
 
 class Thread; end
 class Thread::Mutex
-  def sleep(*args) = Kernel.sleep(*args)
+  # (nothing wakes it before its time: nil)
+  def sleep(secs = nil)
+    unless secs.nil?
+      raise TypeError, "can't convert #{secs.class} into time interval" unless secs.is_a?(Numeric)
+      raise ArgumentError, "time interval must not be negative" if secs < 0
+    end
+    unlock
+    begin
+      Kernel.sleep(*secs)
+      nil
+    ensure
+      lock
+    end
+  end
+
   def initialize
     @owner = nil
   end

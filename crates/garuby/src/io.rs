@@ -60,6 +60,8 @@ pub struct IoData {
     cpos: usize,
     /// What the byte order mark said (of UTF-16, UTF-32).
     order: Option<Enc>,
+    /// The text of an internal encoding UTF-16 or UTF-32 has its byte order mark (it is big endian).
+    marked: bool,
     wbuf: Vec<u8>,
     pub lineno: i64,
     pub path: Option<Vec<u8>>,
@@ -73,7 +75,7 @@ pub struct IoData {
 
 impl Default for IoData {
     fn default() -> Self {
-        IoData { fd: -1, wfd: -1, mode: 0, rbuf: Vec::new(), rpos: 0, cbuf: Vec::new(), cpos: 0, order: None, wbuf: Vec::new(), lineno: 0, path: None, pid: 0, ext: None, int: None, timeout: None }
+        IoData { fd: -1, wfd: -1, mode: 0, rbuf: Vec::new(), rpos: 0, cbuf: Vec::new(), cpos: 0, order: None, marked: false, wbuf: Vec::new(), lineno: 0, path: None, pid: 0, ext: None, int: None, timeout: None }
     }
 }
 
@@ -186,6 +188,7 @@ impl IoData {
         self.cbuf.clear();
         self.cpos = 0;
         self.order = None;
+        self.marked = false;
     }
 
     /// Its characters are not the bytes that are read (CRuby's NEED_READCONV).
@@ -421,8 +424,8 @@ impl Vm<'_> {
         }
     }
 
-    /// Writes `buf` without the IO's buffer (which is empty): all of it.
-    fn io_write_through(&mut self, s: At, mut buf: Vec<u8>, func: &str, top: usize) -> Result<()> {
+    /// Writes `buf` without the IO's buffer (which is empty): all of it, or what one write(2) takes.
+    fn io_write_through(&mut self, s: At, mut buf: Vec<u8>, once: bool, func: &str, top: usize) -> Result<usize> {
         let mut at = 0;
         while at < buf.len() {
             let d = self.io(s, WRITABLE)?;
@@ -433,12 +436,18 @@ impl Vm<'_> {
             buf = b;
             match r {
                 Ok(n) => at += n,
-                Err(sys::EINTR) => self.io_ints(s, top)?,
+                Err(sys::EINTR) => {
+                    self.io_ints(s, top)?;
+                    continue;
+                }
                 Err(ETIMEDOUT) => return self.io_timed_out(top),
                 Err(e) => return call_error(self, s, e, func),
             }
+            if once {
+                break;
+            }
         }
-        Ok(())
+        Ok(at)
     }
 
     /// Writes `bytes`, as CRuby's io_binwrite: into the buffer, if they fit.
@@ -475,7 +484,8 @@ impl Vm<'_> {
         // (on the stack until here; the operation owns what it writes)
         let bytes = bytes.to_vec();
         self.io_flush(s, top)?;
-        self.io_write_through(s, bytes, "rb_sys_fail_on_write", top)
+        self.io_write_through(s, bytes, false, "rb_sys_fail_on_write", top)?;
+        Ok(())
     }
 
     /// Writes `v.to_s`, in the IO's external encoding: the bytes written.
@@ -626,12 +636,14 @@ impl Vm<'_> {
                 }
             }
             let had = d.cbuf.len();
-            match d.convert(from, to, until, end) {
+            let marked = d.marked;
+            let big = (to.dummy() && to != from).then(|| big_endian(to)).flatten();
+            match d.convert(from, big.unwrap_or(to), until, end, big.is_some()) {
                 _ if d.cbuf.len() > had => return Ok(true),
-                One::Bad(n) => return self.io_bad_text(s, from, to, n, top),
+                One::Bad(n) => return self.io_bad_text(s, from, big.filter(|_| marked).unwrap_or(to), n, top),
                 One::Cut if end => {
                     let n = self.io(s, READABLE)?.unread();
-                    return self.io_bad_text(s, from, to, n, top);
+                    return self.io_bad_text(s, from, big.filter(|_| marked).unwrap_or(to), n, top);
                 }
                 _ if end => return Ok(false),
                 _ => end = self.io_fill(s, BUF, "io_fillbuf", top)? == 0,
@@ -661,7 +673,9 @@ impl Vm<'_> {
         let b = self.new_str(b, from);
         let b = self.io_encode(s, b, to, top)?;
         let b = self.string_bytes(b).unwrap_or(&[]).to_vec();
-        self.io(s, READABLE)?.cbuf.extend_from_slice(&b);
+        let d = self.io(s, READABLE)?;
+        d.cbuf.extend_from_slice(&b);
+        d.marked = true;
         Ok(true)
     }
 
@@ -882,7 +896,7 @@ enum Until {
 
 impl IoData {
     /// Converts unread bytes to text: why it stopped (`Char`: `until`, or no byte is left).  `end`: no more will come.
-    fn convert(&mut self, from: Enc, to: Enc, until: Until, end: bool) -> One {
+    fn convert(&mut self, from: Enc, to: Enc, until: Until, end: bool, mark: bool) -> One {
         let universal = self.is(UNIVERSAL);
         let nl = unit(from, b'\n');
         let raw = &self.rbuf[self.rpos..];
@@ -898,9 +912,18 @@ impl IoData {
                 self.cbuf.extend_from_slice(&raw[i..i + n]);
                 n
             } else {
+                if mark && !self.marked {
+                    self.cbuf.extend_from_slice(if to.min_len() == 2 { b"\xFE\xFF" } else { b"\0\0\xFE\xFF" });
+                }
                 match crate::encoding::convert_one(from, to, &raw[i..], &mut self.cbuf) {
-                    One::Char(n) => n,
-                    why => break why,
+                    One::Char(n) => {
+                        self.marked = true;
+                        n
+                    }
+                    why => {
+                        self.cbuf.truncate(at);
+                        break why;
+                    }
                 }
             };
             // "\r\n" and "\r" are "\n"
@@ -926,6 +949,15 @@ impl IoData {
             self.rpos = 0;
         }
         why
+    }
+}
+
+/// What UTF-16 and UTF-32 are written in, after a byte order mark.
+fn big_endian(e: Enc) -> Option<Enc> {
+    match e.name() {
+        "UTF-16" => Enc::find(b"UTF-16BE"),
+        "UTF-32" => Enc::find(b"UTF-32BE"),
+        _ => None,
     }
 }
 
@@ -1024,6 +1056,16 @@ pub fn define_helpers(vm: &mut Vm) {
     vm.def_private(k, "__io_ask", 2, |vm, a| {
         let name = vm.name_arg(&a, 1)?.name().to_string();
         Ok(crate::builtins::check_funcall_arg(vm, &a, 0, &name, |_| [])?.unwrap_or(Value::FALSE))
+    });
+    vm.def_private(k, "__io_has", 2, |vm, a| {
+        let c = vm.class_of(vm.arg(&a, 0));
+        let ask = intern("respond_to?");
+        if vm.lookup(c, ask).is_none() {
+            let name = vm.name_arg(&a, 1)?;
+            return Ok(Value::bool(vm.lookup(c, name).is_some()));
+        }
+        let r = vm.send(vm.arg(&a, 0), ask, &[vm.arg(&a, 1), Value::TRUE], a.top())?;
+        Ok(Value::bool(r.truthy()))
     });
     vm.def_private(k, "__io_class_of", 1, |vm, a| {
         let n = crate::builtins::operand_name(vm, vm.arg(&a, 0));
@@ -1253,16 +1295,16 @@ pub fn define_helpers(vm: &mut Vm) {
         let b = d.take(k);
         Ok(vm.new_str(b, Enc::BINARY))
     });
-    // __io_write_some(io, string, wait): past the buffer.  All of it (`syswrite`, which does not write out what the buffer
-    // has: `[the bytes, it had something]`), or one write(2) after that: false if it would wait.
+    // __io_write_some(io, string, wait): past the buffer, by one write(2).  `syswrite` waits, and does not write
+    // out what the buffer has; the other does, and gives false if it would wait.
     vm.def_private(k, "__io_write_some", 3, |vm, a| {
         let s = a.at(0);
         let b = vm.bytes_arg(&a, 1)?;
         vm.io_writes(s)?;
         if vm.arg(&a, 2).truthy() {
-            let n = b.len();
-            vm.io_write_through(s, b, "rb_io_syswrite", a.top())?;
-            return Ok(fix(n as i64));
+            // (a blocking descriptor's write(2) takes all, though we give it pieces)
+            let once = !vm.io(s, WRITABLE)?.is(ASK);
+            return Ok(fix(vm.io_write_through(s, b, once, "rb_io_syswrite", a.top())? as i64));
         }
         vm.io_flush(s, a.top())?;
         let d = vm.io(s, WRITABLE)?;

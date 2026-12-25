@@ -33,3 +33,36 @@ puts "2"
 
 # how an enumerator shows its keywords
 p 1.to_enum(:x, {a: 1}), 1.to_enum(:x, 2, a: 1, "b" => 2), 1.to_enum(:x, 2, a: 1, b: "s"), 1.to_enum(:x, {}), 1.to_enum(:x, {1 => 2}), 1.to_enum(:x, {a: 1}, 3), 1.to_enum(:x, "a?": 1)
+
+# a Delegator (a BasicObject that has `respond_to?`) is what it stands for
+require "tempfile"
+require "rbconfig"
+require "delegate"
+Tempfile.create("x") { |f| p f.class }
+t = Tempfile.new("x")
+File.write("/dev/null", "")
+IO.copy_stream(File.open(__FILE__), t, 10)
+p File.read(t.path), File.size(t), File.file?(t), IO.select(nil, [t], nil, 0)&.at(1)&.size, File.open(t) { |f| f.read(3) }, File.identical?(t, t.path)
+t.close!
+
+# text in UTF-16 and UTF-32: one byte order mark, and characters are not cut
+require "tmpdir"
+Dir.mktmpdir do |dir|
+  $VERBOSE = nil
+  f = "#{dir}/lines"
+  File.write(f, "Voici la ligne une.\nQui è la linea due.\n\n\nAquí estáあ\n")
+  %w[UTF-16 UTF-32 UTF-16LE].each do |e|
+    p IO.readlines(f, external_encoding: "UTF-8", internal_encoding: e).map(&:b)
+    p File.open(f, "r:UTF-8:#{e}") { |io| [io.getc.b, io.getc.b, io.gets("e".encode(e)).b, io.read.b.size, (io.rewind; io.read(3)), (io.rewind; io.getc.b)] }
+    p File.read("/dev/null", external_encoding: "UTF-8", internal_encoding: e).b
+  end
+  # a copy gives what has come at once, not when its input ends
+  r, w = IO.pipe
+  r2, w2 = IO.pipe
+  pid = spawn(RbConfig.ruby, "-e", "IO.copy_stream(STDIN, STDOUT)", in: r, out: w2, w => :close, r2 => :close)
+  w.write "bar"
+  p IO.select([r2], nil, nil, 30)&.size, r2.read(3)
+  w.close
+  Process.wait(pid)
+  p $?.exitstatus
+end

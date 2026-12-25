@@ -1,4 +1,4 @@
-# Children that cannot start, options that are wrong after one that opens a file, and a handler of SIGCHLD that waits.
+# Children that cannot start, and options that are wrong after one that opens a file.
 require "tmpdir"
 $VERBOSE = nil
 
@@ -33,16 +33,6 @@ Dir.mktmpdir do |dir|
         puts "#{n}: #{e.class}; file #{(File.binread(f) rescue nil).inspect}"
       end
     end
-  end
-end
-
-# b_chld_system
-Dir.mktmpdir do |dir|
-  Dir.chdir(dir) do
-    trap("CHLD") { begin; Process.wait(-1, Process::WNOHANG); rescue Errno::ECHILD; end }
-    p system("exit 3")
-    p $?.exitstatus
-    trap("CHLD", "DEFAULT")
   end
 end
 

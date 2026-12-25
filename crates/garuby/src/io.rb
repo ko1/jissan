@@ -195,8 +195,8 @@ class IO
 
   def self.__mode(mode, perm, opts) = Mode__.new(mode, perm, opts)
 
-  # (a BasicObject has no `respond_to?`)
-  def self.__has?(x, name) = Kernel === x && x.respond_to?(name, true)
+  # `x.respond_to?(name, true)`, also of a BasicObject, which may have it (a Delegator: Tempfile) or not.
+  def self.__has?(x, name) = __io_has(x, name)
 
   def self.__name(x) = __io_class_of(x)
 
@@ -433,9 +433,10 @@ class IO
       end
       break if b.nil? || b.empty?
       k = d.write(b)
+      d.flush if IO === d # (the other end may wait for these bytes before it writes more)
       total += IO === d ? b.bytesize : IO.__int(k)
     end
-    d.flush if IO === d && d.respond_to?(:flush)
+    d.flush if IO === d
     total
   end
   private_class_method :__copy, :__copy_end, :__writing, :__reading, :__check_lines, :__check_span

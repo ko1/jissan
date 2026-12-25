@@ -1112,3 +1112,11 @@ fn a_closed_stdout_ends_quietly() {
     let src = "begin; 50_000.times { |i| puts \"line#{i}\" }; rescue Errno::EPIPE; $stderr.puts $!.message; exit 7; end";
     assert_eq!(run(src), (None, Some(7), "Broken pipe @ rb_sys_fail_on_write - <STDOUT>\n".to_string()));
 }
+
+/// The status of `system` is the child's, also when a handler of SIGCHLD waits for children.  (In CRuby the handler is now and
+/// then first, and `system` says true: so this is no program of tests/rb.)
+#[test]
+fn system_waits_before_the_handlers() {
+    let (out, err, ok) = garuby_env(&["-e", "trap('CHLD') { begin; Process.wait(-1, Process::WNOHANG); rescue Errno::ECHILD; end }; r = Array.new(30) { [system('exit 3'), $?.exitstatus] }; p r.uniq"], &[]);
+    assert!(ok && out == "[[false, 3]]\n", "{out}{err}");
+}
