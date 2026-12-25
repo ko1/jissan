@@ -133,6 +133,11 @@ fn read(file: &str, src: &str, defs: &mut Defs) {
                     defs.put(&meta, n, "Public");
                 }
             }
+            ("private_class_method" | "public_class_method", names) => {
+                for n in symbols(names) {
+                    defs.put(&meta, n, if word.starts_with("private") { "Private" } else { "Public" });
+                }
+            }
             ("alias", names) => {
                 let (new, old) = names.split_once(' ').unwrap_or_else(|| panic!("{}", at()));
                 defs.put(&b.class, new, of(defs, old).unwrap_or("Public"));
