@@ -5598,8 +5598,8 @@ impl<'p> Vm<'p> {
         let h = if matches!(to, Some(Method::Func(id, ..)) if self.r2k_funcs.contains(&id.0)) { h } else { self.keyword_hash(h, false) };
         self.ec.sp = outer;
         self.ec.regs[top + n] = h;
-        // (CRuby: to a method with `**nil` it stays a positional Hash)
-        let nokey = matches!(to, Some(Method::Func(id, ..)) if self.infos[id.0 as usize].nokey);
+        // (CRuby: to a method with `**nil` it stays a positional Hash, but with `*rest` it is the error of keywords)
+        let nokey = matches!(to, Some(Method::Func(id, ..)) if self.infos[id.0 as usize].nokey && !self.codes[id.0 as usize].rest);
         Ok(Args { at: top, argc: n, blk, kw: !nokey })
     }
 

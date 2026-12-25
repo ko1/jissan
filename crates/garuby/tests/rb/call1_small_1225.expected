@@ -41,3 +41,11 @@ true
 1
 nil
 2
+{k: 5}
+[1, {k: 5}]
+[ArgumentError, "no keywords accepted"]
+[ArgumentError, "no keywords accepted"]
+[ArgumentError, "no keywords accepted"]
+[ArgumentError, "no keywords accepted"]
+[ArgumentError, "no keywords accepted"]
+{k: 5}

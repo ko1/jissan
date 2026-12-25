@@ -40,3 +40,12 @@ class K; def hash = 7; def eql?(o) = true; end
 p({ ks[0] => 1 }[ks[1]], [ks[0], ks[1]].uniq.size)
 class K; remove_method :hash; remove_method :eql?; end
 p({ ks[0] => 1 }[ks[1]], [ks[0], ks[1]].uniq.size)
+
+# a marked Hash to `**nil`: positional, but with `*rest` keywords
+def nk1(a, **nil) = a
+def nk2(a, b = 0, **nil) = [a, b]
+def nk3(*a, **nil) = a
+def nk4(*a, z, **nil) = [a, z]
+def nkt = (yield rescue [$!.class, $!.message])
+nkm = [Hash.ruby2_keywords_hash({k: 5})]
+p nkt { nk1(*nkm) }, nkt { nk2(1, *nkm) }, nkt { nk3(*nkm) }, nkt { nk3(0, *nkm) }, nkt { nk4(*nkm) }, nkt { nk4(1, *nkm) }, nkt { send(:nk3, *nkm) }, nkt { send(:nk1, *nkm) }
