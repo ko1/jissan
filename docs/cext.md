@@ -278,7 +278,7 @@ railsbench の `shimgate` は、骨組み 5 つ（etc・zlib・io/console・io/n
 
 `ext/socket/*.c` を数えたもの（2026-12-25、CRuby master fc64ea34e8）。骨組みは `cext/test/stage2/stub/socket.rb` と trials の `explore/lib-cext3/socket.so.rb`。
 
-`rb_io_t` の欄: `fd`（45 か所）・`mode`（13）・`pathv`（13）・`self`（6）・`rbuf`（5、`rbuf.len` で先読みが残っていないかを見る）・`wbuf`（1）。garuby の `rb_io_t` は `self`・`fd`・`mode` だけで、`rb_io_get_fptr` が呼び出しごとに写しを作る。**socket は `MakeOpenFile` した構造体に `fd` と `mode` を書くので、写しでは足りない**: `IoData` に届く形（書いた後に戻す、または読み書きを関数にする）を最初に決める。
+`rb_io_t` の欄: `fd`（45 か所）・`mode`（13）・`pathv`（13）・`self`（6）・`rbuf`（5。`init.c` の `recv` の道が、先読みの残りを自分で写し、`off` と `len` を進める）・`wbuf`（1。書き残しがあれば `rb_io_flush` する）。garuby の `rb_io_t` は `self`・`fd`・`mode` だけで、`rb_io_get_fptr` が呼び出しごとに写しを作る。**socket は `MakeOpenFile` した構造体に `fd` と `mode` を書くので、写しでは足りない**: `IoData` に届く形（書いた後に戻す、または読み書きを関数にする）を最初に決める。
 
 | 関数 | いま | socket で要ること |
 |---|---|---|
