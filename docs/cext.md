@@ -275,7 +275,7 @@ railsbench の `shimgate` は、骨組み 5 つ（etc・zlib・io/console・io/n
 違いは 2 種類だけ（`known-diff.txt`）: `Marshal` が無い、Thread が無い（名前を渡した `Socket.tcp` は address の種類ごとに Thread を作る）。
 CRuby の `test/socket`（243 件）は、Thread・`Marshal`・`objspace` の要らないものが全部通る。thr1（f69c1e7）と仮に合わせた木では、`Marshal`（4 件）と `objspace`（1 件）のほかは全部通り、上の Thread の違いも消える（相手の子 process を garuby にしても一致）。
 わざと壊した 9 通り（差分を届けない・取り直さない・Fiber で入れ替えない・`MSG_DONTWAIT` を付けない・聞かずに `accept` する、ほか）は、どれも `iofptr`（2 つは GC stress のときだけ）か `block`（2 つは Thread の行だけ）で落ちる。
-railsbench の `shimgate` は、拡張の骨組みを全部外しても（trials の `explore/shim-1abcd-cext3-sock.rb` と `shim-path1-sock.rb`）、素と `GARUBY_JIT=1` で 5,663 行が一致。
+railsbench の `shimgate` は、拡張の骨組みを全部外しても（trials の `explore/shim-1abcd-cext3-sock.rb`）、素と `GARUBY_JIT=1` で 5,663 行が一致。本物が読まれたことは `$LOADED_FEATURES` と、`socket.garuby.so` を抜くと落ちることで見た。Thread・`Marshal`・prism などの当て木はまだ要る。
 
 ## 9. 段 3 の引き継ぎ
 
