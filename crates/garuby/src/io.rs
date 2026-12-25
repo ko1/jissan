@@ -1302,6 +1302,10 @@ pub fn define_helpers(vm: &mut Vm) {
         }
     });
     // __fd_open(path, flags, perm): a number (IO.sysopen, redirections).
+    vm.def_private(k, "__setsid", 0, |vm, _| match crate::signal_os::setsid() {
+        Ok(pid) => Ok(fix(pid)),
+        Err(e) => errno_error(vm, e as i64, None, None),
+    });
     vm.def_private(k, "__fd_open", 3, |vm, a| {
         let path = path_arg(vm, &a, 0)?;
         let (flags, perm) = (int(vm, &a, 1)? as i32, int(vm, &a, 2)? as u32);

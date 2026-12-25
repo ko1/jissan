@@ -323,6 +323,7 @@ module Process
     def getpgid(pid) = __stat_of(pid)[2].to_i
     def getpgrp = getpgid(0)
     def getsid(pid = 0) = __stat_of(pid)[3].to_i
+    def setsid = __setsid
 
     def detach(pid)
       pid = IO.__int(pid)

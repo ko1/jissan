@@ -221,8 +221,15 @@ struct SigEvent {
     rest: [c_int; 11],
 }
 
-/// timer_create, timer_settime, gettid, tgkill, rt_sigtimedwait.
-const SYS: [c_long; 5] = if cfg!(target_arch = "aarch64") { [107, 110, 178, 131, 137] } else { [222, 223, 186, 234, 128] };
+/// timer_create, timer_settime, gettid, tgkill, rt_sigtimedwait, setsid.
+const SYS: [c_long; 6] = if cfg!(target_arch = "aarch64") { [107, 110, 178, 131, 137, 157] } else { [222, 223, 186, 234, 128, 112] };
+
+/// `Process.setsid`: the new session.  Err: errno.
+pub fn setsid() -> Result<i64, i32> {
+    // S15: no argument.
+    let r = unsafe { syscall(SYS[5]) };
+    if r < 0 { Err(errno()) } else { Ok(r as i64) }
+}
 
 /// The signal of the timer: CRuby keeps it for its own use too (`trap` refuses it).
 const VTALRM: c_int = 26;

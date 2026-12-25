@@ -385,11 +385,12 @@ fn kill(vm: &mut Vm, a: Args) -> Result {
     } else { number(vm, sig, true, false, a.top())? };
     let (group, n) = (n < 0, n.saturating_abs());
     for i in 1..a.argc {
-        let pid = vm.arg(&a, i);
+        let pid = match vm.arg(&a, i) {
+            v if v.is_fixnum() => v,
+            _ => crate::builtins::implicit(vm, &a, i, "to_int", "Integer")?,
+        };
         if !pid.is_fixnum() {
-            let class = vm.class_of(pid);
-            let what = if pid == Value::NIL { "nil".to_string() } else { vm.class_name(vm.real_class(class)).to_string() };
-            return if class == ClassId::INTEGER { err(ClassId::RANGE_ERROR, "bignum too big to convert into 'long'") } else { err(ClassId::TYPE_ERROR, format!("no implicit conversion of {what} into Integer")) };
+            return err(ClassId::RANGE_ERROR, "bignum too big to convert into 'long'");
         }
         let Ok(pid) = i32::try_from(pid.as_fixnum()) else { return too_big(pid.as_fixnum()) };
         let own = pid == std::process::id() as i32 && !group;

@@ -52,6 +52,7 @@ module Process
   def self.getpgid(...) = (__load_io; getpgid(...))
   def self.getpgrp(...) = (__load_io; getpgrp(...))
   def self.getsid(...) = (__load_io; getsid(...))
+  def self.setsid = (__load_io; setsid)
 
   # Public module functions (Kernel's own are private).
   def self.exit(*args) = Kernel.exit(*args)
