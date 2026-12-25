@@ -816,7 +816,9 @@ impl Ctx {
 }
 
 pub struct Vm<'p> {
-    /// The units added (`add_unit`): the prelude, the script, the files `require` read.
+    /// Of each function compiled at its first call: the function of a later unit that has its body.
+    pub(crate) homes: crate::insn::FxMap<u32, FuncId>,
+    /// The units added (`add_unit`): the prelude, the script, the files `require` read, and what was deferred of them.
     units: Vec<&'p Unit>,
     /// The tables of all units, which the ops index (docs/require.md 1.3).
     pub(crate) codes: Vec<CodeRef<'p>>,
@@ -993,6 +995,8 @@ pub struct Vm<'p> {
     lazy: lazydefs::LazyDefs,
     /// The Regexp literals of the program: source, encoding, options; the object, nil until it is first evaluated.
     regexps: Vec<(&'p [u8], Tag, u8, Value)>,
+    /// `Unit::arrays` (immediates: nothing for the collector).
+    arrays: Vec<&'p [Value]>,
     /// Methods the program defined (after the prelude): an `<internal:...>` source loaded later must not replace them.
     user_defs: crate::insn::FxMap<(ClassId, Sym), ()>,
     /// Nesting depth of `<internal:...>` loads (require.rs `load_source`).
@@ -1011,6 +1015,7 @@ impl<'p> Vm<'p> {
     /// A VM without code: `add_unit` adds the prelude's and the script's.
     pub fn new(compile: CompileState, heap: HeapConfig) -> Self {
         let mut vm = Vm {
+            homes: Default::default(),
             units: Vec::new(),
             codes: Vec::new(),
             infos: Vec::new(),
@@ -1108,6 +1113,7 @@ impl<'p> Vm<'p> {
             bound_of: Default::default(),
             lazy: lazydefs::LazyDefs::new(),
             regexps: Vec::new(),
+            arrays: Vec::new(),
             user_defs: Default::default(),
             internal_load: 0,
             track_defs: false,
@@ -1185,7 +1191,7 @@ impl<'p> Vm<'p> {
     /// Appends the tables of `u` (numbered after those there: one `CompileState` compiled all) to
     /// the VM's.
     pub fn add_unit(&mut self, u: &'p Unit) {
-        assert!(u.first_func as usize == self.codes.len() && u.first_site as usize == self.sites.len() && u.file as usize == self.files.len(), "a unit out of order");
+        assert!(u.first_func as usize == self.codes.len() && u.first_site as usize == self.sites.len() && u.file as usize <= self.files.len(), "a unit out of order");
         self.units.push(u);
         self.codes.extend(u.codes.iter().map(code_ref));
         self.infos.extend_from_slice(&u.infos);
@@ -1193,8 +1199,12 @@ impl<'p> Vm<'p> {
         self.class_defs.extend_from_slice(&u.class_defs);
         self.strings.extend(u.strings.iter().map(|(s, t)| (&s[..], *t)));
         self.regexps.extend(u.regexps.iter().map(|(s, t, f)| (&s[..], *t, *f, Value::NIL)));
+        self.arrays.extend(u.arrays.iter().map(|a| &a[..]));
         self.sigs.extend(u.sigs.iter().map(|(&k, v)| (k, v.clone())));
-        self.files.push(u.path.clone());
+        // (one of a deferred `def` is of a file that is there)
+        if u.file as usize == self.files.len() {
+            self.files.push(u.path.clone());
+        }
         self.kw_lists.extend(u.kw_lists.iter().map(|l| &l[..]));
         let empty = Cache { serial: 0, class: ClassId::OBJECT, method: Method::AttrReader(Sym(0)), fast: 0, nargs: 0, args: 0 };
         self.caches.resize(self.sites.len(), empty);
@@ -1205,6 +1215,28 @@ impl<'p> Vm<'p> {
             self.add_refined_funcs(&u.refined);
         }
     }
+
+    /// Compiles the body of `id`, whose `Code` is `Code::is_deferred` (docs/lazy-compile.md 5).  No Ruby code runs and
+    /// nothing is allocated in the heap.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn compile_deferred(&mut self, id: FuncId) -> Result<()> {
+        let u = self.unit_of(id).expect("a function has its unit");
+        self.compile.native_floor = self.native_floor();
+        let unit = match crate::compile::compile_deferred(&mut self.compile, u, id) {
+            Ok(u) => u,
+            Err(e) if e.too_deep => return err(ClassId::SYSTEM_STACK_ERROR, e.msg),
+            Err(e) => return err(if e.syntax { ClassId::SYNTAX_ERROR } else { ClassId::NOT_IMPLEMENTED_ERROR }, format!("{}:{}: {}", u.path, e.line, e.msg)),
+        };
+        let unit: &'static _ = Box::leak(Box::new(unit));
+        self.add_unit(unit);
+        self.homes.insert(id.0, unit.main);
+        self.codes[id.0 as usize] = code_ref(&unit.codes[0]);
+        Ok(())
+    }
+
+    /// The function that has the body of `f`: `f`, but for one compiled at its first call.
+    pub(crate) fn home(&self, f: FuncId) -> FuncId { self.homes.get(&f.0).copied().unwrap_or(f) }
 
     /// The warnings of the unit's Regexp literals.
     pub(crate) fn unit_warnings(&mut self, u: &Unit, top: usize) -> Result<()> {
@@ -1399,8 +1431,9 @@ impl<'p> Vm<'p> {
     /// The units added, in the order of their function ids.
     pub(crate) fn all_units(&self) -> &[&'p Unit] { &self.units }
 
-    /// The unit of the function `f`.
+    /// The unit of the function `f` (its file, not always its body: `home`).
     pub(crate) fn unit_of(&self, f: FuncId) -> Option<&'p Unit> {
+        // `units` are in the order of their functions (a binary search: eval adds many).
         let i = self.units.partition_point(|u| u.first_func <= f.0).checked_sub(1)?;
         Some(self.units[i])
     }
@@ -2868,9 +2901,8 @@ impl<'p> Vm<'p> {
 
     /// The locals of `func` for `binding` (none for the prelude's functions).
     pub(crate) fn scope_info(&self, func: FuncId) -> Option<&crate::compile::ScopeInfo> {
-        // `units` are in the order of their functions (a binary search: eval adds many).
-        let i = self.units.partition_point(|u| u.first_func <= func.0);
-        self.units[i.checked_sub(1)?].scopes.get(&func.0)
+        let func = self.home(func);
+        self.unit_of(func)?.scopes.get(&func.0)
     }
 
     /// `Kernel#binding`: what a Binding keeps of the Ruby frame nearest below the builtin running
@@ -3037,6 +3069,10 @@ impl<'p> Vm<'p> {
             // (the call loads its file: the next one finds the method)
             Method::Lazy(_) => return m,
             Method::Func(id, ..) => {
+                // (one that cannot be compiled raises in `enter_func`)
+                if self.codes[id.0 as usize].is_deferred() {
+                    let _ = self.compile_deferred(id);
+                }
                 let callee = &self.codes[id.0 as usize];
                 let simple = callee.simple && callee.nparams as usize == s.args.len as usize && matches!(s.block, SiteBlock::None) && !s.splat.any() && !s.kw.any();
                 if simple { u16::try_from(callee.nregs + callee.nenv).unwrap_or(0) } else { 0 }
@@ -4416,7 +4452,9 @@ impl<'p> Vm<'p> {
     fn enter_func(&mut self, id: FuncId, owner: ClassId, mid: Sym, cref: Cref, a: Args, dst: u32, flags: u32) -> Result<()> {
         let code = self.code(id);
         let frame = code.frame as usize;
-        self.reserve(a.at + frame)?;
+        if self.ec.regs.len() < a.at + frame {
+            return self.enter_func_slow(id, owner, mid, cref, a, dst, flags);
+        }
         // The keyword arguments go to the parameters of a method that takes them;
         // to one that does not, they are a positional Hash.
         let mut argc = a.argc;
@@ -4457,6 +4495,18 @@ impl<'p> Vm<'p> {
         }
         let home = self.next_frame();
         self.push_frame(Frame { func: id, base: a.at as u32, pc: 0, dst, blk: a.blk, own: NO_BLOCK, cref, flags: flags | IS_HOME, method: (owner, mid), home })
+    }
+
+    /// `enter_func` of a method that is not compiled yet, or whose frame needs more registers.
+    #[cold]
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn enter_func_slow(&mut self, id: FuncId, owner: ClassId, mid: Sym, cref: Cref, a: Args, dst: u32, flags: u32) -> Result<()> {
+        if self.code(id).is_deferred() {
+            self.compile_deferred(id)?;
+        }
+        self.reserve(a.at + self.code(id).frame as usize)?;
+        self.enter_func(id, owner, mid, cref, a, dst, flags)
     }
 
     /// `enter_func` of a method with `*rest` or required parameters after the optional ones:
@@ -4692,6 +4742,10 @@ impl<'p> Vm<'p> {
         if found != given.len() {
             return Ok(false);
         }
+        if code.is_deferred() {
+            self.compile_deferred(id)?;
+        }
+        let code = self.code(id);
         let frame = code.frame as usize;
         self.reserve((a.at + frame).max(a.top()))?;
         // (no allocation until they are in the frame)
@@ -7314,6 +7368,7 @@ impl<'p> Vm<'p> {
                 let v = self.regexps[i as usize].3;
                 (d, if v != Value::NIL { v } else { self.regexp_literal(i as usize)? })
             }
+            Op::GetGlobal(d, Global::Array(i)) => (d, self.new_array(self.arrays[i as usize].to_vec())),
             Op::GetGlobal(d, Global::Special(k)) => (d, crate::regexp::last_group(self, k as usize)),
             Op::GetGlobal(d, Global::Name(name)) if name == self.errinfo_sym => (d, self.ec.errinfo),
             Op::GetGlobal(d, Global::Name(name)) => match self.globals.get(&name) {

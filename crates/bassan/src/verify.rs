@@ -101,21 +101,23 @@ pub fn verify<I: Inst>(f: &Func<I>) -> Result<(), Vec<String>> {
     let cfg = Cfg::new(f);
     for &blk in &cfg.rpo {
         let b = &f.blocks[blk.index()];
-        let check = |v: Value, pos: usize, what: &str, errs: &mut Vec<String>| {
+        // (the place as a text only for an error)
+        let what = |pos: usize| if pos > b.insts.len() { "terminator".to_string() } else { format!("inst {}", pos - 1) };
+        let check = |v: Value, pos: usize, errs: &mut Vec<String>| {
             match def_at.get(v.index()).copied().flatten() {
-                None => errs.push(format!("{blk}: {what} uses undefined {v}")),
+                None => errs.push(format!("{blk}: {} uses undefined {v}", what(pos))),
                 Some((db, dpos)) => {
                     let ok = if db == blk { dpos < pos } else { cfg.reachable(db) && cfg.dominates(db, blk) };
                     if !ok {
-                        errs.push(format!("{blk}: {what} uses {v}, whose definition in {db} does not dominate it"));
+                        errs.push(format!("{blk}: {} uses {v}, whose definition in {db} does not dominate it", what(pos)));
                     }
                 }
             }
         };
         for (i, inst) in b.insts.iter().enumerate() {
-            f.inst_uses(inst, &mut |v| check(v, i + 1, &format!("inst {i}"), &mut errs));
+            f.inst_uses(inst, &mut |v| check(v, i + 1, &mut errs));
         }
-        f.term_uses(&b.term, &mut |v| check(v, b.insts.len() + 1, "terminator", &mut errs));
+        f.term_uses(&b.term, &mut |v| check(v, b.insts.len() + 1, &mut errs));
     }
 
     if errs.is_empty() { Ok(()) } else { Err(errs) }

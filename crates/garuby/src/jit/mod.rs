@@ -918,6 +918,10 @@ impl<'p> Vm<'p> {
     /// The JIT's input for a function (docs/jit.md 2.1): its BASSAN and what `lower` decided.
     /// None unless its unit was compiled in JIT mode.
     pub fn jit_input(&self, f: FuncId) -> Option<(&'p bassan::Func<Insn>, &'p LowerMap)> {
+        if self.codes.get(f.0 as usize)?.is_deferred() {
+            return None;
+        }
+        let f = self.home(f);
         let u = self.unit_of(f)?;
         let k = (f.0 - u.first_func) as usize;
         Some((u.funcs.get(k)?, u.maps.get(k)?))
@@ -1207,7 +1211,9 @@ impl<'p> Vm<'p> {
         let mut s = format!("jit: on, threshold {}, {} MiB of code; compiled {} functions, {} bytes; {} not compiled\n", o.threshold, o.code_mib, j.compiled, j.code_bytes, j.failed.len());
         // (count, is a loop, function, pc)
         let mut counted: Vec<(u32, bool, usize, usize)> = j.retired.iter().map(|&(n, l, f, pc)| (n, l, f as usize, pc as usize)).collect();
-        for (f, code) in self.codes.iter().enumerate() {
+        // (a method compiled at its first call has its code under two numbers)
+        let twice: std::collections::HashSet<usize> = self.homes.values().map(|h| h.0 as usize).collect();
+        for (f, code) in self.codes.iter().enumerate().filter(|(f, _)| !twice.contains(f)) {
             for (pc, op) in code.ops.iter().enumerate() {
                 match op.get() {
                     Op::Enter(n) if n < ENTER_JIT => counted.push((n, false, f, pc)),

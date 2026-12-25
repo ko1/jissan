@@ -179,7 +179,7 @@ fn compile_in(vm: &mut Vm, d: &BindingData, source: Str, path: &str, line: i64, 
     };
     let scopes = layers.iter().map(|(l, _)| l.iter().map(|(n, _)| fwd(&n.name())).collect()).chain([own]).collect();
     let opts = ParseOpts { filepath: path.as_bytes(), line: line as i32, scopes, main_script: false, frozen_string_literal: 0, encoding: if enc == Enc::UTF8 { b"" } else { enc.name().as_bytes() } };
-    let Some(pr) = prism::parse_within(src, &opts, vm.native_floor()) else { return err(ClassId::SYSTEM_STACK_ERROR, "stack level too deep") };
+    let Some(pr) = prism::parse_within(src, &opts, vm.native_floor(), !vm.compile.eager) else { return err(ClassId::SYSTEM_STACK_ERROR, "stack level too deep") };
     if !pr.errors.is_empty() {
         let (_, msg, _) = prism::format_errors_within(src, &opts, 1, vm.native_floor());
         return err(ClassId::SYNTAX_ERROR, String::from_utf8_lossy(&msg).into_owned());
@@ -188,7 +188,7 @@ fn compile_in(vm: &mut Vm, d: &BindingData, source: Str, path: &str, line: i64, 
     let outer = EvalOuter { layers, parent: d.func, name: code.name.clone(), block_level: code.block_level as u32, label: vm.func_label(d.func, d.method), zsuper, refined };
     let file_index = vm.files.len() as u32;
     vm.compile.native_floor = vm.native_floor();
-    let (unit, size) = match compile_eval(&mut vm.compile, &pr, file_index, path, &outer) {
+    let (unit, size) = match compile_eval(&mut vm.compile, pr, file_index, path, &outer) {
         Ok(u) => u,
         Err(e) if e.too_deep => return err(ClassId::SYSTEM_STACK_ERROR, e.msg),
         // (of CRuby's compiler, not of its parser)
@@ -198,7 +198,6 @@ fn compile_in(vm: &mut Vm, d: &BindingData, source: Str, path: &str, line: i64, 
         Err(e) if e.line == 0 => return err(ClassId::NOT_IMPLEMENTED_ERROR, e.msg),
         Err(e) => return err(ClassId::NOT_IMPLEMENTED_ERROR, format!("{path}:{}: {}", e.line, e.msg)),
     };
-    drop(pr);
     // The code lives as long as the process, as a required file's (docs/require.md 1.6).
     let unit: &'static _ = Box::leak(Box::new(unit));
     vm.add_unit(unit);

@@ -1,6 +1,7 @@
 // prism (C) bridge: pm_serialize_parse → bytes → Rust AST (prism_ast.rs).
 // Copied from astrust/sample/saruby/src/prism.rs (with prism_ast.rs, prism_generic.rs, prism_opts.rs, vendor/prism).
 use std::os::raw::c_char;
+use std::sync::Arc;
 
 #[repr(C)]
 pub struct PmBuffer { _p: [u8; 0] }
@@ -23,9 +24,69 @@ pub struct PInt { pub neg: bool, pub words: Vec<u32> }
 
 pub type Cst = u32;
 
-pub struct Reader<'a> { pub buf: &'a [u8], pub pos: usize }
+/// A `def` whose body `Reader` passed over (docs/lazy-compile.md): where its node is, and whether its body may have a
+/// Regexp literal.
+#[derive(Debug, Clone, Copy)]
+pub struct Deferred { pub at: u32, pub regexps: bool }
+
+/// What `prism_generic::scan` comes to.
+pub enum Seen<'a> {
+    /// A node: its type, place and flags, and of one that is a text (a String, Symbol or Regexp literal) that.
+    Node(u8, Loc, u32, &'a [u8]),
+    /// The name of a CallNode.
+    Call(Cst),
+}
+
+/// Which `def`s are passed over.
+#[derive(Clone, Copy)]
+pub enum Defer<'a> {
+    None,
+    /// In the source (it tells what a body may have), and what it has.
+    Of(&'a [u8], Words),
+    /// In the body of the one at `.0`, which was itself passed over and is read now: what a body has was looked for then.
+    Inner(usize),
+}
+
+/// The words of a source that are looked for again in each body.
+#[derive(Clone, Copy)]
+pub struct Words { retry: bool, yields: bool, percent: bool, shift: bool }
+
+pub struct Reader<'a> { pub buf: &'a [u8], pub pos: usize, defer: Defer<'a>, any: bool }
 
 impl<'a> Reader<'a> {
+    pub fn new(buf: &'a [u8], pos: usize) -> Self { Reader { buf, pos, defer: Defer::None, any: false } }
+
+    /// At the length of the DefNode that starts at `start`: the node without its body, which is passed over, or None if
+    /// all of it is to be read.
+    pub fn defer(&mut self, start: usize, id: u32, loc: Loc) -> Option<crate::prism_ast::Node> {
+        let regexps = match self.defer {
+            Defer::None => return None,
+            Defer::Inner(at) if at == start => return None,
+            Defer::Inner(_) => false,
+            Defer::Of(src, words) => {
+                let text = src.get(loc.start as usize..)?.get(..loc.len as usize)?;
+                // (a SyntaxError of the compiler's, not prism's: `retry` in a block, `class << x; yield; end` in an eval.  The text of a
+                // heredoc may be after the node's: with one it is the whole file that has the word or not)
+                let shift = words.shift && has(text, "<<");
+                let heredoc = shift && may_have_heredoc(text);
+                if words.retry && (heredoc || has(text, "retry")) || words.yields && (heredoc || shift && has(text, "yield") && has(text, "class")) {
+                    return None;
+                }
+                heredoc || text.contains(&b'/') || words.percent && has(text, "%r")
+            }
+        };
+        let end = self.pos + self.u32le() as usize;
+        let flags = self.varu();
+        let name = self.varu() - 1;
+        self.loc();
+        let receiver = self.opt_node();
+        let parameters = self.opt_node();
+        self.pos = end;
+        self.any = true;
+        let deferred = Some(Deferred { at: start as u32, regexps });
+        Some(crate::prism_ast::Node { id, loc, flags, kind: crate::prism_ast::Kind::DefNode { name, receiver, parameters, body: None, locals: Vec::new(), deferred } })
+    }
+
     #[inline] pub fn byte(&mut self) -> u8 { let b = self.buf[self.pos]; self.pos += 1; b }
     pub fn skip(&mut self, n: usize) { self.pos += n; }
     pub fn varu(&mut self) -> u32 {
@@ -52,10 +113,46 @@ impl<'a> Reader<'a> {
 
 pub struct Diag { pub msg: String, pub loc: Loc, pub level: u8 }
 
+/// `text` has a `<<` that may start a heredoc (`<<A`, `<<~"A"`), not one with a space after it.
+fn may_have_heredoc(text: &[u8]) -> bool { text.windows(3).any(|w| w[..2] == *b"<<" && (matches!(w[2], b'~' | b'-' | b'"' | b'\'' | b'`' | b'_') || w[2].is_ascii_alphabetic() || w[2] >= 0x80)) }
+
+/// `text` has `word`.
+fn has(text: &[u8], word: &str) -> bool {
+    match std::str::from_utf8(text) {
+        Ok(s) => s.contains(word),
+        Err(_) => text.windows(word.len()).any(|w| w == word.as_bytes()),
+    }
+}
+
+/// The names of a parse (by `Cst`), in its serialization.
+#[derive(Clone)]
+pub struct Names { bytes: Arc<Vec<u8>>, off: usize, n: usize }
+
+impl Names {
+    pub fn len(&self) -> usize { self.n }
+    pub fn is_empty(&self) -> bool { self.n == 0 }
+    pub fn iter(&self) -> impl Iterator<Item = &[u8]> { (0..self.n).map(|i| &self[i]) }
+}
+
+impl std::ops::Index<usize> for Names {
+    type Output = [u8];
+    fn index(&self, i: usize) -> &[u8] { name_at(&self.bytes, self.off, i) }
+}
+
+fn name_at(bytes: &[u8], off: usize, i: usize) -> &[u8] {
+    let mut r = Reader::new(bytes, off + i * 8);
+    let (st, n) = (r.u32le() as usize, r.u32le() as usize);
+    &bytes[st..st + n]
+}
+
 pub struct ParseResult {
     pub root: crate::prism_ast::Node,
-    pub constants: Vec<Vec<u8>>,
-    pub line_offsets: Vec<u32>,
+    pub constants: Names,
+    pub line_offsets: Arc<Vec<u32>>,
+    /// `def`s of the tree were passed over (`Kind::DefNode`'s `deferred`).
+    pub deferred: bool,
+    /// `root` is one of those, read now (`ParseResult::read_def`).
+    pub part: bool,
     pub start_line: i32,
     pub errors: Vec<Diag>,
     pub warnings: Vec<Diag>,
@@ -74,9 +171,37 @@ impl ParseResult {
     }
 }
 
+impl ParseResult {
+    /// Another for `read_def`.
+    pub fn share(&self) -> ParseResult { self.with(crate::prism_ast::Node { id: 0, loc: Loc::default(), flags: 0, kind: crate::prism_ast::Kind::NilNode }) }
+
+    fn with(&self, root: crate::prism_ast::Node) -> ParseResult { ParseResult { root, constants: self.constants.clone(), line_offsets: self.line_offsets.clone(), deferred: false, part: true, start_line: self.start_line, errors: Vec::new(), warnings: Vec::new(), data_loc: self.data_loc, encoding: self.encoding.clone() } }
+
+    /// What `read_def` needs, without the tree.
+    pub fn without_root(self) -> ParseResult { ParseResult { root: crate::prism_ast::Node { id: 0, loc: Loc::default(), flags: 0, kind: crate::prism_ast::Kind::NilNode }, errors: Vec::new(), warnings: Vec::new(), ..self } }
+
+    /// The `def` passed over at `at`, whole (but for the `def`s in it).  None: its nesting does not fit in the native
+    /// stack above `floor`.
+    pub fn read_def(&self, at: u32, floor: usize) -> Option<ParseResult> {
+        let bytes = &self.constants.bytes;
+        let mut r = Reader { defer: Defer::Inner(at as usize), ..Reader::new(bytes, at as usize) };
+        if floor != 0 {
+            let room = crate::vm::native_sp().saturating_sub(floor) / READ_FRAME;
+            if bytes.len() / 5 >= room && crate::prism_generic::deeper_than(bytes, Some(at as usize), room) {
+                return None;
+            }
+        }
+        let root = r.node();
+        Some(ParseResult { deferred: r.any, ..self.with(root) })
+    }
+
+    /// Walks the `def` passed over at `at` (`prism_generic::scan`).
+    pub fn scan_def(&self, at: u32, f: &mut dyn FnMut(Seen)) { crate::prism_generic::scan(&self.constants.bytes, at as usize, f) }
+}
+
 include!("prism_opts.rs");
 
-pub fn parse(src: &[u8], o: &ParseOpts) -> ParseResult { read_serialized(&serialize(src, o)) }
+pub fn parse(src: &[u8], o: &ParseOpts) -> ParseResult { read_serialized(serialize(src, o), None) }
 
 /// The most native stack `read_serialized` takes for each level of nodes (measured 512 for
 /// a receiver, 704 for `and`'s left; more for slack).
@@ -84,17 +209,18 @@ pub fn parse(src: &[u8], o: &ParseOpts) -> ParseResult { read_serialized(&serial
 const READ_FRAME: usize = if cfg!(debug_assertions) { 16384 } else { 1024 };
 
 /// `parse`, or None when the tree is nested deeper than `read_serialized`'s recursion can go
-/// in the native stack above `floor` (0: unchecked), as in a Fiber's stack.
-pub fn parse_within(src: &[u8], o: &ParseOpts, floor: usize) -> Option<ParseResult> {
+/// in the native stack above `floor` (0: unchecked), as in a Fiber's stack.  With `defer` the bodies of `def`s
+/// are passed over (docs/lazy-compile.md).
+pub fn parse_within(src: &[u8], o: &ParseOpts, floor: usize, defer: bool) -> Option<ParseResult> {
     let bytes = call_within(src, o, 0, floor)?.1;
     if floor != 0 {
         let room = crate::vm::native_sp().saturating_sub(floor) / READ_FRAME;
         // A node is at least 5 bytes: a smaller tree cannot be that deep, and is not looked at.
-        if bytes.len() / 5 >= room && crate::prism_generic::deeper_than(&bytes, room) {
+        if bytes.len() / 5 >= room && crate::prism_generic::deeper_than(&bytes, None, room) {
             return None;
         }
     }
-    Some(read_serialized(&bytes))
+    Some(read_serialized(bytes, defer.then_some(src)))
 }
 
 /// pm_serialize_parse's output for `src`.
@@ -115,7 +241,7 @@ pub fn format_errors_within(src: &[u8], o: &ParseOpts, format: i32, floor: usize
 /// The tokens of pm_serialize_lex (the lexer's callback, in lexing order): (type, start, length, lex state).
 pub fn lex(src: &[u8], o: &ParseOpts) -> Vec<(u32, u32, u32, u32)> {
     let v = call(src, o, -1).1;
-    let mut r = Reader { buf: &v, pos: 0 };
+    let mut r = Reader::new(&v, 0);
     let mut t = vec![];
     loop {
         let ty = r.varu();
@@ -127,7 +253,7 @@ pub fn lex(src: &[u8], o: &ParseOpts) -> Vec<(u32, u32, u32, u32)> {
 /// The messages of a parse's errors, in prism's order.
 pub fn error_messages(src: &[u8], o: &ParseOpts) -> Vec<String> {
     let v = serialize(src, o);
-    read_prefix(&mut Reader { buf: &v, pos: 0 }).errors.into_iter().map(|d| d.msg).collect()
+    read_prefix(&mut Reader::new(&v, 0)).errors.into_iter().map(|d| d.msg).collect()
 }
 
 /// The most native stack prism's recursion takes for a byte of source (pm_serialize_node measured
@@ -198,24 +324,52 @@ pub fn read_prefix(r: &mut Reader) -> Prefix {
 }
 impl Prefix {
     /// The constant pool (the names of Cst).
-    pub fn constants(&self, bytes: &[u8]) -> Vec<Vec<u8>> {
-        let mut constants = Vec::with_capacity(self.pool_n);
-        for i in 0..self.pool_n {
-            let p = self.pool_off + i * 8;
-            let st = u32::from_le_bytes(bytes[p..p + 4].try_into().unwrap()) as usize;
-            let ln = u32::from_le_bytes(bytes[p + 4..p + 8].try_into().unwrap()) as usize;
-            constants.push(bytes[st..st + ln].to_vec());
-        }
-        constants
-    }
+    pub fn names<'b>(&self, bytes: &'b [u8]) -> Vec<&'b [u8]> { (0..self.pool_n).map(|i| name_at(bytes, self.pool_off, i)).collect() }
 }
 
-/// The result of a parse from its serialization (pm_serialize_parse's output).
-pub fn read_serialized(bytes: &[u8]) -> ParseResult {
-    let mut r = Reader { buf: bytes, pos: 0 };
+/// The result of a parse from its serialization (pm_serialize_parse's output).  `defer`: the source, if the bodies of
+/// `def`s are to be passed over; not if the file may call `using`, which the compiler looks for in all of it.
+pub fn read_serialized(bytes: Vec<u8>, defer: Option<&[u8]>) -> ParseResult {
+    let mut r = Reader::new(&bytes, 0);
     let p = read_prefix(&mut r);
+    if let Some(src) = defer
+        && !(has(src, "using") && names_using(src, &bytes, &p, r.pos))
+    {
+        r.defer = Defer::Of(src, Words { retry: has(src, "retry"), yields: has(src, "yield") && has(src, "class"), percent: has(src, "%r"), shift: has(src, "<<") });
+    }
     let root = r.node();
-    let constants = p.constants(bytes);
-    let Prefix { encoding, start_line, line_offsets, data_loc, errors, warnings, .. } = p;
-    ParseResult { root, constants, line_offsets, start_line, errors, warnings, data_loc, encoding }
+    let deferred = r.any;
+    let Prefix { encoding, start_line, line_offsets, data_loc, errors, warnings, pool_off, pool_n } = p;
+    let constants = Names { bytes: Arc::new(bytes), off: pool_off, n: pool_n };
+    ParseResult { root, constants, line_offsets: Arc::new(line_offsets), deferred, part: false, start_line, errors, warnings, data_loc, encoding }
+}
+
+/// The tree at `at` has a call `using`, a literal `:using` or `"using"`, or a label `using:` and a call that may be given
+/// its name (`send(h.keys[0], m)`).
+fn names_using(src: &[u8], bytes: &[u8], p: &Prefix, at: usize) -> bool {
+    let names = p.names(bytes);
+    let named = |word: &[u8]| names.iter().position(|n| *n == word).map(|i| i as Cst);
+    let using = named(b"using");
+    let sends = [named(b"send"), named(b"__send__"), named(b"public_send"), named(b"method")];
+    let (mut found, mut label, mut send) = (false, false, false);
+    // 1: after the name of a `send`, whose arguments come next; 2: its first argument comes next.
+    let mut args = 0;
+    crate::prism_generic::scan(bytes, at, &mut |n| match n {
+        Seen::Call(name) => {
+            found |= Some(name) == using;
+            args = sends.contains(&Some(name)) as u8;
+        }
+        Seen::Node(t, loc, _, text) => {
+            use crate::prism_ast::{T_ARGUMENTS, T_STRING, T_SYMBOL};
+            if text == b"using" {
+                let is_label = t == T_SYMBOL && src.get((loc.start + loc.len).saturating_sub(1) as usize) == Some(&b':');
+                found |= !is_label;
+                label |= is_label;
+            }
+            // (a literal is what it says)
+            send |= args == 2 && t != T_SYMBOL && t != T_STRING;
+            args = if args == 1 && t == T_ARGUMENTS { 2 } else { 0 };
+        }
+    });
+    found || label && send
 }

@@ -1365,7 +1365,8 @@ pub fn equal(vm: &mut Vm, x: Value, y: Value, top: usize) -> Result<bool> {
     if let Some(r) = crate::float::num_eq(vm, x, y) {
         return Ok(r);
     }
-    if !x.is_object() {
+    // (a number asks what is no number)
+    if !x.is_object() && !(y.is_object() && (x.is_fixnum() || x.is_flonum())) {
         return Ok(false);
     }
     Ok(vm.send(x, intern("=="), &[y], top)?.truthy())

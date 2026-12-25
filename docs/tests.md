@@ -54,6 +54,7 @@ garuby は同じプログラムを何通りもの動かし方（JIT 有り無し
 | 同 `JIT=1 STRESS=1` | 機械語が持つ参照 | 同じテスト | `make test JIT=1 STRESS=1` | 未計測 | JIT の割り当て・呼び出しを触ったら |
 | 同 exit stress | side exit の書き戻し | 同じテスト | 関門の段 `mt-exit` | 未計測 | exit・inline 化を触ったら |
 | 同 old と new の行ごとの比較 | 1 行でも PASS から FAIL になったか、新しく途中で落ちるファイルが無いか | `tools/mt_cmp.rb` | make test の段（`--old` があるとき）が自動で | 段に含む（CRuby を数十本流し直す程度） | 毎回 |
+| `GARUBY_EAGER_COMPILE=1` | method の本体を、初めて呼ばれるときでなく読んだ時に作っても同じ（lazy-compile.md） | tests/rb・fuzzer | 関門の段 `rbcheck`、jitfuzz の mode `eager`・`jit1-eager` | 段に含む | compiler・呼び出しを触ったら |
 | 同 `GARUBY_NO_OPT=1` | `opt_*` 命令が無くても同じ | 同じテスト | 関門の段 `mt-noopt`・`mt-jitnoopt` | 未計測 | 命令・compiler を触ったら |
 | jitfuzz | CRuby・インタプリタ・JIT の 7 通り・GC stress が同じ結果 | 自作の生成器 | `ruby tools/jitfuzz/run.rb --garuby BIN --out DIR 1 1000` | 1,000 本で 9 分（load 12〜20、2 並列） | JIT・呼び出し・数値を触ったら。merge の**前** |
 | refuzz | 乱数の正規表現と文字列で、位置・捕捉・String の method・エラーの文面が CRuby と同じ | 自作の生成器 | `ruby tools/refuzz/run.rb --garuby BIN --out DIR 1 10000`（`GARUBY_RE_MEMO=1` でもう 1 度）、関門の段 `refuzz` | 段の時間は gates の記録 | `regexp/` を触ったら |

@@ -15,6 +15,9 @@ module JitFuzz
   MODES = {
     'interp' => [{}, [], nil],
     'noopt' => [{ 'GARUBY_NO_OPT' => '1' }, [], 'interp'],
+    # the bodies of methods compiled when they are read, not at the first call (docs/lazy-compile.md)
+    'eager' => [{ 'GARUBY_EAGER_COMPILE' => '1' }, [], 'interp'],
+    'jit1-eager' => [{ 'GARUBY_JIT_THRESHOLD' => '1', 'GARUBY_EAGER_COMPILE' => '1' }, ['--jit'], 'interp'],
     'jit' => [{}, ['--jit'], 'interp'],
     # a body compiled with a short profile: what the sites saw in 2 calls
     'jit3' => [{ 'GARUBY_JIT_THRESHOLD' => '3' }, ['--jit'], 'interp'],
@@ -35,7 +38,7 @@ module JitFuzz
     'gc' => [{ 'GARUBY_GC_STRESS' => '1', 'GARUBY_GC_QUIET' => '1' }, [], 'interp'],
   }.each { |_, (env, args)| env['GARUBY_JIT_CHECK'] = '1' if args.include?('--jit') }.freeze
   CLEAR = %w[GARUBY_JIT GARUBY_JIT_THRESHOLD GARUBY_JIT_EXIT_STRESS GARUBY_JIT_EXIT_LIMIT GARUBY_JIT_STATS GARUBY_JIT_CHECK
-             GARUBY_NO_OPT GARUBY_INT_STRESS GARUBY_JIT_POLL GARUBY_GC_STRESS GARUBY_GC_QUIET GARUBY_CHECK_LOCALS RUBYOPT RUBYLIB].freeze
+             GARUBY_NO_OPT GARUBY_INT_STRESS GARUBY_JIT_POLL GARUBY_GC_STRESS GARUBY_GC_QUIET GARUBY_CHECK_LOCALS GARUBY_EAGER_COMPILE RUBYOPT RUBYLIB].freeze
 
   class Runner
     attr_reader :ruby, :garuby
