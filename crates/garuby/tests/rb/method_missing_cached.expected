@@ -1,0 +1,56 @@
+[[:a, [], 0, nil], [:a, [1], 0, nil], [:a, [1], 2, nil], [:a, [], 0, 3], [:a, [1, 2], 0, nil], [:a, [4], 0, nil], [:a, [], 0, 5]]
+[:b, [], 0, nil]
+"undefined method 'none' for an instance of M"
+[[:a, [], 0, nil], [:a, [1], 0, nil], [:a, [1], 2, nil], [:a, [], 0, 3], [:a, [1, 2], 0, nil], [:a, [4], 0, nil], [:a, [], 0, 5]]
+[:b, [], 0, nil]
+"undefined method 'none' for an instance of M"
+[[:a, [], 0, nil], [:a, [1], 0, nil], [:a, [1], 2, nil], [:a, [], 0, 3], [:a, [1, 2], 0, nil], [:a, [4], 0, nil], [:a, [], 0, 5]]
+[:b, [], 0, nil]
+"undefined method 'none' for an instance of M"
+true
+false
+:own
+[:b, [], 0, nil]
+[:b, [], 0, nil]
+[:b, [], 0, nil]
+:late
+[:b, [], 0, nil]
+:single
+:late
+[:b, [], 0, nil]
+:single
+undefined method 'b' for an instance of Object
+[:b, [], 0, nil]
+:single
+undefined method 'b' for an instance of Object
+NameError
+"undefined local variable or method 'c' for main"
+NameError
+"undefined local variable or method 'c' for main"
+NameError
+"undefined local variable or method 'c' for main"
+:defined
+[:two, :x, :method_missing, false]
+[:two, :x, :method_missing, true]
+[:two, :b, :method_missing, false]
+[:two, :x, :method_missing, false]
+[:two, :x, :method_missing, true]
+[:two, :b, :method_missing, false]
+[:bm, :pv, []]
+[:bm, :qq, [1]]
+[:bm, :pv, []]
+[:bm, :qq, [1]]
+[:ret, :go]
+[:brk, :go]
+:go
+[:ret, :go]
+[:brk, :go]
+:go
+"zz"
+4
+"Rse#method_missing"
+"zz"
+4
+"Rse#method_missing"
+[:end_of_it, 0]
+[:many, 20100]

@@ -60,15 +60,21 @@ module Process
 
   # (signals.rs has the real one: `__define_signals`)
   def kill(*) = nil
+  #: private :kill
+  #: def self.kill(*)
 end
 
 module Signal
   LIST = {"EXIT" => 0, "HUP" => 1, "INT" => 2, "QUIT" => 3, "ILL" => 4, "TRAP" => 5, "ABRT" => 6, "IOT" => 6, "FPE" => 8, "KILL" => 9, "BUS" => 7, "SEGV" => 11, "SYS" => 31, "PIPE" => 13, "ALRM" => 14, "TERM" => 15, "URG" => 23, "STOP" => 19, "TSTP" => 20, "CONT" => 18, "CHLD" => 17, "CLD" => 17, "TTIN" => 21, "TTOU" => 22, "IO" => 29, "XCPU" => 24, "XFSZ" => 25, "VTALRM" => 26, "PROF" => 27, "WINCH" => 28, "USR1" => 10, "USR2" => 12, "PWR" => 30, "POLL" => 29}.freeze
 
-  private_constant :LIST
+  private_constant :LIST # (the first one defines `public_constant`)
 
   def self.list = LIST.dup
 end
+
+#: class Module
+  #: def public_constant(*)
+#: end
 
 class SignalException < Exception
   attr_reader :signo
@@ -206,6 +212,7 @@ module Kernel
   module_function :exit, :exit!, :abort, :sleep, :catch, :throw, :printf, :putc, :Hash
 
   __define_signals
+  #: module_function :trap
 
   def itself = self
 
@@ -677,18 +684,21 @@ class String
 end
 
 class Symbol
-  def length = to_s.length
-  def succ = to_s.succ.to_sym
+  # (`__s` is the builtin to_s: the program may have one of its own)
+  def id2name = __s
+  def empty? = __s.empty?
+  def length = __s.length
+  def succ = __s.succ.to_sym
   alias next succ
-  def start_with?(*a) = to_s.start_with?(*a)
-  def end_with?(*a) = to_s.end_with?(*a)
-  def upcase = to_s.upcase.to_sym
-  def downcase = to_s.downcase.to_sym
-  def capitalize = to_s.capitalize.to_sym
-  def swapcase = to_s.swapcase.to_sym
-  def casecmp(o) = Symbol === o ? to_s.casecmp(o.to_s) : nil
-  def casecmp?(o) = Symbol === o ? to_s.casecmp?(o.to_s) : nil
-  def [](*a) = to_s[*a]
+  def start_with?(*a) = __s.start_with?(*a)
+  def end_with?(*a) = __s.end_with?(*a)
+  def upcase = __s.upcase.to_sym
+  def downcase = __s.downcase.to_sym
+  def capitalize = __s.capitalize.to_sym
+  def swapcase = __s.swapcase.to_sym
+  def casecmp(o) = Symbol === o ? __s.casecmp(o.__send__(:__s)) : nil
+  def casecmp?(o) = Symbol === o ? __s.casecmp?(o.__send__(:__s)) : nil
+  def [](*a) = __s[*a]
 end
 
 class Integer
@@ -698,7 +708,6 @@ class Integer
   end
 
   def ord = self
-  def integer? = true
   def finite? = true
   def infinite? = nil
   # A Fixnum is 8 bytes; a Bignum the bytes of its magnitude (CRuby's rb_absint_numwords).
@@ -1408,6 +1417,32 @@ class Hash
 
   def values_at(*keys)
     keys.map { |k| self[k] }
+  end
+
+  def <=(other)
+    a, o = __dup0, __conv(other, 4).__dup0
+    a.size <= o.size && a.__in?(o)
+  end
+
+  def <(other)
+    a, o = __dup0, __conv(other, 4).__dup0
+    a.size < o.size && a.__in?(o)
+  end
+
+  def >=(other)
+    a, o = __dup0, __conv(other, 4).__dup0
+    o.size <= a.size && o.__in?(a)
+  end
+
+  def >(other)
+    a, o = __dup0, __conv(other, 4).__dup0
+    o.size < a.size && o.__in?(a)
+  end
+
+  # Every entry is in `o`, with an equal value.
+  def __in?(o)
+    each { |k, v| return false unless o.key?(k) && ((w = o.fetch(k)).equal?(v) || w == v) }
+    true
   end
 
   def fetch_values(*keys, &b)

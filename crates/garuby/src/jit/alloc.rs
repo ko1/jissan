@@ -43,7 +43,7 @@ impl Vm<'_> {
     /// The send at `pc` is `Class#new` (the site's cache says so) and can be done in line:
     /// its receiver is likely a class whose instances are plain objects, and `initialize` is
     /// BasicObject's or a method that a native call can enter with the site's arguments.
-    pub(super) fn jit_new_site(&mut self, code: &Code, pc: usize, recv: u32, site: u32) -> Option<Callee> {
+    pub(super) fn jit_new_site(&mut self, code: &Code, pc: usize, recv: u32, site: u32) -> Option<(Callee, Option<Vec<Option<u32>>>)> {
         // An alias of `new` shows `Class#new` in a backtrace (`is_opt_new`): it needs the frame.
         if self.sites[site as usize].mid != NEW {
             return None;
@@ -65,16 +65,24 @@ impl Vm<'_> {
         let alloc = |init| Some(Alloc { class: class.0, cap: cap as u32, init });
         let name = self.sites[site as usize].mid.0;
         match self.send_lookup(class, INITIALIZE)? {
-            Method::Builtin(_, 0, ClassId::BASIC_OBJECT, INITIALIZE) if c.nargs == 0 => Some(Callee { func: 0, owner: 0, mid: 0, name, cref: 0, frame: 1, class: c.class.0, cell: 0, site, pc: pc as u32, dst: 0, desc: 0, full: false, guard: RecvGuard::Class, alloc: alloc(false), block: crate::jit::kassan::BlockUse::None }),
+            Method::Builtin(_, 0, ClassId::BASIC_OBJECT, INITIALIZE) if self.sites[site as usize].args.len == 0 => Some((Callee { func: 0, owner: 0, mid: 0, name, cref: 0, frame: 1, class: c.class.0, cell: 0, site, pc: pc as u32, dst: 0, desc: 0, full: false, guard: RecvGuard::Class, alloc: alloc(false), block: crate::jit::kassan::BlockUse::None }, None)),
             Method::Func(id, owner, mid, cref) => {
                 if self.codes[id.0 as usize].is_deferred() {
                     let _ = self.compile_deferred(id);
                 }
                 let callee = &self.codes[id.0 as usize];
                 let frame = callee.nregs + callee.nenv;
-                if !callee.simple || callee.nparams != c.nargs as u32 || frame as usize > SMALL_FRAME {
+                if frame as usize > SMALL_FRAME {
                     return None;
                 }
+                let s = self.sites[site as usize];
+                let args = s.args.get(&code.pool);
+                let bound = if callee.simple && callee.nparams as usize == args.len() && !s.kw.any() {
+                    None
+                } else {
+                    let at = self.bind_site(site, s, id, args)?;
+                    Some(self.bound_args(at, args))
+                };
                 let cell = self.jit.cell(id.0, class.0)?;
                 self.jit_one_scope(id.0, cref);
                 // (as a native call's callee: `jit_sites`)
@@ -83,7 +91,7 @@ impl Vm<'_> {
                 }
                 let desc = self.jit.desc(crate::jit::Desc { func: id.0, owner: owner.0, mid: mid.0, cref, frame: code.frame, pc: pc as u32 + 1, block: false });
                 let full = self.jit.full.get(id.0 as usize).is_some_and(|f| *f);
-                Some(Callee { func: id.0, owner: owner.0, mid: mid.0, name, cref, frame, class: c.class.0, cell, site, pc: pc as u32, dst: 0, desc, full, guard: RecvGuard::Class, alloc: alloc(true), block: crate::jit::kassan::BlockUse::None })
+                Some((Callee { func: id.0, owner: owner.0, mid: mid.0, name, cref, frame, class: c.class.0, cell, site, pc: pc as u32, dst: 0, desc, full, guard: RecvGuard::Class, alloc: alloc(true), block: crate::jit::kassan::BlockUse::None }, bound))
             }
             _ => None,
         }

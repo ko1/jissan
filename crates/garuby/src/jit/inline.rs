@@ -233,8 +233,17 @@ pub fn splice(k: &mut Kfunc, bi: usize, at: usize, c: &Callee, ck: &Kfunc, root:
     let mut to: Vec<Value> = (0..ck.f.num_values).map(|v| Value(nv + v)).collect();
     params.iter().zip(&args).for_each(|(p, a)| to[p.index()] = *a);
     ck.outer.iter().for_each(|d| to[d.index()] = args[args.len() - 1]);
-    let own = consts(ck);
+    let mut own = consts(ck);
     let of_param = |v: Value| params.iter().position(|p| *p == v).and_then(|i| known.get(&args[i]).copied());
+    // `argument_missing` of a parameter: an argument that is given is not UNDEF.
+    let undef = crate::value::Value::UNDEF.raw();
+    let missing: Vec<(Value, bool)> = (ck.f.blocks.iter().flat_map(|b| &b.insts))
+        .filter_map(|i| match *i {
+            Kassan::FixnumCmp { op: Cmp::Eq, dst, a, b } if own.get(&b) == Some(&undef) && params.contains(&a) => Some((dst, of_param(a) == Some(undef))),
+            _ => None,
+        })
+        .collect();
+    own.extend(missing.iter().map(|&(d, m)| (d, crate::value::Value::bool(m).raw())));
     let bits = |v: Value| own.get(&v).copied().or_else(|| of_param(v));
     if !ck.f.blocks.iter().flat_map(|b| &b.insts).all(|i| takes(i, i.arg_list().map_or(&[], |l| l.get(&ck.f.pool)), &bits)) {
         return Err("a constant argument of another class");
@@ -330,6 +339,10 @@ pub fn splice(k: &mut Kfunc, bi: usize, at: usize, c: &Callee, ck: &Kfunc, root:
                     k.snaps[(ns + id) as usize] = s;
                     insts.push(Kassan::Snapshot { dst: to[dst.index()], id: ns + id, vals: list(&mut k.f.pool, &out) });
                     last = Some((*id, vals));
+                    continue;
+                }
+                Kassan::FixnumCmp { dst, .. } if let Some((_, m)) = missing.iter().find(|e| e.0 == *dst) => {
+                    insts.push(Kassan::Const(to[dst.index()], crate::value::Value::bool(*m).raw()));
                     continue;
                 }
                 // (constants the splice made of arguments: proved by `takes`)

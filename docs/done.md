@@ -11,6 +11,11 @@
 - [x] **ソースの読み込みを軽くする**: 呼ばない 1,400 method（9,800 行）を読むのに garuby 288 M 命令・CRuby 98 M（trials/2026-12-25-garuby-callkinds）。Rails は 1,804 file・34.9 万行を読む。案: method と block の本体の compile（AST → BASSAN → lower → allocate）を、初めて呼ばれるときまで延ばす。構文の誤りは prism が先に出すので変わらない。確かめること: AST を持ち続けるメモリ（または source から読み直す）、compile の時に出す警告の順番、`--dump`、GC の root、機械語の compile との関係
   - 直し: `def` の本体は初めて呼ばれるときに compile（持つのは prism の byte 列）、割り当て器と変数の解析を軽く、長い定数の配列は `dup_array`。数は docs/lazy-compile.md 8。
 
+## 2026-12-25 call-1（呼び出しの重い形。docs/lazy-core.md・docs/keywords.md）
+
+- [x] `method_missing` で受ける呼び出しが、method が見つからないたびに ext.rb の全文を探す（1 回 366,460 命令、CRuby 1,503）。 直し: どの class にどの method がどの file から来るかの表を build 時に作って埋める。inline cache は「無かった」も覚える。1,642 命令。
+- [x] キーワード引数（`m(k: 1)` 6,483 命令・`--jit` 5,890、CRuby 695、YJIT 56）、渡さない既定値、`new` + キーワード、省略できる引数（`--jit` でも機械語にならない）。 直し: 名前の分かる組は Hash を作らず register へ。機械語でも native に呼び、inline 化する。
+
 ## 2026-12-25 cext-3（C 拡張、段 3 の (a)(c)。docs/cext.md 8.5）
 
 - [x] rails 束 4c のうち etc・zlib・io/console・io/nonblock・nokogiri が、ソースのまま動く。残りは socket。

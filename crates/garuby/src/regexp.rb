@@ -1,4 +1,4 @@
-# Methods of Regexp and MatchData that few programs call: loaded at the first call of one (regexp/mod.rs `late`).
+# Methods of Regexp and MatchData that few programs call: loaded at the first call of one (docs/lazy-core.md).
 class Regexp
   def self.try_convert(o)
     return o if Regexp === o
