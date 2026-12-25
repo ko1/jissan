@@ -53,10 +53,10 @@ t("gc, raise") { 2000.times { F.init(IO.allocate, fd, 1) rescue 0 }; GC.start; D
 [Array, String, Object].each do |k|
   t("frozen #{k}") do
     i = io
-    F.set_mode(i, 0, NOLOOK, false)
-    o = Class.new(k) { define_method(:inspect) { m = F.mode(i); i.close; "mode #{m}" } }.new.freeze
+    # (`sync`, not F.mode: that hands on what C wrote itself)
+    o = Class.new(k) { define_method(:inspect) { m = i.sync; i.close; "sync #{m}" } }.new.freeze
     r = F.frozen(i, o)
-    [r[0], r[1][/mode \d+/], r[2], i.closed?]
+    [r[0], r[1][/sync \w+/], r[2], i.closed?]
   end
 end
 t("read ahead") do
