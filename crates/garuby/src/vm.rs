@@ -960,6 +960,8 @@ pub struct Vm<'p> {
     pub(crate) regexp_loaded: bool,
     /// The Regexp literals of the program: source, encoding, options; the object, nil until it is first evaluated.
     regexps: Vec<(&'p [u8], Tag, u8, Value)>,
+    /// `Unit::arrays` (immediates: nothing for the collector).
+    arrays: Vec<&'p [Value]>,
     pub(crate) pack_loaded: bool,
     pub(crate) lazy_loaded: bool,
     pub(crate) enumx_loaded: bool,
@@ -1074,6 +1076,7 @@ impl<'p> Vm<'p> {
             late_loaded: false,
             regexp_loaded: false,
             regexps: Vec::new(),
+            arrays: Vec::new(),
             pack_loaded: false,
             lazy_loaded: false,
             enumx_loaded: false,
@@ -1162,6 +1165,7 @@ impl<'p> Vm<'p> {
         self.class_defs.extend_from_slice(&u.class_defs);
         self.strings.extend(u.strings.iter().map(|(s, t)| (&s[..], *t)));
         self.regexps.extend(u.regexps.iter().map(|(s, t, f)| (&s[..], *t, *f, Value::NIL)));
+        self.arrays.extend(u.arrays.iter().map(|a| &a[..]));
         self.sigs.extend(u.sigs.iter().map(|(&k, v)| (k, v.clone())));
         // (one of a deferred `def` is of a file that is there)
         if u.file as usize == self.files.len() {
@@ -6772,6 +6776,7 @@ impl<'p> Vm<'p> {
                 let v = self.regexps[i as usize].3;
                 (d, if v != Value::NIL { v } else { self.regexp_literal(i as usize)? })
             }
+            Op::GetGlobal(d, Global::Array(i)) => (d, self.new_array(self.arrays[i as usize].to_vec())),
             Op::GetGlobal(d, Global::Special(k)) => (d, crate::regexp::last_group(self, k as usize)),
             Op::GetGlobal(d, Global::Name(name)) if name == self.errinfo_sym => (d, self.ec.errinfo),
             Op::GetGlobal(d, Global::Name(name)) => match self.globals.get(&name) {

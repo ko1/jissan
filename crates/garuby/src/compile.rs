@@ -12,7 +12,7 @@
 //! clauses run on the way and `rescue` clauses do not take them.
 
 use crate::enc::{Enc, Tag};
-use crate::code::{SendSite, SiteBlock, SiteForm, Tables, UnitCode, lower, unit_code};
+use crate::code::{Code, SendSite, SiteBlock, SiteForm, Tables, UnitCode, lower, unit_code};
 use crate::insn::{ASET, BLOCK_GIVEN, BinaryOp, BlockArg, CheckMatchType, DefinedType, FuncId, Insn, LENGTH, NOT, SIZE, Sym, intern};
 use crate::prism::{Cst, ParseResult};
 use crate::prism_ast::{self as pa, Kind, Node};
@@ -129,6 +129,8 @@ pub struct Unit {
     pub strings: Vec<(Vec<u8>, Tag)>,
     /// Its Regexp literals without interpolations: the source, its encoding, the options.
     pub regexps: Vec<(Vec<u8>, Tag, u8)>,
+    /// Its long Array literals of immediates (`dup_array`, `first_array + i`).
+    pub arrays: Vec<Box<[V]>>,
     /// What compiling them warned of: the line, the message, for `$VERBOSE` only?
     pub warnings: Vec<(u32, String, bool)>,
     /// It has a Regexp literal or a `/#{x}/o`: each `eval` of the same text has its own.
@@ -209,6 +211,7 @@ pub struct CompileState {
     nivcs: u32,
     strings: StringIds,
     nregexps: u32,
+    narrays: u32,
     /// The lowest native stack address the compiler's recursion may reach (0: unchecked); set
     /// by the caller, as a Fiber's stack is much smaller than the main thread's.
     pub native_floor: usize,
@@ -217,7 +220,7 @@ pub struct CompileState {
 }
 
 impl CompileState {
-    pub fn new(opt: bool) -> Self { CompileState { opt, jit: false, next_func: 0, nsites: 0, nclass_defs: 0, nivcs: 0, strings: StringIds::default(), nregexps: 0, native_floor: 0, eager: std::env::var("GARUBY_EAGER_COMPILE").is_ok_and(|v| v == "1") } }
+    pub fn new(opt: bool) -> Self { CompileState { opt, jit: false, next_func: 0, nsites: 0, nclass_defs: 0, nivcs: 0, strings: StringIds::default(), nregexps: 0, narrays: 0, native_floor: 0, eager: std::env::var("GARUBY_EAGER_COMPILE").is_ok_and(|v| v == "1") } }
 }
 
 #[derive(Debug)]
@@ -453,19 +456,19 @@ pub fn refined_copy<'u>(st: &mut CompileState, of: &dyn Fn(FuncId) -> (&'u Unit,
     let (mut scopes, mut sigs) = (HashMap::default(), HashMap::default());
     let (mut deferred, mut source, mut marks) = (HashMap::default(), None, &Vec::new());
     let codes = funcs.iter().zip(&infos).zip(&olds).map(|((f, i), old)| {
-        let (code, reg, map) = lower(f, i, &mut tables, st.jit);
-        maps.extend(map);
         let new = new_id(*old).unwrap().0;
         let (u, old) = of(*old);
         // (one not compiled yet will be, in the refinements)
-        let code = match u.deferred.get(&old.0) {
-            Some(d) => {
-                deferred.insert(new, DeferredDef { refined: true, ..*d });
-                source = u.source.as_ref();
-                marks = &u.marks;
-                code.deferred()
-            }
-            None => code,
+        let (code, reg) = if let Some(d) = u.deferred.get(&old.0) {
+            deferred.insert(new, DeferredDef { refined: true, ..*d });
+            source = u.source.as_ref();
+            marks = &u.marks;
+            maps.extend(st.jit.then(crate::code::LowerMap::default));
+            (Code::deferred(f, i), Vec::new())
+        } else {
+            let (code, reg, map) = lower(f, i, &mut tables, st.jit);
+            maps.extend(map);
+            (code, reg)
         };
         if let Some(s) = u.scopes.get(&old.0) {
             let mut s = s.clone();
@@ -487,7 +490,7 @@ pub fn refined_copy<'u>(st: &mut CompileState, of: &dyn Fn(FuncId) -> (&'u Unit,
     let sites = tables.sites.into_iter().map(|s| s.unwrap_or(unused)).collect();
     let refined = olds.iter().map(|&o| (new_id(o).unwrap(), of(o).0.refined.contains(&(of(o).1, true)))).collect();
     let main = FuncId(first_func);
-    Unit { file, path: u.path.clone(), main, first_func, funcs, maps, infos, codes, first_site, sites, first_class_def: tables.first_class_def, class_defs: tables.class_defs, first_ivc: tables.first_ivc, nivcs: tables.nivcs, first_string: st.strings.len() as u32, strings: Vec::new(), regexps: Vec::new(), warnings: Vec::new(), once: u.once, sigs, scopes, refined, deferred, source: source.map(ParseResult::share), marks: marks.clone() }
+    Unit { file, path: u.path.clone(), main, first_func, funcs, maps, infos, codes, first_site, sites, first_class_def: tables.first_class_def, class_defs: tables.class_defs, first_ivc: tables.first_ivc, nivcs: tables.nivcs, first_string: st.strings.len() as u32, strings: Vec::new(), regexps: Vec::new(), arrays: Vec::new(), warnings: Vec::new(), once: u.once, sigs, scopes, refined, deferred, source: source.map(ParseResult::share), marks: marks.clone() }
 }
 
 /// The scopes around the code of an `eval` (docs/eval.md 3.3).
@@ -604,7 +607,7 @@ pub fn compile_eval(st: &mut CompileState, pr: ParseResult, file: u32, path: &st
 impl<'a> Compiler<'a> {
     fn new(st: &mut CompileState, pr: &'a ParseResult, file: u32) -> Self {
         let first_func = st.next_func;
-        let mut c = Compiler { pr, file, opt: st.opt, refined: false, refined_funcs: Vec::new(), using_in_file: false, dynamic_using: false, first_func, funcs: Vec::new(), ncaches: st.nsites, native_floor: st.native_floor, envs: Vec::new(), for_envs: Vec::new(), strings: std::mem::take(&mut st.strings), new_strings: Vec::new(), first_regexp: st.nregexps, regexps: Vec::new(), warnings: Vec::new(), once: false, enc: Enc::find(pr.encoding.as_bytes()).unwrap_or(Enc::UTF8), method_params: Vec::new(), body_exits: Vec::new(), redo_in_file: false, flip_flop_in_file: false, marks: Vec::new(), begin_in_file: false, pre_targets: HashMap::default(), sigs: HashMap::default(), scopes: HashMap::default(), scope_ids: Vec::new(), eval_top: false, eval_regs: Vec::new(), eval_label: String::new(), eval_zsuper: None, toplevel_binding: false, proc_binding: false, internal: file == PRELUDE, deferred: HashMap::default(), deferring: false };
+        let mut c = Compiler { pr, file, opt: st.opt, refined: false, refined_funcs: Vec::new(), using_in_file: false, dynamic_using: false, first_func, funcs: Vec::new(), ncaches: st.nsites, native_floor: st.native_floor, envs: Vec::new(), for_envs: Vec::new(), strings: std::mem::take(&mut st.strings), new_strings: Vec::new(), first_regexp: st.nregexps, regexps: Vec::new(), first_array: st.narrays, arrays: Vec::new(), warnings: Vec::new(), once: false, enc: Enc::find(pr.encoding.as_bytes()).unwrap_or(Enc::UTF8), method_params: Vec::new(), body_exits: Vec::new(), redo_in_file: false, flip_flop_in_file: false, marks: Vec::new(), begin_in_file: false, pre_targets: HashMap::default(), sigs: HashMap::default(), scopes: HashMap::default(), scope_ids: Vec::new(), eval_top: false, eval_regs: Vec::new(), eval_label: String::new(), eval_zsuper: None, toplevel_binding: false, proc_binding: false, internal: file == PRELUDE, deferred: HashMap::default(), deferring: false };
         // The prelude has no `redo`: looking for it there would cost every run.
         c.redo_in_file = file != PRELUDE && any_redo(&pr.root);
         c.flip_flop_in_file = file != PRELUDE && any_flip_flop(&pr.root);
@@ -637,23 +640,28 @@ impl<'a> Compiler<'a> {
         let mut scopes = c.scopes;
         let mut maps = Vec::new();
         let codes = funcs.iter().zip(&infos).enumerate().map(|(k, (f, i))| {
+            if c.deferred.contains_key(&(first_func + k as u32)) {
+                maps.extend(st.jit.then(crate::code::LowerMap::default));
+                return unit_code(Code::deferred(f, i));
+            }
             let (code, reg, map) = lower(f, i, &mut tables, st.jit);
             maps.extend(map);
             // `env_reg` was the value of the `new_env`: now its register.
             if let Some(s) = scopes.get_mut(&(first_func + k as u32)) && let Some(r) = s.env_reg {
                 s.env_reg = Some(reg[r as usize]);
             }
-            unit_code(if c.deferred.contains_key(&(first_func + k as u32)) { code.deferred() } else { code })
+            unit_code(code)
         }).collect();
         st.next_func = first_func + funcs.len() as u32;
         st.nsites = ncaches;
         st.nregexps += c.regexps.len() as u32;
+        st.narrays += c.arrays.len() as u32;
         st.nclass_defs += tables.class_defs.len() as u32;
         st.nivcs += tables.nivcs;
         // A send in code that nothing reaches was dropped by the builder: its site stays unused.
         let unused = SendSite { mid: Sym(0), args: Default::default(), form: SiteForm::Call, fcall: false, block: SiteBlock::None, splat: false, kw: false };
         let sites = tables.sites.into_iter().map(|s| s.unwrap_or(unused)).collect();
-        Unit { file, path: path.to_string(), main, first_func, funcs, maps, infos, codes, first_site, sites, first_class_def: tables.first_class_def, class_defs: tables.class_defs, first_ivc: tables.first_ivc, nivcs: tables.nivcs, first_string, strings: c.new_strings, once: c.once || !c.regexps.is_empty(), regexps: c.regexps, warnings: c.warnings, sigs: c.sigs, scopes, refined: c.refined_funcs, marks: if c.deferred.is_empty() { Vec::new() } else { c.marks }, deferred: c.deferred, source: None }
+        Unit { file, path: path.to_string(), main, first_func, funcs, maps, infos, codes, first_site, sites, first_class_def: tables.first_class_def, class_defs: tables.class_defs, first_ivc: tables.first_ivc, nivcs: tables.nivcs, first_string, strings: c.new_strings, once: c.once || !c.regexps.is_empty(), regexps: c.regexps, arrays: c.arrays, warnings: c.warnings, sigs: c.sigs, scopes, refined: c.refined_funcs, marks: if c.deferred.is_empty() { Vec::new() } else { c.marks }, deferred: c.deferred, source: None }
     }
 }
 
@@ -681,6 +689,8 @@ struct Compiler<'a> {
     once: bool,
     warnings: Vec<(u32, String, bool)>,
     regexps: Vec<(Vec<u8>, Tag, u8)>,
+    first_array: u32,
+    arrays: Vec<Box<[V]>>,
     /// The source's encoding.
     enc: Enc,
     /// The parameters of the method bodies (and other method scopes) around, innermost last:
@@ -1006,7 +1016,7 @@ impl<'a> Compiler<'a> {
             (self.envs, self.for_envs) = outer;
         }
         let f = r?;
-        if let Err(errs) = bassan::verify(&f) {
+        if !deferring && let Err(errs) = bassan::verify(&f) {
             panic!("compiler bug: invalid BASSAN\n{}\n{f}", errs.join("\n"));
         }
         if self.file != PRELUDE && !deferring {
@@ -2461,12 +2471,28 @@ impl<'a> Compiler<'a> {
                 if n.flags & pa::ARRAY_NODE_FLAGS_CONTAINS_SPLAT != 0 {
                     return self.array_of(cx, elements);
                 }
-                let mut vals = Vec::with_capacity(elements.len());
-                for e in elements {
-                    vals.push(self.expr(cx, e)?);
+                if elements.len() >= LONG_LITERAL
+                    && let Some(vals) = elements.iter().map(immediate).collect::<Option<Box<[V]>>>()
+                {
+                    self.arrays.push(vals);
+                    let i = self.first_array + self.arrays.len() as u32 - 1;
+                    return Ok(cx.ins(|d| Insn::DupArray(d, i)));
                 }
-                let list = cx.b.list(&vals);
-                Ok(cx.ins(|d| Insn::NewArray(d, list)))
+                // (a very long one in pieces: not all its elements are in registers at once)
+                let mut all = None;
+                for part in elements.chunks(MAX_ELEMENTS).chain(elements.is_empty().then_some(elements.as_slice())) {
+                    let mut vals = Vec::with_capacity(part.len());
+                    for e in part {
+                        vals.push(self.expr(cx, e)?);
+                    }
+                    let list = cx.b.list(&vals);
+                    let arr = cx.ins(|d| Insn::NewArray(d, list));
+                    all = Some(match all {
+                        Some(a) => cx.ins(|d| Insn::ConcatArray(d, a, arr)),
+                        None => arr,
+                    });
+                }
+                Ok(all.expect("an Array of at least one part"))
             }
             Kind::RangeNode { left, right } => {
                 let begin = self.opt(cx, left.as_deref())?;
@@ -4254,6 +4280,25 @@ impl<'a> Compiler<'a> {
 pub fn errinfo_sym() -> Sym { intern("$!") }
 
 /// The Fixnum of an Integer literal, or None (a Bignum).
+/// An Array literal of so many immediates is a `dup_array`, not a `new_array` of a `lit` for each.  Shorter ones stay
+/// `new_array`: machine code makes them in line.
+const LONG_LITERAL: usize = 32;
+/// The most elements of a `new_array` of an Array literal.
+const MAX_ELEMENTS: usize = 1024;
+
+/// The value of a literal that is no object of the heap.
+fn immediate(n: &Node) -> Option<V> {
+    match &n.kind {
+        Kind::IntegerNode { value } => pint_fixnum(value),
+        Kind::FloatNode { value } => V::flonum(*value),
+        Kind::SymbolNode { unescaped } => std::str::from_utf8(unescaped).ok().filter(|s| s.is_ascii()).map(|s| V::symbol(intern(s))),
+        Kind::NilNode => Some(V::NIL),
+        Kind::TrueNode => Some(V::TRUE),
+        Kind::FalseNode => Some(V::FALSE),
+        _ => None,
+    }
+}
+
 fn pint_fixnum(value: &crate::prism::PInt) -> Option<V> {
     match value.words[..] {
         [] => Some(0),

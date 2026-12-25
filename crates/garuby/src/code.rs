@@ -92,7 +92,7 @@ pub enum Op {
     GetConstantFrom(u32, u32, Sym),
     /// (scope, name, value)
     SetConstantIn(u32, Sym, u32),
-    /// (destination, name), and `Insn::GetRegexp` and `Insn::GetSpecial` (the number of the literal or the group): one
+    /// (destination, name), and `Insn::GetRegexp` and `Insn::GetSpecial` (the number of the literal or the group), and `Insn::DupArray`: one
     /// variant, as two more cost gcd +0.6 % (`OptSize`).
     GetGlobal(u32, Global),
     SetGlobal(Sym, u32),
@@ -194,6 +194,7 @@ pub enum Global {
     Name(Sym),
     Regexp(u32),
     Special(u32),
+    Array(u32),
 }
 
 /// `Op::OptSize`'s bit for `opt_length` in the site operand (sites are below 2^24).
@@ -525,8 +526,17 @@ impl Code {
     #[inline]
     pub fn is_deferred(&self) -> bool { self.frame == DEFERRED }
 
-    /// This, of a function without its body.
-    pub fn deferred(self) -> Code { Code { frame: DEFERRED, simple: false, fast_block: false, ..self } }
+    /// The code of `f`, a function whose body is not compiled yet.
+    pub fn deferred(f: &Func<Insn>, info: &FuncInfo) -> Code { Code { frame: DEFERRED, simple: false, fast_block: false, ..Code::without_body(f, info, 0) } }
+
+    /// What does not come from the body of `f`, whose frame has `nregs` registers.
+    fn without_body(f: &Func<Insn>, info: &FuncInfo, nregs: u32) -> Code {
+        let nparams = f.blocks[0].params.len() as u32 - 1;
+        // A pack block is taken only with one argument.
+        let (fast_lo, fast_span) = if info.pack { (1, 0) } else { (nparams, u32::MAX) };
+        let fast_block = !info.rest && !(info.npost > 0 || info.kw || info.block_param) && nregs + info.nenv <= crate::vm::SMALL_FRAME as u32;
+        Code { name: f.name.clone(), ops: Vec::new(), ivar_names: Vec::new(), lines: Vec::new(), block_level: u16::try_from(info.block_level).expect("blocks nested too deep"), handlers: Vec::new(), nregs, nenv: info.nenv, frame: nregs + info.nenv, nparams, nrequired: info.nrequired, npost: info.npost, rest: info.rest, rest_or_post: info.rest || info.npost > 0, block_param: info.block_param, block_args_slow: info.npost > 0 || info.kw || info.block_param, kw: info.kw, simple: !info.rest && info.npost == 0 && !info.kw && !info.block_param && info.nrequired == nparams && nregs + info.nenv > nparams, file: info.file, pack: info.pack, values: info.values, fast_block, fast_lo, fast_span, pool: Vec::new() }
+    }
 
     pub fn handler(&self, pc: usize) -> Option<&Handler> {
         self.handlers.binary_search_by_key(&(pc as u32), |h| h.pc).ok().map(|i| &self.handlers[i])
@@ -780,11 +790,7 @@ pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables, jit: bool) -> 
     let nregs = a.n + 1;
     let pool = f.pool.iter().map(|v| bassan::Value(l.reg[v.index()])).collect();
     let ivar_names = take_ivar_names(&mut l.ops, sites);
-    let nparams = f.blocks[0].params.len() as u32 - 1;
-    // A pack block is taken only with one argument.
-    let (fast_lo, fast_span) = if info.pack { (1, 0) } else { (nparams, u32::MAX) };
-    let fast_block = !info.rest && !(info.npost > 0 || info.kw || info.block_param) && nregs + info.nenv <= crate::vm::SMALL_FRAME as u32;
-    let code = Code { name: f.name.clone(), ops: l.ops.into_iter().map(std::cell::Cell::new).collect(), ivar_names, lines: l.lines, block_level: u16::try_from(info.block_level).expect("blocks nested too deep"), handlers: l.handlers, nregs, nenv: info.nenv, frame: nregs + info.nenv, nparams: f.blocks[0].params.len() as u32 - 1, nrequired: info.nrequired, npost: info.npost, rest: info.rest, rest_or_post: info.rest || info.npost > 0, block_param: info.block_param, block_args_slow: info.npost > 0 || info.kw || info.block_param, kw: info.kw, simple: !info.rest && info.npost == 0 && !info.kw && !info.block_param && info.nrequired == f.blocks[0].params.len() as u32 - 1 && nregs + info.nenv >= f.blocks[0].params.len() as u32, file: info.file, pack: info.pack, values: info.values, fast_block, fast_lo, fast_span, pool };
+    let code = Code { ops: l.ops.into_iter().map(std::cell::Cell::new).collect(), ivar_names, lines: l.lines, handlers: l.handlers, pool, ..Code::without_body(f, info, nregs) };
     (code, l.reg, map)
 }
 
@@ -1748,6 +1754,7 @@ fn op_of(inst: &Insn, tables: &mut Tables, imm: Option<i32>) -> Op {
         Insn::SetConstantIn(scope, name, v) => Op::SetConstantIn(scope.0, name, v.0),
         Insn::GetGlobal(d, name) => Op::GetGlobal(d.0, Global::Name(name)),
         Insn::GetRegexp(d, i) => Op::GetGlobal(d.0, Global::Regexp(i)),
+        Insn::DupArray(d, i) => Op::GetGlobal(d.0, Global::Array(i)),
         Insn::GetSpecial(d, k) => Op::GetGlobal(d.0, Global::Special(k)),
         Insn::SetGlobal(name, v) => Op::SetGlobal(name, v.0),
         Insn::InvokeBlock(d, args, kw, splat) => Op::InvokeBlock(d.0, args.start, args.len, kw, splat),
@@ -1832,6 +1839,7 @@ impl fmt::Display for Code {
                 Op::SetConstantIn(scope, name, v) => write!(f, "set_constant_in v{scope}, :{}, v{v}", name.name())?,
                 Op::GetGlobal(d, Global::Name(name)) => write!(f, "v{d} = get_global :{}", name.name())?,
                 Op::GetGlobal(d, Global::Regexp(i)) => write!(f, "v{d} = get_regexp regexp{i}")?,
+                Op::GetGlobal(d, Global::Array(i)) => write!(f, "v{d} = dup_array array{i}")?,
                 Op::GetGlobal(d, Global::Special(k)) => write!(f, "v{d} = get_special {k}")?,
                 Op::SetGlobal(name, v) => write!(f, "set_global :{}, v{v}", name.name())?,
                 Op::InvokeBlock(d, start, len, kw, splat) => write!(f, "v{d} = invoke_block {}pool[{start}..{}]{}", if splat { "*" } else { "" }, start + len, if kw { " keywords" } else { "" })?,
