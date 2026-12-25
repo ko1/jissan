@@ -223,7 +223,7 @@ class IO
       r = __io_ask(path, :to_path)
       path = __str(r == false ? path : r)
     end
-    raise Encoding::CompatibilityError, "path name must be ASCII-compatible string (#{path.encoding}): #{path.inspect}" unless path.encoding.ascii_compatible?
+    raise Encoding::CompatibilityError, "path name must be ASCII-compatible (#{path.encoding}): #{path.inspect}" unless path.encoding.ascii_compatible?
     raise ArgumentError, "path name contains null byte" if path.include?("\0")
     path
   end

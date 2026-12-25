@@ -1,0 +1,52 @@
+to_s: 1829757038
+inspect: 2761636078
+absolute?: 4135006598
+relative?: 1317567390
+root?: 1997327611
+basename: 1595423530
+basename(.rb): 3182497562
+dirname: 60366776
+extname: 3002056330
+cleanpath: 3964424702
+cleanpath(true): 3001184780
+parent: 2087663020
+each_filename: 4161497181
+split: 115970193
+sub_ext: 730694223
+sub_ext(''): 838132503
+sub: 1734269552
+sub(re): 736751788
++: 1461313825
++str: 1465211303
+/: 1461313825
+join: 841203393
+<=>: 1602023157
+<=>self: 1647318663
+<=>str: 1176528199
+==: 1572518087
+relative_path_from: 1160832575
+relative_path_from(.): 248795765
+ascend: 3274981839
+descend: 4082859013
+expand_path: 1693535264
+fnmatch: 2154136455
+freeze: 1429404311
+Pathname(): 1924331231
+mountpoint?: 2597580219
+to_s dup: 1924331231
+new(nil): 1165821990
+new(1): 1165821990
+new(null): 383079410
+new(utf16): 1916032782
+Pathname(to_path): 3559936660
+Pathname(File): 1996998574
++nil: 1165821990
+relative_path_from abs/rel: 2581047215
+bad @path: 569116051
+null @path: 383079410
+private: 1412768470
+public: 3098533470
+singleton: 967823181
+consts: 942779947
+Kernel#Pathname: 10033685
+arity: 711110168

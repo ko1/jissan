@@ -31,6 +31,27 @@ module ObjectSpace
   end
   private_class_method :__finalize
 
+  # Instances of Class, Module and the classes below them (a singleton class's, as Foo.singleton_class: Foo and its
+  # subclasses) only: garuby does not walk the heap.  Anything else is NotImplementedError.
+  def self.each_object(mod = nil)
+    return to_enum(:each_object, *mod) unless block_given?
+    unless Module === mod && (mod == Module || mod == Class || (mod.is_a?(Class) && mod <= Module) || mod.singleton_class?)
+      raise NotImplementedError, "ObjectSpace.each_object(#{mod.inspect}) is not implemented (only classes and modules)"
+    end
+    n = 0
+    __all_classes.each do |c|
+      next unless mod === c
+      yield c
+      n += 1
+    end
+    n
+  end
+
+  def self.garbage_collect(full_mark: true, immediate_mark: true, immediate_sweep: true)
+    GC.start
+    nil
+  end
+
   class WeakMap
     include Enumerable
     def initialize
