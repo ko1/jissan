@@ -1,4 +1,7 @@
 /* Methods in C that Ruby's core calls or that stand in place of its own (docs/cext.md 5). */
+#include <errno.h>
+#include <poll.h>
+#include <time.h>
 #include <ruby.h>
 
 struct key { long n; };
@@ -37,6 +40,16 @@ static VALUE t_override(VALUE self)
     return Qnil;
 }
 
+/* the errno of a wait in C while another Thread computes: 0, no signal of the VM's own ends it */
+static VALUE
+t_nap(VALUE self, VALUE how, VALUE ms)
+{
+    const struct timespec ts = { 0, NUM2INT(ms) * 1000000L };
+    errno = 0;
+    if (FIX2INT(how) == 0) nanosleep(&ts, NULL); else poll(NULL, 0, NUM2INT(ms));
+    return INT2FIX(errno);
+}
+
 void
 Init_cext_core_test(void)
 {
@@ -62,6 +75,7 @@ Init_cext_core_test(void)
     const VALUE a = rb_define_class("CPair", k);
     rb_define_method(a, "to_ary", key_to_ary, 0);
     rb_define_singleton_method(m, "const_missing", const_missing, 1);
+    rb_define_singleton_method(m, "nap", t_nap, 2);
     rb_define_singleton_method(m, "override", t_override, 0);
     rb_define_method(rb_define_class("CWriter", rb_cObject), "write", write_, 1);
     rb_define_method(rb_define_class("CArray", rb_cArray), "[]", ary_aref, -1);

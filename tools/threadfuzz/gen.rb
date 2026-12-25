@@ -260,7 +260,20 @@ def alone
   S
 end
 
-KINDS = %i[shared_io shared_io closers signals signals alone weak fibers spinners counter counter pipeline pipeline condition victims victims losers losers locals pipes timeouts]
+# Threads in a loop of the core's own Ruby that never ends: others run, and a kill, an exception or a Timeout ends it.
+def endless
+  i = id
+  f = pick("e = (1..).each; loop { e.next }", "(1..).lazy.select { false }.first(1)", "(1..).each_entry.sum", "Enumerator.new { |y| loop { y << 1 } }.find { false }", "[1].cycle.min",
+           "h = {}; loop { h.update({ a: 1 }) }", "(1..).each_slice(2) { }", "s = Set.new; loop { s.merge([1, 2]) }", "Enumerator.produce(1) { 1 }.find_index(2)", "a = [3, 1]; loop { a.sort_by! { _1 } }")
+  stop = pick("t#{i}.kill; t#{i}.value.inspect", "t#{i}.raise(IOError, \"x\"); (t#{i}.value rescue $!.message)")
+  <<~S
+    t#{i} = Thread.new { Thread.current.report_on_exception = false; #{f} }
+    checks << -> { sleep 0.00#{n(1, 9)}; r = begin; #{stop}; end; "endless #{i} \#{r}" }
+  S
+end
+
+KINDS = %i[endless shared_io shared_io closers signals signals alone weak fibers spinners counter counter pipeline pipeline condition victims victims losers losers locals pipes timeouts]
 puts "require \"monitor\"; require \"timeout\"", "$stdout.sync = true", "checks = []"
+puts endless if ARGV[1]
 n(2, 7).times { puts send(KINDS[R.rand(KINDS.size)]) }
 puts "checks.each { |c| puts c.call }", "puts \"end 0\""

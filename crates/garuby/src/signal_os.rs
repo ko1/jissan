@@ -3,7 +3,7 @@
 
 use crate::interrupt::Words;
 use std::ffi::c_int;
-use std::sync::atomic::{AtomicPtr, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering::Relaxed, Ordering::SeqCst};
 
 #[repr(C)]
 struct SigAction {
@@ -26,6 +26,8 @@ unsafe extern "C" {
     fn timer_create(clock: c_int, event: *const SigEvent, timer: *mut usize) -> c_int;
     fn timer_settime(timer: usize, flags: c_int, new: *const [TimeSpec; 2], old: *mut [TimeSpec; 2]) -> c_int;
     fn gettid() -> c_int;
+    fn tgkill(pid: c_int, tid: c_int, signo: c_int) -> c_int;
+    fn sigwait(set: *const [u64; 16], signo: *mut c_int) -> c_int;
     fn ppoll(fds: *mut PollFd, n: u64, timeout: *const TimeSpec, mask: *const [u64; 16]) -> c_int;
 }
 
@@ -227,14 +229,62 @@ const SA_RESTART: c_int = 0x1000_0000;
 const SIGEV_THREAD_ID: c_int = 4;
 const MONOTONIC: c_int = 1;
 
-extern "C" fn on_timer(_: c_int) { crate::interrupt::tick(); }
+/// What the interpreter's thread is in, for the timer's (`RUBY`, or one of the others).
+static PLACE: AtomicU32 = AtomicU32::new(RUBY);
+/// There is a timer.
+static TIMED: AtomicBool = AtomicBool::new(false);
+const RUBY: u32 = 0;
+/// The signal is on its way to it.
+const SENT: u32 = 1;
+/// In C code of an extension, whose system calls a signal would end (`nanosleep`, `poll`: never restarted).
+const IN_C: u32 = 2;
+/// So, and the time came: the tick is made when C returns.
+const LATE: u32 = 3;
+
+extern "C" fn on_timer(_: c_int) {
+    crate::interrupt::tick();
+    PLACE.store(RUBY, SeqCst);
+}
+
+/// The interpreter's thread goes into C code of an extension.  No signal of the timer comes in it: one that was sent is waited for.
+#[inline]
+pub fn enter_c() {
+    while TIMED.load(Relaxed) && PLACE.compare_exchange(RUBY, IN_C, SeqCst, SeqCst).is_err_and(|p| p == SENT) {
+        std::thread::yield_now();
+    }
+}
+
+/// It is back in Rust, or C called it.
+#[inline]
+pub fn leave_c() {
+    if TIMED.load(Relaxed) && PLACE.swap(RUBY, SeqCst) == LATE {
+        crate::interrupt::tick();
+    }
+}
+
+/// The timer's thread: hands each firing on to the interpreter's thread `tid`, or leaves it for `leave_c`.
+fn pass_on(tid: c_int) -> ! {
+    let set: [u64; 16] = std::array::from_fn(|i| if i == 0 { 1 << (VTALRM - 1) } else { 0 });
+    let mut signo = 0;
+    loop {
+        // S13: a set and a place for the number.
+        unsafe { sigwait(&set, &mut signo) };
+        if PLACE.compare_exchange(RUBY, SENT, SeqCst, SeqCst).is_ok() {
+            // S14: three integers.
+            unsafe { tgkill(std::process::id() as c_int, tid, VTALRM) };
+        } else {
+            let _ = PLACE.compare_exchange(IN_C, LATE, SeqCst, SeqCst);
+        }
+    }
+}
 
 /// The timer of the Threads (docs/threads.md 4).
 pub struct Timer(usize);
 
 impl Timer {
-    /// One that calls `interrupt::tick` on the thread that makes it.  The system calls of a C library go on after it
-    /// (`SA_RESTART`).  A child process gets neither the timer nor the handler.
+    /// One that calls `interrupt::tick` on the thread that makes it, but not in C code (`enter_c`): its signal goes to a
+    /// thread of its own, which sends it on.  Other system calls go on after it (`SA_RESTART`).  A child process gets
+    /// neither the timer nor the handler.
     pub fn new() -> Option<Timer> {
         let new = SigAction { handler: on_timer as *const () as usize, mask: [!0; 16], flags: SA_ONSTACK | SA_RESTART, restorer: 0 };
         // S3: as in `set`; the handler is async-signal-safe.
@@ -242,7 +292,18 @@ impl Timer {
             return None;
         }
         // S10: no argument.
-        let tid = unsafe { gettid() };
+        let me = unsafe { gettid() };
+        let (send, get) = std::sync::mpsc::channel();
+        let old = set_mask(&[!0; 16]);
+        let made = std::thread::Builder::new().name("timer".into()).stack_size(1 << 16).spawn(move || {
+            // S10: as above.
+            let _ = send.send(unsafe { gettid() });
+            pass_on(me)
+        });
+        set_mask(&old);
+        made.ok()?;
+        let tid = get.recv().ok()?;
+        TIMED.store(true, Relaxed);
         let event = SigEvent { value: 0, signo: VTALRM, notify: SIGEV_THREAD_ID, tid, rest: [0; 11] };
         let mut id = 0;
         // S11: structs of libc's layout; the id is written when it is 0.

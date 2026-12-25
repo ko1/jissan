@@ -51,8 +51,9 @@ module ObjectSpace
     NONE__ = Object.new
     private_constant :NONE__
 
-    private def initialize = __weak_new(self, false)
-    private def initialize_copy(o) = __weak_new(self, false)
+    # (the entries are made at the first use, so also without `super` here)
+    private def initialize = nil
+    private def initialize_copy(o) = nil
 
     def []=(k, v)
       __weak_set(self, nil, k, v)
@@ -111,8 +112,9 @@ module ObjectSpace
     NONE__ = Object.new
     private_constant :NONE__
 
-    private def initialize = __weak_new(self, true)
-    private def initialize_copy(o) = __weak_new(self, true)
+    # (the entries are made at the first use, so also without `super` here)
+    private def initialize = nil
+    private def initialize_copy(o) = nil
 
     # (a small number, also of a `hash` that is not one)
     private def __hash_of(k) = k.__send__(:hash) & 0xfff_ffff_ffff_ffff
@@ -125,7 +127,8 @@ module ObjectSpace
       end
       h = __hash_of(k)
       x = __find(k, h)
-      __weak_set(self, h, NONE__.equal?(x) ? k : x, v)
+      # (`eql?` may have deleted it)
+      __weak_set(self, h, NONE__.equal?(x) || NONE__.equal?(__weak_get(self, h, x, NONE__)) ? k : x, v)
     end
 
     def [](k) = __weak_get(self, h = __hash_of(k), __find(k, h), nil)

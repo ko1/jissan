@@ -60,15 +60,18 @@ class Thread
     @__priority = n.to_int.clamp(-3, 3)
   end
 
+  def dup = Kernel.raise(TypeError, "allocator undefined for #{self.class}")
+  def clone(freeze: nil) = dup
+
   def group = @__group || ThreadGroup::Default
   def native_thread_id = alive? ? Process.pid : nil
 
   def fetch(key, *default)
     Kernel.raise ArgumentError, "wrong number of arguments (given #{default.size + 1}, expected 1..2)" if default.size > 1
     warn("block supersedes default value argument", uplevel: 0) if block_given? && !default.empty?
-    key = __key(key)
+    k = __key(key)
     h = __locals
-    return h[key] if h&.key?(key)
+    return h[k] if h&.key?(k)
     return yield(key) if block_given?
     return default[0] unless default.empty?
     Kernel.raise KeyError, "key not found: #{key.inspect}"
@@ -189,6 +192,7 @@ class ThreadGroup
   def add(thread)
     raise ThreadError, "can't move to the frozen thread group" if frozen?
     raise ThreadError, "can't move to the enclosed thread group" if enclosed?
+    raise TypeError, "wrong argument type #{thread.nil? ? "nil" : thread.class} (expected VM/thread)" unless Thread === thread
     from = thread.group
     raise ThreadError, "can't move from the frozen thread group" if from.frozen?
     raise ThreadError, "can't move from the enclosed thread group" if from&.enclosed?

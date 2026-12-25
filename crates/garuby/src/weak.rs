@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 use super::*;
+use crate::io::class_named;
 use crate::heap::Collector;
 use std::collections::VecDeque;
 
@@ -169,8 +170,10 @@ impl Vm<'_> {
         while let Some(w) = self.weak.as_mut().filter(|w| w.is_due()) {
             let (f, id) = w.due.pop_front().expect("one is due");
             w.running = true;
-            let r = self.run_finalizer(f, id, top);
+            let r = self.finalizing(|vm| vm.run_finalizer(f, id, top));
             self.weak().running = false;
+            // (what was sent meanwhile)
+            self.int_again();
             r?;
         }
         Ok(())
@@ -201,11 +204,12 @@ impl Vm<'_> {
     /// The number of a key of a WeakMap.
     fn weak_number(&self, k: Value) -> u64 { if k.is_object() { self.heap.identity(k) as u64 } else { k.raw() } }
 
-    pub(crate) fn has_finalizers(&self) -> bool { self.weak.as_ref().is_some_and(|w| !w.finals.is_empty()) }
+    /// It may have finalizers: the mark saves the look through all of them.
+    fn finalized(&self, v: Value) -> bool { self.weak.as_ref().is_some_and(|w| !w.finals.is_empty()) && self.get_ivar(v, intern("__finalized")) != Value::NIL }
 
     /// `dup` and `clone`: the copy has the finalizers of its original.
     pub(crate) fn copy_finalizers(&mut self, from: Value, to: Value) {
-        if !self.has_finalizers() {
+        if !self.finalized(from) {
             return;
         }
         // (its `object_id`, made here: `new_integer_i128` may collect, and `to` is no root)
@@ -222,48 +226,51 @@ pub(crate) fn define(vm: &mut Vm) {
     // __finalizer(obj, its id, callable or nil): adds one; nil: drops those of `obj`.
     vm.def_private(k, "__finalizer", 3, |vm, a| {
         let (obj, id, callable) = (vm.arg(&a, 0), vm.arg(&a, 1), vm.arg(&a, 2));
-        let w = vm.weak();
         if callable == Value::NIL {
-            w.finals.retain(|f| f.obj != obj);
+            if vm.finalized(obj) {
+                vm.weak().finals.retain(|f| f.obj != obj);
+            }
         } else {
-            w.finals.push(Final { obj, callable, id });
+            vm.weak().finals.push(Final { obj, callable, id });
+            // (`dup` of a String without instance variables copies the bytes only: one that has a finalizer has one)
+            vm.set_ivar_unchecked(obj, intern("__finalized"), Value::TRUE)?;
         }
         Ok(Value::NIL)
     });
     vm.def_private(k, "__finalizers", 1, |vm, a| {
         let obj = vm.arg(&a, 0);
+        if !vm.finalized(obj) {
+            return Ok(vm.new_array(Vec::new()));
+        }
         let l = vm.weak().finals.iter().filter(|f| f.obj == obj).map(|f| f.callable).collect();
         Ok(vm.new_array(l))
     });
-    // __weak_new(map, a WeakKeyMap?): its entries.
-    vm.def_private(k, "__weak_new", 2, |vm, a| {
-        let (owner, keys_only) = (vm.arg(&a, 0), vm.arg(&a, 1).truthy());
-        let w = vm.weak();
-        let m = Some(Map { owner, keys_only, entries: Vec::new(), index: Default::default(), live: 0, reached: false });
-        let i = match w.maps.iter().position(|m| m.is_none()) {
-            Some(i) => {
-                w.maps[i] = m;
-                i
-            }
-            None => {
-                w.maps.push(m);
-                w.maps.len() - 1
-            }
-        };
-        vm.set_ivar_unchecked(owner, intern("__weak"), Value::fixnum(i as i64).expect("an index"))?;
-        Ok(Value::NIL)
-    });
+    /// The entries of the map `a`'s first argument is, made at its first use.  The index in its instance variable is another's
+    /// if it was copied with it.
     fn map<'a>(vm: &'a mut Vm, a: &Args) -> Result<&'a mut Map> {
-        let i = vm.get_ivar(vm.arg(a, 0), intern("__weak"));
-        if !i.is_fixnum() {
-            return err(ClassId::ARGUMENT_ERROR, "uninitialized weak map");
+        let owner = vm.arg(a, 0);
+        let i = vm.get_ivar(owner, intern("__weak"));
+        let own = |w: &Weak, i: usize| w.maps.get(i).is_some_and(|m| m.as_ref().is_some_and(|m| m.owner == owner));
+        if i.is_fixnum() && own(vm.weak(), i.as_fixnum() as usize) {
+            return Ok(vm.weak().maps[i.as_fixnum() as usize].as_mut().expect("its own"));
         }
-        Ok(vm.weak().maps[i.as_fixnum() as usize].as_mut().expect("a map that is reached"))
+        let space = class_named(vm, "ObjectSpace");
+        let keyed = crate::builtins::const_class(vm, space, "WeakKeyMap");
+        let keys_only = keyed.is_some_and(|k| vm.subclass_of(vm.heap.class(owner), k));
+        let w = vm.weak();
+        let i = w.maps.iter().position(|m| m.is_none()).unwrap_or(w.maps.len());
+        if i == w.maps.len() {
+            w.maps.push(None);
+        }
+        w.maps[i] = Some(Map { owner, keys_only, entries: Vec::new(), index: Default::default(), live: 0, reached: false });
+        vm.set_ivar_unchecked(owner, intern("__weak"), Value::fixnum(i as i64).expect("an index"))?;
+        Ok(vm.weak().maps[i].as_mut().expect("just made"))
     }
     /// The number of the key: `hash` (nil: its identity).
     fn number(vm: &Vm, hash: Value, k: Value) -> u64 { if hash == Value::NIL { vm.weak_number(k) } else { hash.raw() } }
     // __weak_set(map, hash, key, value)
     vm.def_private(k, "__weak_set", 4, |vm, a| {
+        map(vm, &a)?; // (made before the others are read)
         let (h, k, v) = (vm.arg(&a, 1), vm.arg(&a, 2), vm.arg(&a, 3));
         let n = number(vm, h, k);
         map(vm, &a)?.set(n, k, v);
@@ -271,6 +278,7 @@ pub(crate) fn define(vm: &mut Vm) {
     });
     // __weak_get(map, hash, key, none): the value, or `none`.
     vm.def_private(k, "__weak_get", 4, |vm, a| {
+        map(vm, &a)?;
         let (h, k, none) = (vm.arg(&a, 1), vm.arg(&a, 2), vm.arg(&a, 3));
         let n = number(vm, h, k);
         let m = map(vm, &a)?;
@@ -278,6 +286,7 @@ pub(crate) fn define(vm: &mut Vm) {
     });
     // __weak_delete(map, hash, key, none): the value it had, or `none`.
     vm.def_private(k, "__weak_delete", 4, |vm, a| {
+        map(vm, &a)?;
         let (h, k, none) = (vm.arg(&a, 1), vm.arg(&a, 2), vm.arg(&a, 3));
         let n = number(vm, h, k);
         Ok(map(vm, &a)?.delete(n, k).unwrap_or(none))

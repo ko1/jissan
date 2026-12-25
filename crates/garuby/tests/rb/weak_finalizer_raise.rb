@@ -1,0 +1,19 @@
+# an exception sent while a finalizer runs comes after it
+def deep(n) = n == 0 ? 0 : deep(n - 1) + 1
+log = []
+t = Thread.new do
+  Thread.current.report_on_exception = false
+  3.times { ObjectSpace.define_finalizer(Object.new, proc { log << :in; sleep 0.05; log << :out }) }
+  deep(200)
+  begin
+    GC.start
+    sleep 1
+    log << :no
+  rescue => e
+    log << e.message
+  end
+end
+sleep 0.02
+t.raise "sent"
+t.join
+p log.first(2), log.last, log.count(:in) == log.count(:out), log.include?(:no)

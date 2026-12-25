@@ -1,0 +1,22 @@
+:closed
+"stream closed in another thread"
+"stream closed in another thread"
+:closed
+"TypeError: exception class/object expected"
+"TypeError: exception class/object expected"
+"ArgumentError: only cause is given with no arguments"
+true
+[RuntimeError, "", "x"]
+"TypeError: exception class/object expected"
+[RuntimeError, ""]
+"TypeError: allocator undefined for Thread"
+"TypeError: allocator undefined for Thread"
+"TypeError: wrong argument type Integer (expected VM/thread)"
+"KeyError: key not found: \"a b\""
+1
+0
+nil
+1
+2
+nil
+[1]

@@ -35,6 +35,9 @@ module MFor end
 t(:named) { MFor.const_set(:In, Module.new); module MFor::In; class Deep; class Er; end; end; end; [MFor::In::Deep, MFor::In::Deep::Er.name] }
 t(:anon) { m = Module.new; Object.const_set(:MAnon, m); module MAnon; class In; def x = raise("x"); end; end; [MAnon::In, MAnon::In.new.class.name] }
 
+t(:nap) { stop = false; th = Thread.new { nil until stop }; r = 6.times.map { |i| Thread.pass if i == 0; CCore.nap(i % 2, 60) }; stop = true; th.join; r }
+t(:switch_in_c) { n = 0; ts = 3.times.map { Thread.new { 300.times { [k(2), k(3)].each { |x| x.each { |y| n += 1; Thread.pass if y == 1 } } } } }; ts.each(&:join); n }
+
 # last: the core's own methods replaced
 a = [1, 2, 3]
 def plus(x, y) = x + y

@@ -36,13 +36,16 @@ fn args(vm: &Vm) -> Args { vm.ec.cext.frames.last().expect("a frame of an extens
 fn may_raise(f: impl FnOnce(&mut Vm<'static>, &Args) -> Result) -> Word {
     let vm = ffi::vm();
     let a = args(vm);
-    match f(vm, &a) {
+    crate::signal_os::leave_c();
+    let r = match f(vm, &a) {
         Ok(v) => word(vm, v),
         Err(e) => {
             vm.cext.pending = Some(e);
             RAISED
         }
-    }
+    };
+    crate::signal_os::enter_c();
+    r
 }
 
 fn sym(id: Word) -> Sym {

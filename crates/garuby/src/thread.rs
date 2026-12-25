@@ -21,8 +21,25 @@ pub(crate) const NAMES: [&str; 9] = ["Thread", "ThreadGroup", "ThreadError", "Cl
 const QUANTUM: Duration = Duration::from_millis(100);
 /// How often a Thread that computes looks at the descriptors that others wait for.
 const LOOK: Duration = Duration::from_millis(10);
-/// Until the next try where a switch was not possible.
+/// Where a switch was not possible, so many checks after it try again (the method ends soon), and then those this much later.
+const TRIES: u32 = 100;
 const AGAIN: Duration = Duration::from_millis(1);
+/// So often in a row (twice the time slice): it is switched all the same, a method that `holds` or not.
+const HELD: u32 = 200;
+
+/// Does the method `name` of `<internal:file>` change its receiver, an argument or a table in more than one step?  Another
+/// Thread sees none of them half done, as in CRuby, where these are C (the table: docs/threads.md 3).
+fn holds(file: &str, name: &str) -> bool {
+    match file {
+        "thread" | "monitor" | "ractor" | "objspace" | "stringio" | "strscan" | "env" | "encoding" | "process" | "argf" => true,
+        "set" => matches!(name, "initialize" | "initialize_copy" | "add?" | "delete?" | "replace" | "merge" | "subtract" | "hash" | "reset" | "__flatten_from" | "compare_by_identity") || name.ends_with('!'),
+        "dirext" => matches!(name, "chdir" | "each" | "children" | "read" | "pos=" | "seek" | "rewind" | "close" | "__entries" | "__on"),
+        "enumx" => matches!(name, "feed" | "rewind" | "initialize_copy"),
+        "timeext" => matches!(name, "utc" | "localtime" | "__civil"),
+        // Array, Hash and String
+        _ => name.ends_with('!') || matches!(name, "[]=" | "insert" | "replace" | "update" | "delete_if" | "keep_if"),
+    }
+}
 /// The bits of an owner (`Vm::me`) that are the index of its Thread.
 const INDEX_BITS: u32 = 16;
 
@@ -53,13 +70,15 @@ struct Thread {
     killed: bool,
     /// It takes a Mutex back whatever comes: interrupts wait.
     hard: bool,
+    /// It runs a finalizer, which drops what is raised in it: what was sent comes after it.
+    finalizes: bool,
     /// `$?` while it does not run.
     status: Value,
 }
 
 impl Thread {
     fn new(obj: Value, state: State) -> Self {
-        Thread { obj, state, fiber: 0, root: 0, born: 0, args: Vec::new(), kw: false, ints: VecDeque::new(), masks: Vec::new(), killed: false, hard: false, status: Value::NIL }
+        Thread { obj, state, fiber: 0, root: 0, born: 0, args: Vec::new(), kw: false, ints: VecDeque::new(), masks: Vec::new(), killed: false, hard: false, finalizes: false, status: Value::NIL }
     }
 }
 
@@ -125,6 +144,9 @@ pub(crate) struct Threads {
     next_waiter: u64,
     /// When the one running was switched to.
     since: Option<Instant>,
+    /// The checks in a row at which it could not be switched, and how often there were `TRIES` of them.
+    tries: u32,
+    held: u32,
     timer: Option<Timer>,
     /// When it fires.
     tick_at: Option<Instant>,
@@ -149,7 +171,7 @@ impl Threads {
     pub(crate) fn new() -> Self {
         let c = ClassId::OBJECT;
         let e = ClassId::STANDARD_ERROR;
-        Threads { list: vec![Thread::new(Value::NIL, State::Run)], cur: 0, live: 1, queue: VecDeque::new(), waiters: Vec::new(), waiting: Default::default(), next_waiter: 0, since: None, timer: None, tick_at: None, stress: 0, report: true, abort: false, ignore_deadlock: false, class: c, location: c, mutex: c, monitor: c, error: e, closed_error: e, fatal: ClassId::EXCEPTION, names: None }
+        Threads { list: vec![Thread::new(Value::NIL, State::Run)], cur: 0, live: 1, queue: VecDeque::new(), waiters: Vec::new(), waiting: Default::default(), next_waiter: 0, since: None, tries: 0, held: 0, timer: None, tick_at: None, stress: 0, report: true, abort: false, ignore_deadlock: false, class: c, location: c, mutex: c, monitor: c, error: e, closed_error: e, fatal: ClassId::EXCEPTION, names: None }
     }
 
     pub(crate) fn current(&self) -> usize { self.cur }
@@ -403,13 +425,21 @@ impl Vm<'_> {
         }
     }
 
-    /// Is the frame on top the program's?  Not in a method of the core that is written in Ruby and got no block (docs/threads.md 3).
+    /// Not while a file of the core is loaded, nor in a method of the core that `holds` (from the top to the program's
+    /// first frame), if it got no block (docs/threads.md 3).
     pub(super) fn may_switch(&self) -> bool {
         self.internal_load == 0
-            && self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0).is_none_or(|f| {
-                let file = self.codes[f.func.0 as usize].file;
-                f.blk != NO_BLOCK || !(self.files[file as usize].starts_with("<internal:") || self.embedded.contains(&file))
-            })
+            && self.ec.frames.iter().rev().filter(|f| f.flags & BUILTIN == 0).map_while(|f| {
+                let code = &self.codes[f.func.0 as usize];
+                let file = &*self.files[code.file as usize];
+                let own = match file.strip_prefix("<internal:") {
+                    Some(n) => Some(n.trim_end_matches('>')),
+                    // (`…/stringio.rb`)
+                    None if self.embedded.contains(&code.file) => file.rsplit('/').next().and_then(|n| n.strip_suffix(".rb")),
+                    None => None,
+                };
+                own.map(|n| f.blk == NO_BLOCK && holds(n, &code.name))
+            }).all(|held| !held)
     }
 
     // --- interrupts
@@ -419,7 +449,7 @@ impl Vm<'_> {
     #[inline(never)]
     pub(super) fn thread_ints(&mut self, blocking: bool) -> Result<()> {
         let tick = self.threads.forget_tick();
-        if tick {
+        if tick && self.threads.tries == 0 {
             if let Some(b) = &mut self.blop {
                 b.look();
             }
@@ -429,11 +459,18 @@ impl Vm<'_> {
         let signal = me != 0 && interrupt::signals() && !self.main_holds();
         let over = tick && self.threads.since.is_none_or(|s| s.elapsed() >= self.quantum());
         let switch = signal || !self.threads.queue.is_empty() && (over || self.threads.stress != 0 && self.threads.random(3) == 0);
-        if (switch || self.int_index(blocking).is_some()) && !blocking && !self.may_switch() {
-            let now = Instant::now();
-            self.thread_tick_at(now + AGAIN, now);
+        if (switch || self.int_index(blocking).is_some()) && !blocking && !self.may_switch() && (self.internal_load != 0 || self.threads.held < HELD) {
+            if self.threads.tries < TRIES {
+                self.threads.tries += 1;
+                interrupt::tick();
+            } else {
+                (self.threads.tries, self.threads.held) = (0, self.threads.held + 1);
+                let now = Instant::now();
+                self.thread_tick_at(now + AGAIN, now);
+            }
             return Ok(());
         }
+        (self.threads.tries, self.threads.held) = (0, 0);
         if signal {
             self.thread_wake_main();
             self.threads.queue.pop_front();
@@ -449,6 +486,9 @@ impl Vm<'_> {
     /// The first interrupt sent to the Thread running that its masks let through.
     fn int_index(&self, blocking: bool) -> Option<usize> {
         let t = &self.threads.list[self.threads.cur];
+        if t.finalizes {
+            return None;
+        }
         t.ints.iter().position(|&v| match self.int_timing(t, v) {
             Some(n) if n == "never" => false,
             Some(n) if n == "on_blocking" => blocking,
@@ -622,6 +662,15 @@ impl Vm<'_> {
     pub(crate) fn load_ended(&mut self) { self.wake_all(On::Load, Value::NIL) }
 
     pub(crate) fn wake_io(&mut self, io: Value) { self.wake_all(On::Io, io) }
+
+    /// `f`, a finalizer: what other Threads send comes after it.
+    pub(super) fn finalizing<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let me = self.threads.cur;
+        self.threads.list[me].finalizes = true;
+        let r = f(self);
+        self.threads.list[me].finalizes = false;
+        r
+    }
 
     /// `f`, and nothing interrupts it where it waits (CRuby's rb_uninterruptible).
     pub(crate) fn uninterrupted<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
@@ -996,15 +1045,8 @@ pub(crate) fn raised(vm: &mut Vm, a: &Args) -> Result<Box<RubyError>> {
     let first = if a.argc == 1 { vm.arg(a, 0) } else { Value::NIL };
     // (one that was raised before keeps its backtrace)
     let old = vm.heap.external::<ExceptionData>(first).is_some_and(|d| !d.backtrace.is_empty());
-    let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(a, i)).collect();
-    let mut e = if args.is_empty() {
-        err::<()>(ClassId::RUNTIME_ERROR, "").unwrap_err()
-    } else {
-        match vm.send_kw(vm.main, intern("raise"), &args, NO_BLOCK, a.kw, a.top()) {
-            Err(e) => e,
-            Ok(_) => unreachable!("Kernel#raise returned"),
-        }
-    };
+    let v = crate::builtins::raise_makes(vm, *a)?;
+    let mut e = vm.error_from(v);
     vm.cause_here(&mut e);
     if !old {
         e.clear_backtrace();

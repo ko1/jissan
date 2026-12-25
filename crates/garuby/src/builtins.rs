@@ -342,69 +342,11 @@ fn kernel(vm: &mut Vm) {
         vm.missing_error_named(vm.recv(&a), name, vm.ec.missing_reason, a.top())
     });
     vm.def_private(kernel, "raise", -1, |vm, a| {
-        let mut argc = a.argc;
-        let mut has_cause = false;
-        if a.kw && argc > 0 {
-            let pairs: Vec<(Value, Value)> = vm.hash(vm.arg(&a, argc - 1)).map(|h| h.pairs().collect()).unwrap_or_default();
-            if pairs.iter().any(|&(k, _)| k != Value::symbol(cause_sym())) {
-                return err(ClassId::NOT_IMPLEMENTED_ERROR, "raise with keyword arguments other than cause:");
-            }
-            has_cause = !pairs.is_empty();
-            argc -= 1;
+        // (`$!` again)
+        if a.argc == 0 && vm.errinfo() != Value::NIL {
+            return Err(vm.error_from(vm.errinfo()));
         }
-        if argc == 0 && has_cause {
-            return raise_caused(vm, ClassId::ARGUMENT_ERROR, "only cause is given with no arguments", a.top());
-        }
-        let e = match argc {
-            // `$!` again, or a RuntimeError ("unhandled exception", whose message CRuby leaves empty).
-            0 if vm.errinfo() != Value::NIL => return Err(vm.error_from(vm.errinfo())),
-            0 => return err(ClassId::RUNTIME_ERROR, ""),
-            1 if vm.string_bytes(vm.arg(&a, 0)).is_some() => vm.send(Value::class(ClassId::RUNTIME_ERROR), intern("new"), &[vm.arg(&a, 0)], a.top())?,
-            // What `exception` of the core does: `new` of a class, the object itself.
-            1 | 2 if raises_by_new(vm, vm.arg(&a, 0)) => {
-                let args: Vec<Value> = (1..argc).map(|i| vm.arg(&a, i)).collect();
-                vm.send(vm.arg(&a, 0), intern("new"), &args, a.top())?
-            }
-            1 if vm.heap.is_a(vm.arg(&a, 0), HeapKind::Exception) && !vm.program_defines(vm.arg(&a, 0), intern("exception")) => vm.arg(&a, 0),
-            1 | 2 => {
-                vm.load_ext_for(intern("exception"), a.top())?;
-                let e = if argc == 1 { check_funcall_arg(vm, &a, 0, "exception", |_| [])? } else { check_funcall_arg(vm, &a, 0, "exception", |vm| [vm.arg(&a, 1)])? };
-                match e {
-                    None => return raise_caused(vm, ClassId::TYPE_ERROR, "exception class/object expected", a.top()),
-                    Some(e) if !vm.heap.is_a(e, HeapKind::Exception) => return raise_caused(vm, ClassId::TYPE_ERROR, "exception object expected", a.top()),
-                    Some(e) => e,
-                }
-            }
-            3 => {
-                vm.load_ext_for(intern("exception"), a.top())?;
-                let Some(e) = check_funcall_arg(vm, &a, 0, "exception", |vm| [vm.arg(&a, 1)])? else {
-                    return raise_caused(vm, ClassId::TYPE_ERROR, "exception class/object expected", a.top());
-                };
-                if !vm.heap.is_a(e, HeapKind::Exception) {
-                    return raise_caused(vm, ClassId::TYPE_ERROR, "exception object expected", a.top());
-                }
-                let bt = vm.arg(&a, 2);
-                vm.push_root(e);
-                let result = vm.send(e, intern("set_backtrace"), &[bt], a.top());
-                let e = vm.pop_root();
-                result?;
-                if vm.arg(&a, 2) == Value::NIL && vm.get_ivar(e, backtrace_sym()) == Value::NIL {
-                    // An explicit nil asks the raise to capture fresh frames.
-                    vm.remove_ivar(e, backtrace_sym());
-                    vm.remove_ivar(e, intern("__backtrace_locations"));
-                    vm.heap.external_mut::<ExceptionData>(e).unwrap().backtrace.clear();
-                }
-                e
-            }
-            _ => return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {argc}, expected 0..3)")),
-        };
-        if vm.heap.is_a(e, HeapKind::Exception) {
-            // Read after the `new` above: a collection moves the objects.
-            let cause = if has_cause { vm.hash(vm.arg(&a, argc)).and_then(|h| h.pairs().next()).map(|(_, v)| v) } else { None };
-            if let Err((class, msg)) = set_cause(vm, e, cause) {
-                return raise_caused(vm, class, msg, a.top());
-            }
-        }
+        let e = raise_makes(vm, a)?;
         Err(vm.error_from(e))
     });
     // rb_equal: the same object, or `==`.
@@ -1623,7 +1565,7 @@ fn string(vm: &mut Vm) {
     // One of the class itself without instance variables: no hook (rb_str_dup_m).
     vm.def(string, "dup", 0, |vm, a| {
         let r = vm.recv(&a);
-        if vm.heap.class(r) == ClassId::STRING && !vm.heap.has_side(r) && !vm.has_finalizers() {
+        if vm.heap.class(r) == ClassId::STRING && !vm.heap.has_side(r) {
             let n = vm.string_bytes(r).unwrap().len();
             return Ok(vm.new_string_part(ClassId::STRING, r, 0, n, true));
         }
@@ -2255,6 +2197,76 @@ pub(crate) fn set_cause(vm: &mut Vm, e: Value, given: Option<Value>) -> std::res
 
 /// `v` is an exception class whose `exception` the program did not define: `raise` calls `new`.
 fn raises_by_new(vm: &Vm, v: Value) -> bool { matches!(v.kind(), Kind::Class(c) if vm.subclass_of(c, ClassId::EXCEPTION)) && !vm.program_defines(v, intern("exception")) }
+
+/// The exception that `raise` with the arguments `a` raises.  Err: they are wrong, or making it raised.
+pub(crate) fn raise_makes(vm: &mut Vm, a: Args) -> Result {
+    let mut argc = a.argc;
+    let mut has_cause = false;
+    if a.kw && argc > 0 {
+        let pairs: Vec<(Value, Value)> = vm.hash(vm.arg(&a, argc - 1)).map(|h| h.pairs().collect()).unwrap_or_default();
+        if pairs.iter().any(|&(k, _)| k != Value::symbol(cause_sym())) {
+            return err(ClassId::NOT_IMPLEMENTED_ERROR, "raise with keyword arguments other than cause:");
+        }
+        has_cause = !pairs.is_empty();
+        argc -= 1;
+    }
+    if argc == 0 && has_cause {
+        return raise_caused(vm, ClassId::ARGUMENT_ERROR, "only cause is given with no arguments", a.top());
+    }
+    let e = match argc {
+        // ("unhandled exception", whose message CRuby leaves empty)
+        0 => {
+            let m = vm.new_string(Vec::new());
+            vm.send(Value::class(ClassId::RUNTIME_ERROR), intern("new"), &[m], a.top())?
+        }
+        1 if vm.string_bytes(vm.arg(&a, 0)).is_some() => vm.send(Value::class(ClassId::RUNTIME_ERROR), intern("new"), &[vm.arg(&a, 0)], a.top())?,
+        // What `exception` of the core does: `new` of a class, the object itself.
+        1 | 2 if raises_by_new(vm, vm.arg(&a, 0)) => {
+            let args: Vec<Value> = (1..argc).map(|i| vm.arg(&a, i)).collect();
+            vm.send(vm.arg(&a, 0), intern("new"), &args, a.top())?
+        }
+        1 if vm.heap.is_a(vm.arg(&a, 0), HeapKind::Exception) && !vm.program_defines(vm.arg(&a, 0), intern("exception")) => vm.arg(&a, 0),
+        1 | 2 => {
+            vm.load_ext_for(intern("exception"), a.top())?;
+            let e = if argc == 1 { check_funcall_arg(vm, &a, 0, "exception", |_| [])? } else { check_funcall_arg(vm, &a, 0, "exception", |vm| [vm.arg(&a, 1)])? };
+            match e {
+                None => return raise_caused(vm, ClassId::TYPE_ERROR, "exception class/object expected", a.top()),
+                Some(e) if !vm.heap.is_a(e, HeapKind::Exception) => return raise_caused(vm, ClassId::TYPE_ERROR, "exception object expected", a.top()),
+                Some(e) => e,
+            }
+        }
+        3 => {
+            vm.load_ext_for(intern("exception"), a.top())?;
+            let Some(e) = check_funcall_arg(vm, &a, 0, "exception", |vm| [vm.arg(&a, 1)])? else {
+                return raise_caused(vm, ClassId::TYPE_ERROR, "exception class/object expected", a.top());
+            };
+            if !vm.heap.is_a(e, HeapKind::Exception) {
+                return raise_caused(vm, ClassId::TYPE_ERROR, "exception object expected", a.top());
+            }
+            let bt = vm.arg(&a, 2);
+            vm.push_root(e);
+            let result = vm.send(e, intern("set_backtrace"), &[bt], a.top());
+            let e = vm.pop_root();
+            result?;
+            if vm.arg(&a, 2) == Value::NIL && vm.get_ivar(e, backtrace_sym()) == Value::NIL {
+                // An explicit nil asks the raise to capture fresh frames.
+                vm.remove_ivar(e, backtrace_sym());
+                vm.remove_ivar(e, intern("__backtrace_locations"));
+                vm.heap.external_mut::<ExceptionData>(e).unwrap().backtrace.clear();
+            }
+            e
+        }
+        _ => return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {argc}, expected 0..3)")),
+    };
+    if vm.heap.is_a(e, HeapKind::Exception) {
+        // Read after the `new` above: a collection moves the objects.
+        let cause = if has_cause { vm.hash(vm.arg(&a, argc)).and_then(|h| h.pairs().next()).map(|(_, v)| v) } else { None };
+        if let Err((class, msg)) = set_cause(vm, e, cause) {
+            return raise_caused(vm, class, msg, a.top());
+        }
+    }
+    Ok(e)
+}
 
 /// Raises an error made by `raise` itself: it has `$!` as its cause too.
 fn raise_caused(vm: &mut Vm, class: ClassId, msg: &str, top: usize) -> Result {

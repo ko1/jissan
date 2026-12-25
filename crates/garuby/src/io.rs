@@ -374,7 +374,7 @@ impl Vm<'_> {
         loop {
             let v = self.at(s);
             let Some(d) = self.heap.external_mut::<IoData>(v) else { return Ok((false, waited)) };
-            if d.closer != 0 && d.closer != me {
+            if d.closed_by_another(me) {
                 return io_error(self, "stream closed in another thread");
             }
             let slot = if side == READABLE { &mut d.reader } else { &mut d.writer };
@@ -413,8 +413,12 @@ impl Vm<'_> {
         if !self.io(s, READABLE)?.wbuf.is_empty() {
             self.io_flush(s, top)?;
         }
+        let me = self.threads.current() as u32 + 1;
         loop {
             let d = self.io(s, READABLE)?;
+            if d.closed_by_another(me) {
+                return io_error(self, "stream closed in another thread");
+            }
             // (before the buffer goes: `rpos` is of what is left here)
             d.rbuf.drain(..d.rpos);
             d.rpos = 0;
@@ -466,11 +470,15 @@ impl Vm<'_> {
     }
 
     fn io_flush_held(&mut self, s: At, func: &str, top: usize) -> Result<Result<()>> {
+        let me = self.threads.current() as u32 + 1;
         loop {
             let v = self.at(s);
             let d = self.heap.external_mut::<IoData>(v).expect("an IO");
             if d.wbuf.is_empty() {
                 return Ok(Ok(()));
+            }
+            if d.closed_by_another(me) {
+                return Ok(io_error(self, "stream closed in another thread"));
             }
             let buf = std::mem::take(&mut d.wbuf);
             let op = Op::Write { fd: d.wfd(), buf, at: 0, ask: d.is(ASK) };
@@ -505,9 +513,13 @@ impl Vm<'_> {
     }
 
     fn io_write_held(&mut self, s: At, mut buf: Vec<u8>, once: bool, func: &str, top: usize) -> Result<usize> {
+        let me = self.threads.current() as u32 + 1;
         let mut at = 0;
         while at < buf.len() {
             let d = self.io(s, WRITABLE)?;
+            if d.closed_by_another(me) {
+                return io_error(self, "stream closed in another thread");
+            }
             let op = Op::Write { fd: d.wfd(), buf, at, ask: d.is(ASK) };
             let deadline = d.timeout.map(|t| Instant::now() + t);
             let (op, r) = self.blop_wait(op, deadline, top)?;
@@ -935,7 +947,7 @@ impl Vm<'_> {
         // Other Threads wait in a read or a write: those end (an IOError there) before it is closed.
         let me = self.threads.current() as u32 + 1;
         let d = self.heap.external_mut::<IoData>(v).expect("an IO");
-        if d.closer != 0 && d.closer != me {
+        if d.closed_by_another(me) {
             // (another closes it already)
             return Ok(None);
         }
@@ -1005,6 +1017,9 @@ enum Until {
 }
 
 impl IoData {
+    /// Another Thread than `me` closes it: nothing more is begun (its cancel ended only what was under way).
+    fn closed_by_another(&self, me: u32) -> bool { self.closer != 0 && self.closer != me }
+
     /// Converts unread bytes to text: why it stopped (`Char`: `until`, or no byte is left).  `end`: no more will come.
     fn convert(&mut self, from: Enc, to: Enc, until: Until, end: bool, mark: bool) -> One {
         let universal = self.is(UNIVERSAL);

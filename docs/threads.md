@@ -44,17 +44,38 @@ Mutex・ConditionVariable・Queue・SizedQueue・Monitor は Rust で書く: 途
 | 途中 | 切り替えるか |
 |---|---|
 | 組み込み（Rust） | 切り替えない。呼んだブロックや `<=>` の中では切り替わる（Fiber と同じ） |
-| 組み込み（garuby 自身の Ruby、`<internal:…>`） | いちばん上の Ruby の frame がそれで、利用者のブロックを受けていなければ、切り替えない（CRuby では C の関数の途中）。1 ms 後にもう一度見る。待つ所では切り替わる。`each` のようにブロックを受けたものは、空のブロックで回り続けることがあるので切り替える |
+| 組み込み（garuby 自身の Ruby、`<internal:…>`） | **切り替える**（loop の途中でも。`(1..).lazy.select { false }.first(1)` のように終わらないものがあり、CRuby でも切れる）。ただし下の表の method は、自分・引数・共有の表を何歩かに分けて書き換えるので、途中では切り替えない |
 | core の一部の読み込み中 | 切り替えない |
 | GC・`dmark`・`dfree` | 検査が無い |
-| C 拡張 | C のコードの途中では起きない。C が Ruby を呼んだ先と `rb_thread_check_ints` では起きる（CRuby と同じ）。C の frame は、その Thread の native stack に残る。`rb_thread_call_without_gvl` は今までどおりその場で呼ぶので、待つ間は全 Thread が止まる |
+| C 拡張 | C のコードの途中では起きない（timer の signal も届かない: 4）。C が Ruby を呼んだ先と `rb_thread_check_ints` では起きる（CRuby と同じ）。C の frame は、その Thread の native stack に残る。`rb_thread_call_without_gvl` は今までどおりその場で呼ぶので、待つ間は全 Thread が止まる |
 | `Mutex` を持っている | 切り替える（ほかの Thread は `lock` で待つ） |
 | `trap` の handler | 切り替える。別の signal は、その handler が終わるまで待つ（印は context ごと: `Ctx::held`） |
 | 例外・`throw` が飛んでいる途中 | 検査が無い。止まった所で見る |
 
+### 途中で切り替えない method
+
+`thread.rs` の `holds`。CRuby では C の関数で、ほかの Thread から途中が見えないもの。利用者のブロックを受けて呼ばれたときは切り替える（CRuby でもブロックの中で切り替わる）。いちばん上から、利用者の最初の frame までの間に、1 つでもあれば切り替えない。
+
+| file | method | 途中で見えて困るもの |
+|---|---|---|
+| `thread`・`monitor`・`ractor`・`objspace` | 全部 | Thread 自身の表、弱い表の「探す」と「入れる」の間 |
+| `stringio`・`strscan`・`argf` | 全部 | 位置と中身 |
+| `env` | 全部 | 環境変数の写しと本物 |
+| `encoding`・`process` | 全部 | 変換器の状態、開いた fd（途中の例外で漏れる） |
+| `set` | `initialize`・`initialize_copy`・`add?`・`delete?`・`replace`・`merge`・`subtract`・`reset`・`compare_by_identity`・`__flatten_from`・`!` で終わるもの | 中の Hash |
+| `set` | `hash` | 再帰の印が ivar にあり、別の Thread の `hash` が 0 になる |
+| `dirext` | `chdir`・`each`・`children`・`read`・`pos=`・`seek`・`rewind`・`close` | 読む位置、`chdir` の深さ |
+| `enumx` | `feed`・`rewind`・`initialize_copy` | 外部反復の状態。`next`・`peek` には付けない（Fiber の resume / yield は検査の点。CRuby でも 1 つの Enumerator を 2 つの Thread で `next` すると FiberError） |
+| `timeext` | `utc`・`localtime`・`__civil` | 時差と暦の写し |
+| その他（Array・Hash・String） | `!` で終わるもの、`[]=`・`insert`・`replace`・`update`・`delete_if`・`keep_if` | 受け手（`replace(reverse)` の読みと書きの間、`clear` の後） |
+
+- 切り替えられなかったら、続く検査 100 回でも見る（短い method はその間に終わる。1 ms 後だけだと、`loop { h.update(x) }` では毎回同じ所に当たる）。それでも駄目なら 1 ms 後から同じことを繰り返す。
+- **最後の守り**: それが 200 回（持ち時間の 2 倍、約 200 ms）続いたら、印があっても切り替える（`Set.new([1].cycle)`）。core の一部の読み込み中だけは例外。
+
 ## 4. 時間切れ
 
-- timer は `timer_create`（`SIGEV_THREAD_ID`、`SIGVTALRM`: CRuby が自分用に取っている signal。`trap` は断る）。C のライブラリの `read`・`write`・`connect`・`flock` などは続く（`SA_RESTART`）が、`nanosleep`・`poll`・`select` は `EINTR` で戻る（signal(7)。CRuby では timer が別の native thread なので戻らない）。戻り値を見ない拡張は短く眠る。子 process には timer も handler も残らない（tests/rb/thread_child.rb）。handler は interpreter の thread で走り、`interrupt::tick` が印を立てて arm するだけ。signal と同じく、もともとある検査が失敗する形なので、通常の道に命令は増えない。
+- timer は `timer_create`。鳴ると**専用の native thread**（`sigwait` で眠るだけ）が受け、interpreter の thread に `SIGVTALRM` を送る（CRuby が自分用に取っている signal。`trap` は断る）。handler は interpreter の thread で走り、`interrupt::tick` が印を立てて arm するだけ。signal と同じく、もともとある検査が失敗する形なので、通常の道に命令は増えない。子 process には timer も handler も残らない（tests/rb/thread_child.rb）。
+- **C 拡張の中には送らない**: `nanosleep`・`poll`・`select`・`usleep`・`sem_timedwait` は、`SA_RESTART` でも signal で `EINTR` になる（CRuby では timer が別の native thread なのでならない）。C に入る所と出る所（C が Ruby を呼び返す所も）で `signal_os::PLACE` を書き換え、C の中で鳴ったら「遅れ」の印だけ付け、戻ったときに `tick` する。送る途中に C に入ろうとしたら、届くまで待つ。timer を作る前は flag を 1 つ読むだけ。C の呼び出しごとに `pthread_sigmask` や `timer_settime` を呼ぶ形は、system call が毎回 2〜4 回要るので取らなかった。C の外の `read`・`flock` などは `SA_RESTART` で続く。
 - **印と予定は一緒に消す**（`Threads::forget_tick`）: 鳴ったのに `tick_at` が残ると、二度と仕掛からない（ほかの Thread が終わった後に鳴ったとき、signal の handler が例外を投げたとき）。
 - **1 回ずつ仕掛ける**: 走れる Thread がほかに居るか、待っている blop に fd か期限があるときだけ。次の時刻は、fd があれば 10 ms 後、なければ「持ち時間の残り」と「いちばん近い期限」の早い方。全員が待っているときは仕掛けず、pump で眠る。
 - 検査では、`pump` を時間 0 で 1 回（計算中でも、よその Thread の IO と期限が進む）、持ち時間（100 ms、CRuby と同じ）を使い切っていて走れる Thread が居れば切り替える。
@@ -94,8 +115,28 @@ Mutex・ConditionVariable・Queue・SizedQueue・Monitor は Rust で書く: 途
 - **deadlock**: 走れる Thread が無く、待っている blop に fd も期限も無く、`Kernel#sleep`（期限なし）の Thread も無いとき、main に `fatal`（`No live threads left. Deadlock?`）。本文に全 Thread の「何を待っているか」を並べる。
 - `Process.detach` は `Process::Waiter`（Thread）を返す。`Open3`・`Timeout` は標準ライブラリのまま動かす。
 
-## 9. 試験
+## 9. 待ち直す loop
+
+起きた理由は 1 つとは限らないので、どの loop も「待っていたもの」から順に全部見直す。
+
+| loop | 済んだか | 割り込み | 期限 | ほかに見直すもの |
+|---|---|---|---|---|
+| `park`（blop.rs、全部の待ちの底） | `slab.done`。`Timer`・`Poll` では割り込みが先 | `came`・`int_waits`。handler の後は done から | slab が `ETIMEDOUT` にする | `hard` なら割り込みを見ない |
+| `blop_until`（`Process.wait` など） | 毎回 `f` に聞く | 同じ。`f` が先 | 無い | — |
+| `io_hold` | 読み手 / 書き手の欄が空か自分 | `wait_on` の Err | 毎回 `timeout` から | **`closer`**（ほかの Thread が閉じている → IOError）、IO が閉じたか |
+| `io_fill_held`・`io_flush_held`・`io_write_held` | 動いた byte 数 | `EINTR` → buffer を戻してから `io_ints`（閉じたかも見る） | `ETIMEDOUT` | 次の操作を出す前に毎回 **`closer`**: 閉じる側の cancel は、出ている操作しか終わらせない |
+| `io_close` | 読み手も書き手も居なくなった | `left` が Err → 開いたまま戻る | 無い | 先に別の `closer` が居れば何もしない。待った後に閉じていれば終わり |
+| `lock` | `try_lock` | Err | 無い | 持ち主が自分か、同じ Thread の別の fiber か、もう居ない Thread か（`try_lock`） |
+| `lock_sleep`・`ConditionVariable#wait` の取り直し | `lock` と同じ | `hard`: 取れるまで見ない | 取り直しには無い | 待つ前に `signal` が来ていたか |
+| `Queue#pop`・`SizedQueue#push` | 長さ | Err（起こされていたら次の人へ回す） | `end` | `close` されたか |
+| `thread_join` | 相手が居ない | Err | `deadline`（割り込みを見てから、もう一度 相手） | — |
+| `wait_for_load`（`require`・`autoload`） | `find` をやり直す | Err | 無い | 読み込みが失敗していれば自分が読む |
+| `threads_end`（main の終わり） | `live == 1` | Err なら kill からやり直す | 1 秒ごと | `ensure` が作った Thread にも kill |
+| `thread_next`（走れる Thread が無い） | 実行の列 | signal → main を起こす。`disarm` の後にもう一度 signal | pump の中 | tick は `forget_tick`、deadlock |
+| `pass_on`（timer の thread） | — | — | `sigwait` | 相手が Ruby か C か |
+
+## 10. 試験
 
 - `GARUBY_THREAD_STRESS=<seed>`: 検査の所ごとに、乱数で切り替える（相手も乱数で選ぶ）。`GARUBY_INT_STRESS` と同じく、interpreter の検査はいつも遅い道を通る。
 - CRuby の `test/ruby/test_thread*.rb` は `tools/upstream/mini_unit.rb`（test/unit の小さい代わり）で流す。
-- `tools/threadfuzz`: Thread の数 × Queue / Mutex / ConditionVariable / sleep / raise / kill / ensure / Fiber の組を作り、不変条件（更新が失われない・`ensure` が 1 回ずつ・全部終わる）を見る。止まったものは deadlock の検出が、誰が何を待っているかを出す。
+- `tools/threadfuzz`: Thread の数 × Queue / Mutex / ConditionVariable / sleep / raise / kill / ensure / Fiber の組を作り、不変条件（更新が失われない・`ensure` が 1 回ずつ・全部終わる）を見る。止まったものは deadlock の検出が、誰が何を待っているかを出す。素の mode（stress の env なし）も必ず流す: tick の失い方は、検査が多い mode では見えない（41b1309 の review）。`--spin` は、終わらない計算の Thread を全部の program に入れる。

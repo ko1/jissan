@@ -1,16 +1,18 @@
-# run.rb --garuby BIN --out DIR [--modes a,b] [--jobs N] FROM TO: the programs of gen.rb in many modes against CRuby.
+# run.rb --garuby BIN --out DIR [--modes a,b] [--jobs N] [--spin] FROM TO: the programs of gen.rb in many modes against CRuby.
 # Prints each seed and mode that differs, crashes or does not end (what the Threads wait for is in DIR/<seed>.<mode>.err),
 # and a line of counts.  Exit 1 if there was one.
 require "fileutils"
 garuby = out = nil
 modes = nil
 jobs = 2
+spin = nil # an endless loop of the core in every program
 args = []
 until ARGV.empty?
   case a = ARGV.shift
   when "--garuby" then garuby = File.expand_path(ARGV.shift)
   when "--out" then out = File.expand_path(ARGV.shift)
   when "--modes" then modes = ARGV.shift.split(",")
+  when "--spin" then spin = "spin"
   when "--jobs" then jobs = ARGV.shift.to_i
   else args << a.to_i
   end
@@ -48,12 +50,12 @@ jobs.times.map do
   Thread.new do
     while (s = work.pop)
       f = "#{out}/#{s}.rb"
-      system(RUBY, gen, s.to_s, out: f)
+      system(RUBY, gen, s.to_s, *spin, out: f)
       cap({}, RUBY, f, "#{out}/#{s}.exp", "#{out}/#{s}.experr")
       want = File.binread("#{out}/#{s}.exp")
       # (CRuby loses bytes when two Threads read one IO now and then: what must hold is that none is lost)
-    want = want.gsub(/^(shared_io \d+) false$/, '\1 true')
-    unless $?.success? && want.include?("\nend ")
+      want = want.gsub(/^(shared_io \d+) false$/, '\1 true')
+      unless $?.success? && want.include?("\nend ")
         lock.synchronize { puts "seed #{s}: CRuby itself failed" }
         next
       end
