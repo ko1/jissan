@@ -1,6 +1,6 @@
 # TODO
 
-積み残しの課題。いまの目標は `docs/current_goals.md`（JIT で最速に、正しさを先に）。済んだものは `docs/done.md`、計測の記録は `~/ruby/src/trials/`、案の採否は `~/ruby/src/ideas/`。
+積み残しの課題。いまの目標は `docs/current_goals.md`、いまの状態は `docs/status.md`。済んだものは `docs/done.md`、計測の記録は `~/ruby/src/trials/`、案の採否は `~/ruby/src/ideas/`。
 
 - 優先度: `[P1]` 誤った結果・ハング・よく使う機能の欠け、または JIT の次の一手。`[P2]` CRuby との違い、効くと分かっている性能。`[P3]` 端の違い・保守・効きが小さいか分からない性能。
 - 大きさ: `[S]` 照合先がはっきりしていて数時間、`[M]` 1 日程度、`[L]` 設計か計測が要る。
@@ -10,6 +10,13 @@
 
 ## いまの作業と次
 
+- [ ] **ランタイムの操作を軽くする**（user 2026-12-26「色々ランタイムの最適化が足りてなさそう。koruby を参考にしてください」）。よく使う 120 の操作で、CRuby のインタプリタより 2 倍以上重いのが 29、koruby より 2 倍以上重いのが 52（表と順番: trials/2026-12-26-garuby-runtime-ops）。重いものの多くは Ruby で書いた組み込み。順に: Struct（`new`・読み書き・`==`）→ block の要らない Array / Enumerable（`sum`・`inject(:+)`・`min` / `max`・`uniq`・`zip`・`tally`）→ block を渡すもの（`select`・`group_by`・`inject {}`・`sort_by`。JIT は `each` と同じ埋め込みに乗せる）→ String（`tr`・`index`・`format`・`upcase`）→ `Enumerator#next`・lazy・Fiber。1 つずつ、`tools/jitfuzz/odd_args.sh` と rubyharness で CRuby と並べ、同じ表を前後で出す。
+- [ ] `[P1][M]` 要旨: Rails のメモリの内訳を調べる（docs/status.md「メモリ」）。1,000 リクエストの後の最大 RSS が actual 227 MB（`--jit` 254）/ CRuby 4.0.10 109。生きている object は約 8 MB で、残りの bytecode・AST の byte 列・inline cache・表のどれが多いかを数える。その後に、GC の 2 つの領域（Optcarrot 95 MB / CRuby 53）をどうするか。
+- [ ] `[P2][S]` 要旨: 12-24 から 12-26 の間に時間が約 2〜3 % 増えたもの（sp4。`--jit` の fib・tak・alloc_small、素の tak・yield・fib・alloc_small）の原因。候補を決めずに、間の merge で cycles と命令数を並べる。
+- [ ] `[P1][S]` 要旨: gem が止まる誤り 2 つ（12-26、ruby-bench の mail と rubocop。master 8772c90 でも同じ。再現: trials/2026-12-26-garuby-status/gem_bugs.sh）。(1) Rust で書いた `initialize` が public: `Array`・`Hash`・`String`・`Exception`・`NameError`・`FrozenError` の `public_instance_methods(false)` に `:initialize` が出る（expected: private）。`DelegateClass(Array)` が `initialize` まで委譲し、`new` が ArgumentError "not delegated"（mail）。(2) 凍結した Set の `hash`: `Set[:a].freeze.hash` が actual FrozenError / expected 値（set.rb が循環の印を ivar に書く。rubocop-ast）。ほかの組み込みの Ruby でも、凍結した受け手に ivar を書く所を探す。
+- [ ] `[P1][M]` 要旨: ruby-bench の gem の項目を動かして測る（docs/status.md。12-26 に試しの木で流した: この機械の CRuby で動く 13 本のうち 10 本が同じ結果。mail・rubocop は上の誤り、activerecord は環境）。rubygems / bundler と `Marshal` は boot2、`Thread` は thr1、socket は sock1 が入ってから。動かないものは理由を一覧に。
+- [ ] `[P2][S]` 要旨: コマンドの option の欠け（12-26 確認）。`-W0` / `-W1` / `-W2` と、program を標準入力から読む形（`ruby -`・引数なし）が actual `No such file or directory` / expected 動く。
+- [ ] `[P2][S]` 要旨: よく使うのに無いもの（12-26、todo_probe）。`DATA`（`__END__`）、`pp`（`require` なし）、`__callee__`、`ENV.select` / `slice`、`Range#bsearch`、`Range#overlap?`、`Integer#[]` の範囲、`Random.random_number`、`Fiber#blocking?`。
 - [ ] `[P3][S]` 要旨: 例外が、String でない message の object を持ち続けない（jit-pic 2026-12-25、素のインタプリタでも）。`f = File.open(..); f.flock(..); raise ArgumentError, f` を `rescue => e` した後、`GC.start` で file が閉じる（actual: ロックが外れる、expected: e が生きている間は残る）。文字列にして持つためと見られる（コードは未確認）
 - [ ] `[P2][M]` 要旨: IO の残り（io-2 2026-12-25、docs/io.md 6 の「CRuby と違う所」）。`xml: :attr`、`IO::Buffer`、`rlimit_*:`、`fork`、epoll / io_uring の engine（形だけある）、C 拡張の `rb_thread_fd_writable`・`rb_nogvl` を blop に載せる（`__io_wait`・`Vm::blop_wait` が口）、`ARGF` の `inplace_mode`、`Process.detach` の Thread（束 6）。
 - [ ] `[P1][M]` 要旨: IO を行と文字で読む速さ（io-2 の merge の後の最初の作業、lead 2026-12-25）。1 行あたりの命令数（起動を含む）: `while f.gets` 8,987（CRuby 2,136）、`gets(chomp: true)` 12,678（3,328）。変換つきの `each_char` は 1 文字 8〜10 µs。`__line_args`・keyword・`$.`・`$_`・`Vec` の写しが候補（まだ測っていない）。
@@ -35,7 +42,7 @@
 - [ ] `[P3][S]` 要旨: io.rb が読まれるまで `IO.method_defined?(:getc)` が actual false・expected true、`IO.instance_methods(false)` が actual `[]`（cext-3 12-25、6b0620f の後の木で確認。`$stdin.respond_to?(:getc)` は true で、それを呼ぶと io.rb が読まれて以後は true）
 - [ ] `[P3][S]` 要旨: rails-1c の残り（2026-12-24）。`Module#set_temporary_name`・`Module#descendants`・`undefined_instance_methods` が無い、特異クラスを入れた定数で `name` が nil（expected: 定数の名前）、`raise Er, k: 1`（cause 以外のキーワード）が NotImplementedError、`full_message` が無名の例外クラスの名前を出す（expected: 出さない）、`Struct.new(:a)` の accessor で `method_added` を呼ばない、`Module.constants`（引数なし）が利用者の定数を含まない。ほかは docs/autoload.md 7 章・docs/ruby2_keywords.md 1 章。
 - [ ] `[P2][S]` 要旨: path-1（Pathname・Ractor・GC.stat・ObjectSpace.each_object を入れた後の残り、2026-12-25）。(1) `GC.disable` / `enable` / `stress` / `compact` / `config` / `latest_gc_info` / `measure_total_time` / `total_time`: 実際に止めるには heap の flag（due_slow）が要り GC の中核に触る。railsbench は呼ばない（当て木の `GC.disable = false` の 1 行を外しても shimgate が 5,663 行一致、2026-12-25）。ほかのプログラムが呼ぶと NoMethodError。(2) `ObjectSpace.each_object(X)` は Class・Module・特異クラスの instance だけ（ほかは NotImplementedError。heap を歩く手段が無い）、`count_objects` は無い。(3) `GC.stat` の key は `count`・`major_gc_count`・`minor_gc_count`・`total_allocated_bytes`・`heap_live_bytes` だけ（`total_allocated_objects` など CRuby の key は、値が無いので無い。ActiveSupport は `key?(:total_allocated_objects)` で見るので無くてよい）。(4) `Ractor.new`・`send`・`receive`・`Port` は無い（`Ractor.new` は NotImplementedError）。`Ractor.make_shareable(copy: true)` は Marshal が無いので NotImplementedError。(5) 範囲 literal `"a".."b"` が `Ractor.shareable?` で false（expected true、t/hand `garuby_ractor_shareable_range_1225`）。(6) `File.expand_path` の BINARY の path と UTF-8 で非 ASCII の `~` / dir（expected Encoding::CompatibilityError、t/hand `garuby_expand_path_binary_home_1225`）。(7) 初めて参照するときに作る定数（`Pathname`・`Ractor`・`Math`・`ObjectSpace` ほか）が `Object.constants` に無く、`remove_const` した後に `defined?` が「constant」のまま / 参照前の `remove_const` が NameError（CRuby は nil / 削除できる。vm.rs の `lazy_pending` の形そのものの限界）。(8) `Process::Sys`・`Process::UID`・`Process::GID` が無い（Rails は使わない）。(9) `TracePoint`・`Marshal` が無い（束 7）。
-- [ ] `[P2][M]` 要旨: Thread の残り（thr-1 2026-12-25、docs/threads.md）。`rb_thread_call_without_gvl` の間は全 Thread が止まる（blop の `Cfunc` に載せる。中で `rb_thread_call_with_gvl` を呼ぶものがある）。別々の Queue で 1,000 本待つと push + pop が 9,468 命令（CRuby 952。待ち手を相手ごとの列に）。GC・finalizer の stress と `Thread#raise` の組は見ていない。
+- [ ] `[P2][M]` 要旨: Thread の残り（thr-1 2026-12-25、docs/threads.md）。名前解決の間の Thread、`require` の途中を別の Thread が待つ形（boot-1）も見る。`rb_thread_call_without_gvl` の間は全 Thread が止まる（blop の `Cfunc` に載せる。中で `rb_thread_call_with_gvl` を呼ぶものがある）。別々の Queue で 1,000 本待つと push + pop が 9,468 命令（CRuby 952。待ち手を相手ごとの列に）。GC・finalizer の stress と `Thread#raise` の組は見ていない。
 - [ ] `[P2][M]` 要旨: lock の速さ（lead 2026-12-25、Rails が 1 リクエストで何度も使う）。空いた Mutex の `lock` + `unlock` 998 命令（CRuby 473）、`synchronize` 1,145（951）、`Monitor#synchronize` 1,680（914）、`Thread.current` 681（232）、`thread_variable_get` 1,983（411、Ruby で書いてある）。測り方は trials `2026-12-25-garuby-threads/mx.rb`。
 - [ ] `[P3][S]` 要旨: 入れ子の Timeout の期限が同時に過ぎると、内側の Timeout だけが届いて外側が失われることがある（thr-1 の review）。CRuby も正しくない。最初の Timeout は、Thread の部分の読み込みの分だけ遅れる。
 - [ ] `[P3][S]` 要旨: Thread の review で残した違い: 2 本の Thread が同じ IO を同時に `close` すると、後の方が先の終わりを待たずに返る（再現は trials `2026-12-22-garuby-jit-teams/handoff/rev-thr-a/t/close_ways.rb` の `two`）、`rb_thread_call_without_gvl` の中の `read` が、待つ前に来た signal で起きない（`ubf` を呼ばないため。同 `c_sig.rb` の `early`）、例外で終わるときの finalizer と表示の順、`undefine_finalizer` が finalizer の数に比例すること。
@@ -44,14 +51,13 @@
 - [ ] `[P3][L]` 要旨: Fiber scheduler（`Fiber.set_scheduler`・`Fiber.schedule`・`Fiber#blocking?`）が無い。作らなくてよい（lead 2026-12-25）。ruby/spec の core/fiber・mutex・queue の残りの失敗の多くはこれ。
 - [ ] `[P3][S]` 要旨: Thread の小さい違い（thr-1 2026-12-25、CRuby の test_thread.rb）。`Thread.new(&Module.method(:nesting)).value` が actual `[Method]`・expected `[]`。`Thread#name=` は native の名前を変えない・`native_thread_id` は全部 process の番号（1 本の native thread なので）。Thread の block から、作った method の `yield` で外の block が `break` する形（`to_enum(:foo).first`）が actual nil・expected 42。`Thread#keys` の順。再帰する `hash` を短絡しない（`test_recursive_outer`、Thread と関係ない）。
 - [ ] `[P3][S]` 要旨: `KeyError.new(msg, receiver:, key:)`・`FrozenError.new(msg, receiver:)`・`KeyError#key` が無い（actual ArgumentError / NoMethodError。`Thread#fetch` の `e.key` で見つけた、thr-1 2026-12-25）。
-- [ ] `[P2][L]` 要旨: rails 束 7、つなぐ。当て木を全部外す（同 `tables/shims.md`）、rubygems / bundler、prism の gem、`Marshal`。確かめ: 手を加えない railsbench。
+- [ ] `[P1][L]` 要旨: rails 束 7、つなぐ。手を加えない railsbench は、待っている束を合わせた試しの木で通った（12-25、当て木は stackprof の骨組みだけ、102 route 一致）。残り: thr1・sock1・boot2 の merge の後に master そのもので 1 回、sp4 で時間、stackprof（足りない C API 13 個）、fiddle。
 - [ ] `[P2][S]` 要旨: `tools/gate.sh` に shimgate の段（当て木つき railsbench、9〜15 秒）を path の引数で足す（docs/rails-plan.md「関門の段の候補」）。
-- [ ] `[P2][S]` 要旨: ruby-bench で見つけた小さい違い（rails-0 12-24）。`String.new(capacity: 5)` #=> TypeError (expected: `""`)（str_concat・string_malloc_pressure）。`:a.name.equal?(:a.name)` #=> `false` (expected: `true`)（symbol-name-ractor）。`IO#tty?` が無い（rubocop）。`Module#set_temporary_name` が無い（sequel）。
+- [ ] `[P2][S]` 要旨: ruby-bench で見つけた小さい違い（12-26 確認）。`:a.name.equal?(:a.name)` #=> `false` (expected: `true`)（symbol-name-ractor）。`Module#set_temporary_name` が無い（sequel）。
 - [ ] `[P1][L]` 要旨: インライン化（O6、docs/jit-inline.md、docs/jit-opt.md 4.5）の残り。小さいメソッド（段 1〜3）・`yield`（段 4）・`times` / `each` / `map`（段 5）は済み（同 7〜9 章）。残り: (1) 複製した本体の中に残る call（定数・`Integer#>>`・省略可能な引数・`Class#new`・`send(:sym)`、`render_pixel` は 55 op で Optcarrot の call の 16 %）。再帰は対象外。(2) block を呼ぶ builtin の `step`・`upto`・`each_with_index`・`Range#each`（Optcarrot の `main_loop` は `0.step(248, 8)` で、block が 86・108 op と大きく call が残るので、(1) が要る）。(3) prelude の `inject`・`map`（Range）: block の中の `yield` が call のまま残る（blocks の残りの大半、1 回約 260 命令）。(4) `begin` の中の send、`&b`、Array を分配する block。builtin が呼ぶ block で `BlockCall` を使うのは引数 1 個の 5 つだけ（旧 L40・L56 (1)・L57 (1)(2)）。
 - [ ] `[P1][M]` 要旨: alloc_small の残り、String の操作の機械語の側（str-1 の束 2）。本体は済み（`--jit` 9.146G → 4.066G 命令、ZJIT 6.13G。時間は未計測）。残りは helper と send の経路: 1 回あたり `+` 379・`dup` 322・式展開 679（`to_s` と `concat_strings` が `other_op` を通る）・`bytesize` / `empty?` / `to_s` 208〜223（YJIT 5〜9）・`==` 273。案: `DIRECT_*` に `to_s`・`concat_strings`・String の `+` を足す、`size` / `bytesize` / `empty?` / `<<`（余裕があるとき）を機械語に。ASCII の印を header の flags に持てば長い String の `size`・`[]` が毎回数えずに済む（変更は `Heap` の数か所に集まっている）。束 1 で増えたもの: `size` 82 → 95（`char_len` の ASCII でない場合を別の関数に出す）、`s << 65` 978 → 1,028。JIT の中核に触るので int-1 と順番を合わせる。
 - [ ] `[P1][M]` 要旨: Optcarrot の monoruby との差の残り（内訳: `~/ruby/src/trials/2026-12-24-garuby-optcarrot-gap/README.md`。①〜⑤ は済み、定常 1 フレーム 49.0M → 約 37.9M 命令、monoruby 16.6M、⑥ shape の検査の使い回しと ⑦ `render_pixel` の inline 化も済み、約 30.8M）。残り: ⑧ ivar の型、⑨ Symbol の send を site の小さい表で、⑩ block つき `step` / `each` の inline 化。
 - [ ] `[P2][M]` 要旨: 同じ object の検査と読みの使い回しの残り（docs/jit-opt.md 12。shape の検査は済み）。(1) 変数を足す set（`AddIvar`）を exit する形にして、`initialize` の `@a = …; @b = …` の検査を 1 回にする（binary_trees・alloc_small）。(2) Array の class の検査（Optcarrot 1 フレーム 316K 回）: ivar から読むたびに別の値になるので、ivar の読みを前の読み・書きの値で済ませる（register の寿命が要る）のが先。(3) native call の後の検査（callee が shape を変えないと分かる場合）。(4) `cmp dword [m], imm`、cold な呼び出しをまたぐ値の slot との出し入れ（旧 L33）。
-- [ ] `[P1][L]` 要旨: 11 本以外のプログラムで測る。いまの数字は目標にしてきたベンチのもの。ruby-bench の `fib.rb` は harness ごと動いた（確認 12-24、ほかは試していない）。動くものを数え、動かないものの理由をここに足す（旧 L91）。
 
 ## JIT
 
@@ -167,7 +173,7 @@
 
 ## 言語と組み込み
 
-builtin の足し方は `docs/current_goals.md`「builtin の足し方」のまま（user 2026-11-30「じゃあ最小限で」）。
+組み込みは足してよい（user 2026-12-24、CLAUDE.md）。CRuby の出力を正解にし、使わないコードの速さと起動の命令数を増やさない（初めて使うときに読む: docs/lazy-core.md）。
 
 ### 黙って違う結果になる・止まらない
 
@@ -188,10 +194,9 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 - [ ] `[P2][M]` 要旨: 引数の数の ArgumentError に、呼ばれる側の frame が無い（確認 12-24）。`def two(a, b)` を `two(1)` で呼ぶと expected の先頭は `in 'Object#two'`、actual は呼んだ行から。lambda は actual `Proc#call`・expected `block in <main>`。`C.new(1)` の `C#initialize` も同じ。`enter_func` が frame を積む前に検査する（旧 L45・L100・L101・L366 (1)）。
 - [ ] `[P2][M]` 要旨: `<internal:prelude>` や `<internal:rational>` の行が backtrace に出る（確認 12-24。`each_slice(0)`・`File.binread`・`Complex#to_i`）。CRuby は呼び出し元の行にする。内部の frame を表示から隠す共通の処理が要る（旧 L101・L260・L265・L444）。
 - [ ] `[P2][S]` 要旨: 名前の無い class / module のメソッドのラベル。actual `"#f"`、expected `"f"`（確認 12-24、vm.rs の `method_label`）。定数の代入で名前の付いた Struct の `B[]` も actual `'.[]'`。直したら jitfuzz の focus.rb の回避を外す（旧 L46・L518 (5)）。
-- [ ] `[P2][S]` 要旨: 例外の API の欠け（確認 12-24）: `LocalJumpError#reason` / `exit_value`、`NoMethodError#args`、`KeyError#key` / `receiver`、`LoadError#path`、`IOError` / `EOFError` / `NoMemoryError` / 大半の `Errno::*` の定数、`raise` の `cause:` 以外のキーワード（actual NotImplementedError、expected TypeError）、`raise(E, "m", ["bt:1"])` を捕まえないときの表示（旧 L3・L47・L59・L94・L99・L116・L122・L138）。
+- [ ] `[P2][S]` 要旨: 例外の API の欠け（12-26 確認）: `LocalJumpError#exit_value`、`NoMethodError#args`、`KeyError#key` / `receiver`、`raise` の `cause:` 以外のキーワード（actual NotImplementedError、expected TypeError）、`raise(E, "m", ["bt:1"])` を捕まえないときの表示（未確認）（旧 L3・L47・L59・L94・L99・L116・L122・L138）。
 - [ ] `[P3][S]` 要旨: 余分・不足の frame（確認 12-24）: 凍結した Array / String への `<<`、リテラルの `[Float::NAN, 1.0].max`、default proc の `Hash#[]`、`break from proc-closure` の `Proc#call` は余分。`rescue` 節の `caller` は 1 段少ない。`Struct` / `Range` の `new` とラベル `Class#new` は旧 L366 (2)（旧 L65・L126・L131・L443）。
 - [ ] `[P3][S]` 要旨: エラーの文面（確認 12-24）: 必須キーワードがある method の `; required keyword: a`、`$.=` に `to_int` が String を返すとき、singleton class への `undef_method` の名前と receiver（`Math` / `#<Class:Math>`）、`Struct.new(1, 2)`・`Struct.new("lower")`、`transpose` の大きさ、`def m(a, **nil)`、`remove_method` / `undef_method :initialize` の警告、同じ並びの `Array#max` の値（旧 L48・L194・L198・L442・L443・L518 (5)）。
-- [ ] `[P3][S]` 要旨: `rescue "str"` のように class でない式のとき、actual は元の例外がそのまま出る / expected `TypeError: class or module required for rescue clause`（確認 12-24）（旧 L48）。
 - [ ] `[P3][S]` 要旨: 警告の仕組みが少ない（unused block、`respond_to?` is defined here、regex literal in condition ほか、約 15 本）。`-W` の段階と `Warning` の category から（旧 L239）。
 - [ ] `[P3][S]` 要旨: SystemStackError は 10,000 frame で出る（CRuby は約 10,900 段）。逆に CRuby が SystemStackError にする深い入れ子の `==` や長い `eval` を garuby は通す（`deep_nested_eq_stack_1124`・`cstack_overflow_1206`、確認 12-24）（旧 L13・L446・L510）。
 
@@ -199,8 +204,6 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 
 - [ ] `[P2][L]` 要旨: 無い機能（確認 12-24）: `TracePoint`、`Marshal`。`Proc` のサブクラスの `new(args)`（旧 L2・L3・L279）。
 - [ ] `[P2][M]` 要旨: `__callee__` が無い（確認 12-24）。alias で呼んだ名前が frame に無い（旧 L6・L120 (a)）。
-- [ ] `[P2][S]` 要旨: Method の proc の引数。`{a: 1}.map(&method(:reg))`（引数 2 個）が actual ArgumentError・expected `[[:a, 1]]`。`method(:m).to_proc.parameters` が `[]`、arity が -1（確認 12-24）（旧 L104・L226）。
-- [ ] `[P2][S]` 要旨: main の `private` / `public` が無い（確認 12-24）。actual NameError。起動を増やさず、最初の呼び出しで作る（旧 L25 (1)）。
 - [ ] `[P3][S]` 要旨: 同じ object にならないもの（確認 12-24）: `# frozen_string_literal: true` のリテラル、`-"str"`、`nil.to_s`、`Symbol#name`、`defined?` と `__FILE__` の String（凍結もしていない）。CRuby は同じ object（旧 L7 (3)・L108・L331）。
 - [ ] `[P3][S]` 要旨: eval と Binding の残り（docs/eval.md の E5 の末尾）（確認 12-24）: 分割代入の引数を持つメソッドの eval の `super`、`Binding#implicit_parameters`、凍結した String の `instance_eval` の `def`（expected: TypeError）。ブロックから作った binding は、レジスタの変数を見られない（`cov_clo316_1201`）（旧 L19・L20・L25・L26・L105）。
 - [ ] `[P3][S]` 要旨: singleton class と prepend の端（確認 12-24）: `Sng.new.singleton_class.new` が class の `new` を通らない、`undef_method` の後の `private :g` が NameError にならない、`#<Class:#<Object>>` にアドレスが無い（`"#{o}"` で `to_s` が String を返さないときも）（旧 L48・L78・L197・L346・L518 (6)）。
@@ -224,10 +227,9 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 ### String・Regexp・Encoding
 
 - [ ] `[P3][S]` 要旨: String の subclass（str-1 の review 12-24、同 `old_diffs.rb`）: `Sub#to_s`・`to_str` が actual Sub / expected String。`-sub`・凍結した `+sub` が actual String / expected Sub。Hash の key にした Sub の ivar が消える。
-- [ ] `[P3][S]` 要旨: String の残りの差（同上）: `replace(obj)`（`to_str` を持つ）が actual TypeError / expected 置き換わる。prelude の `[]=`・`insert`・`slice!` が利用者の再定義した `[]`・`+` を呼ぶ。`insert(-1, 整数)` を受け付ける（expected TypeError）。`Sub.new("a\xff")` が U+FFFD になる。
+- [ ] `[P3][S]` 要旨: String の残りの差: prelude の `[]=`・`insert`・`slice!` が利用者の再定義した `[]`・`+` を呼ぶ。`insert(-1, 整数)` を受け付ける（expected TypeError、12-26 確認）。`Sub.new("a\xff")` が U+FFFD になる（未確認）。
 - [ ] `[P3][S]` 要旨: `Range` / `Array` / `Hash` に自前の `initialize_copy` が無い（str-1 2026-12-24）。`class Object; def initialize_copy(o) = (p :called; super); end; (1..2).dup` が actual `:called` / expected 何も出ない（String は 12-24 に直した）。
 - [ ] `[P2][M]` 要旨: encoding の段 2（docs/encoding.md 3・6）: `Encoding::Converter`、EUC-JP・Shift_JIS・Windows-31J の変換（表 約 35 KB、lead が了承 12-24: 段 1 と別の束で。表は CRuby の変換の結果から作る script を tools/ に置き、作り方を表の先頭に書く。使うときに読み、起動と heap を増やさない。railsbench の束 2 の残りが先）、ほかの 1 byte の encoding の変換。
-- [ ] `[P1][S]` 要旨: `ENV[]=` で入れた値が backquotes・`system` の子 process に届かない（rev-enc、前から）。確かめ: `ENV["X"] = "1"` の後の `system("echo $X")`。
 - [ ] `[P2][S]` 要旨: `SecureRandom.alphanumeric` が NoMethodError（`random_number` が無い。rev-enc、前から）。
 - [ ] `[P3][S]` 要旨: Proc の subclass（enc-1 12-24、`proc_class_label_1018`・前から）: `Class.new(Proc).new { }.class` が Proc（expected subclass）、`to_s` の class の名前。FrozenError の message が利用者の `self.to_s` を使わない。
 - [ ] `[P3][S]` 要旨: 同梱の prism が CRuby のものより古い（enc-1 12-24、`cov_fn131_1130` の 760 行）: `# encoding=ascii-8bit` が actual BINARY / expected UTF-8。上げるときに `tools/gen_prism_ast.rb` で作り直す。
@@ -242,14 +244,12 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 ### 数・Range・Array・Hash・Struct
 
 - [ ] `[P3][S]` 要旨: ブロックなしの `Float::INFINITY.step(Float::INFINITY, 1)` は actual `first(3)` が `[]`・`size` が 0 / expected（CRuby 97ba7325bc）`[Infinity, Infinity, Infinity]`・FloatDomainError。CRuby の側がブロックつき（0 回）と食い違っている（cruby-oddities 57）ので、直すかは CRuby しだい。
-- [ ] `[P2][S]` 要旨: 任意の `succ` を持つ object の Range を回せない（確認 12-24）。`(Cm.new(1)..Cm.new(3)).to_a` が actual TypeError "can't iterate from Cm"。`(o..o)` で `<=>` が nil のとき actual Range ができる・expected `ArgumentError: bad value for range`（vm.rs の `object_ranges_ok`）（旧 L48・L243・L408）。
 - [ ] `[P2][S]` 要旨: Range の残り（確認 12-24）: `bsearch`・`clamp` が無い。`(1..4.5).max(2)`・`(..2**64).max(2)`・`("a"..).first(2)`・`("a"..."e").max` が TypeError。`(nil..nil).inspect` が `".."`。`(1..9).max(1, 2)` が通る。`(1..).min_by(2) { break 7 }` が RangeError。`f(*(nil..nil))` は actual TypeError・expected RangeError（旧 L60・L102・L143・L518 (3)）。
-- [ ] `[P2][S]` 要旨: Hash の残り（確認 12-24）: `value?` / `has_value?`、`<=` `<` `>=` `>` が無い。subclass の再定義した `default` を `h[k]` が呼ばない。`Proc#dup` を Hash のキーで引けない。`compact!` が無く、反復中の変更の差が `cov_itmut342_1201` に残る（旧 L45・L103・L512・L518 (1)）。
 - [ ] `[P2][S]` 要旨: Rational と Complex（確認 12-24）: （0.0 での `%`・`div`・`divmod` は sem-4 12-24 に直した、done.md）`(1/2r).fdiv(-0.0)` と `0.fdiv(-3/4r)` の符号。`Complex("2@1")`・`".5"`・`"1.5/2"` の読み。`Rational(Complex(1, 2), exception: false)`。`Complex(2, 0.0) ** -1`。`"3.0r/2.4R".to_r`。大きな指数の文字列。`Rational#instance_variables`（旧 L235・L265・L266・L518 (2)）。
 - [ ] `[P3][S]` 要旨: Integer・Float（確認 12-24）: `5[0..1]`・`5[0, 2]` が NotImplementedError、`"%.3a"` が NotImplementedError、`Math.gamma(0.5)`・`erf`・`atanh`・`cbrt(22)` の最後の 1 桁（CRuby の glibc は正しく丸める。double-double が要る）、`fdiv` などの coerce の失敗の形（`cov_coerce300_1201`）（旧 L8・L13・L262・L367）。
 - [ ] `[P2][S]` 要旨: rubyharness の `t/hand/garuby_*_1224.rb`（9489029）の差の残り（sem-2 12-24 に (1)(2)(5)(6) と Struct#select を直した）。(3) `Set[1]` が上書きした `Set#add` を呼ぶ: 再現できなかった（master と同じ出力）、元の file で確かめる。(4) `x = "a"; (+x).equal?(x)` が actual true / expected false（CRuby は literal が chilled な String で、`+` は複製する。garuby には chilled の印が無い、heap の flag の設計が要る）。
 - [ ] `[P3][S]` 要旨: Bignum（docs/bignum.md）: 2**62〜2**63-1 の添字と個数、`1 << 2**32` の RangeError、`Random.new(2**70)`（確認 12-24）、割り算と文字列の読みが O(n²)（旧 L400）。
-- [ ] `[P3][S]` 要旨: Array（確認 12-24）: `["a"].delete(o)` が `o == "a"` を呼ばない、`Array#[]` の ArithmeticSequence が範囲外のとき actual TypeError・expected RangeError（旧 L243・L516・L518 (4)(7)）。
+- [ ] `[P3][S]` 要旨: `Array#[]` に ArithmeticSequence を渡す形（12-26 確認）: `[1, 2, 3, 4][(0..).step(2)]` が actual TypeError / expected `[1, 3]`。範囲外は expected RangeError（旧 L243・L516・L518 (7)）。
 - [ ] `[P3][S]` 要旨: Enumerator（docs/enumerator.md）（確認 12-24）: 値なしの yield を `|*a|` で受けると `[nil]`、`([1].each + [2, 3]).each_slice(2).size`、`Enumerator#inspect` のキーワード、ブロックなしの `then`、`Lazy#eager.size`・`tap_each`。確かめていない: `feed`、キーワードの転送、再帰した `inspect`（旧 L4・L112・L228・L232・L426）。
 - [ ] `[P3][S]` 要旨: Struct・Data・Set（確認 12-24）: 循環した Struct の `==`（`recursive_hash_eq_1122b`）、Data の `singleton_methods` と `respond_to?(:new)` に内部の名前が見える、`Set#instance_variables` に `@hash` が見える、`Set.allocate`。確かめていない: 再帰の guard の表が Fiber ごとか（旧 L98・L111・L135）。
 - [ ] `[P3][S]` 要旨: `allocate` が Range・Fiber で NotImplementedError、`Rational.allocate` が通る（確認 12-24）（旧 L114）。
@@ -258,7 +258,7 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 
 ### IO・プロセス・時刻・ライブラリ
 
-- [ ] `[P2][M]` 要旨: プロセスと signal（確認 12-24）: `system`・`spawn`・`fork`・`Process.wait` / `kill` / `ppid`・`trap` が無い。`GC.stat` / `count` / `disable`、`ObjectSpace.each_object` / `count_objects`、`WeakKeyMap` も無い（旧 L438）。
+- [ ] `[P2][M]` 要旨: プロセスの残り（12-26 確認）: `fork`、`Process.times`、`GC.disable` / `enable`、`ObjectSpace.count_objects`、`ObjectSpace.each_object`（Class / Module だけ動く）。`system`・`spawn`・`wait`・`kill`・`trap`・`WeakKeyMap` は済み（旧 L438）。
 - [ ] `[P2][S]` 要旨: `Kernel#pp` が `require "pp"` の前に無い（確認 12-24）。CRuby は最初の呼び出しで読む。ext.rb の仕組みで足す。
 - [ ] `[P2][S]` 要旨: 読めない標準ライブラリ（確認 12-24）: `timeout` は `Thread.handle_interrupt`、`MonitorMixin` は `extend` で初期化されず nil。C 拡張（date・json・zlib・digest・socket・etc・psych）は rails 束 4、ripper・objspace は対象外。`logger`・`csv`・`ostruct`・`benchmark`・`tsort` は bundled gem で、gem の道が無い（旧 L139・L261）。
 - [ ] `[P3][S]` 要旨: `ENV` の残り: `select`・`slice` ほか、名前に `=` を含むときの `Errno::EINVAL`（確認 12-24）（旧 L122 (c)）。
@@ -301,7 +301,6 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 
 - [ ] `[P2][M]` 要旨: 割り込みの残り（int-1 2026-12-24、docs/interrupts.md）。(a) 機械語の loop の検査（1 周 2 命令）を、loop の戻りの飛び先の書き換え（0 命令）に替えると、sp4 の時間で差が見えるのは yield（約 9 %）と inline_getter（約 3 %）だけ。数命令の loop でしか効かないので見送った。patch は trials `2026-12-24-garuby-interrupt-check/int1-jump.patch`（build も試験もしていない）。(b) インライン化した `times` / `each` / `map` は、割り込みで抜けた後、残りの周を Rust の loop で回す（元の機械語に戻らない）。Thread の切り替えに使うと、長い `n.times { }` が最初の切り替えの後ずっと遅くなる。(d) handler の中で作った Fiber の中で signal が来たときの順が CRuby と違う（review 12-24）。(e) `trap(sig, "文字列")` の文字列の SyntaxError の場所の書き方、`Signal.signame` の encoding（expected: ASCII-8BIT）。(c) Regexp の照合 1 回と、とても大きい Bignum の演算 1 回の途中では signal を見ない（CRuby は見る）。
 - [ ] `[P3][S]` 要旨: Rust から block の機械語を呼ぶたびの割り込みの費用（blocks `--jit` の命令数 +3.6 %、int-1 2026-12-24）。機械語の呼び出しの上限を 2 語に書いている（真の値と、signal が 0 にする値。docs/interrupts.md 2）。案: 組み込みの反復の間は上限を書いたままにして最後に戻す（途中で抜ける道の全部で戻す必要がある）、上限が同じなら書かない。
-- [ ] `[P2][S]` 要旨: `while true; puts "x"; end` を `| head -1` につなぐと終わらない（書き込みの EPIPE を捨てている。expected: Errno::EPIPE で終わる。review 12-24、前から）。
 - [ ] `[P3][S]` 要旨: backtrace に `<internal:…>` の行と `Kernel#__sleep` などの内部の名前が見える（review 12-24、前から）。
 - [ ] `[P3][M]` 要旨: ベンチを増やす: 例外を投げるもの、`rescue` / `ensure`、メソッド探索、文字列。最適化を決めるときの偏りを減らす（旧 L496）。
 - [ ] `[P3][S]` 要旨: LTO の効果を時間で裏取りする（命令数では 6〜14 % 減、`ideas/measuring/garuby-release-lto.md`）（旧 L500）。
@@ -328,4 +327,3 @@ builtin の足し方は `docs/current_goals.md`「builtin の足し方」のま�
 - [ ] `[P3][S]` 要旨: singleton class はあるがメソッドは無い object の NoMethodError の文面（jitfuzz `iterate` seed 1735、2026-12-24、JIT とは無関係）。`o = C.new; o.singleton_class; o.none` が actual `undefined method 'none' for an instance of C` / expected `undefined method 'none' for #<C:0x...>`。凍った object への `def o.x`（FrozenError）の後も同じ。
 - [ ] `[P3][S]` 要旨: 凍った Array への `a << 1` の backtrace に `'Array#<<'` の行が余分に出る（review のプログラム a4、2026-12-24、JIT とは無関係）。actual `["1:in 'Array#<<'", "1:in ..."]` / expected は呼び出し元の行だけ（CRuby の `opt_ltlt` は frame を作らない）。
 - [ ] `[P2][S]` 要旨: oc-6 の review（2026-12-24）で見つけた、JIT と無関係な CRuby との違い（再現は `~/ruby/src/trials/2026-12-22-garuby-jit-teams/handoff/rev-shape/` の repro/ と a/n1.rb）。(1) 凍結した object の `extend`: `Object.new.freeze.extend(Module.new)` が actual 通る / expected FrozenError（`singleton_class.include(M)` も）。(2) `(k..k)` のリテラルで `k <=> k` が nil: actual Range ができる / expected ArgumentError。(3) `[1] + h`（`h` は `to_ary` を持つ）: actual TypeError / expected `[1, 2]`。(4) Hash の key の `hash` を呼ぶ回数: `{h => 5}[h]` が actual 3 / expected 2、空の Hash の `[h]` が actual 1 / expected 0。
-- [ ] `[P3][S]` 要旨: `defined?(obj.m)` が `respond_to_missing?` を聞かない（oc-6 2026-12-24、JIT とは無関係）。`class H; def respond_to_missing?(n, p = false) = n == :zork; end; defined?(H.new.zork)` #=> nil (expected: "method")。

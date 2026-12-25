@@ -7,15 +7,12 @@
 
 ## いまの位置
 
-足りないものを Ruby の当て木で補うと、起動して全 102 route の応答が CRuby と一致する（plain と `--jit`）。
-当て木には偽物（暗号、録った SQL と YAML の答え、近似の正規表現、何もしない encoding と Thread）が入っている。
-**偽物が 1 つでも残る間は「動いた」と書かない。** 一覧は trials の `tables/shims.md`。
+（2026-12-26）待っている束（Thread = thr1、Marshal・rubygems・Time ほか = boot2）を合わせた試しの木で、**手を加えない `benchmark.rb` が最後まで動き、
+102 route の応答が CRuby と一致する**（素と `--jit`）。残る当て木は stackprof の骨組みだけ（足りない C API の関数は 13）。
+master 単独では、束が入るまで動かない。1 リクエストの命令数とメモリは [status.md](status.md)。
 
-- 読まれる `.rb` は 1,804 本・34.9 万行。全部コンパイルできる（構文の不足は無い）
-- 使われる組み込みは 625 method。garuby に無いのは 73（IO 13・Pathname 8・Module 7・Dir 5 ほか）。bundler を通すと 87
-- 名前があっても足りないもの: 定数 46 個、ruby2_keywords、include の hook
-- 本物の Thread は、接続プールの見回り 1 本だけが起動時に作られる。リクエスト中は Mutex・Monitor・ConditionVariable#signal だけ
-- `refine` / `using` は Rails の側では 0 回。標準ライブラリの openssl 4.1 が 1 か所で使う
+次: 束を master に入れる → master そのもので流す → sp4 で時間を測る → stackprof の C API。
+始めたとき（12-24）の、読まれる file と足りない method の数は [history.md](history.md) でなく trials 2026-12-24-garuby-rails-gap にある。
 
 ## 束
 
@@ -29,7 +26,7 @@
 | 4b | 段 2: sqlite3・bigdecimal・digest・psych・date・openssl・`cgi/escape`・`erb/escape` | L | いいえ | 4a、文字列の中身は 2、openssl は 1D の IO | ActiveRecord の 1 query、暗号化 cookie を CRuby と相互に読める |
 | 4c | 段 3: nokogiri・etc・zlib・io/console・io/nonblock・socket | M〜L | いいえ | 4b、1D | `require "rails"` が骨組みなしで通る |
 | 5 | Pathname（CRuby のものも大半が Ruby）。**できた**（path-1、2026-12-25: `pathname_builtin.rb` は CRuby の file そのまま + C の部分を Ruby で、`explore/shim-path1.rb` で shimgate が一致） | S | いいえ | 1D | `repro` に足す |
-| 6 | Thread（Fiber の上に 1 本ずつ、blop の scheduler）・Queue・thread variable・Fiber storage、WeakKeyMap と finalizer | L | はい | int-1 | concurrent-ruby、見回りの Thread が実際に回る |
+| 6 | Thread（Fiber の上に 1 本ずつ、blop の scheduler）・Queue・thread variable・Fiber storage、WeakKeyMap と finalizer。**できた**（thr-1、docs/threads.md） | L | はい | int-1 | concurrent-ruby、見回りの Thread が実際に回る |
 | 7 | つなぐ: 当て木を全部外す、rubygems / bundler、prism の gem、Marshal | M〜L | いいえ | 全部 | 手を加えない `benchmark.rb` |
 
 - 並べられるもの: 1D・3・4b の拡張どうし・5 は互いに別の file。4a は 2 が入る前でも、ASCII の範囲で始められる
