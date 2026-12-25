@@ -82,3 +82,10 @@
 "no implicit conversion of BasicObject into IO"
 1
 2
+#<Enumerator: 1:x(a: 1)>
+#<Enumerator: 1:x(2, {a: 1, "b" => 2})>
+#<Enumerator: 1:x(2, a: 1, b: s)>
+#<Enumerator: 1:x({})>
+#<Enumerator: 1:x({1 => 2})>
+#<Enumerator: 1:x({a: 1}, 3)>
+#<Enumerator: 1:x(a?: 1)>

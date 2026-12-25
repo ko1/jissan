@@ -572,7 +572,11 @@ class Enumerator
   end
 
   def inspect
-    a = @args.empty? ? "" : "(#{@args.map(&:inspect).join(", ")})"
+    a = @args.map(&:inspect)
+    # (a last Hash of Symbols is shown as keywords, its values by to_s)
+    k = @args.last
+    a[-1, 1] = k.map { |n, v| "#{n}: #{v}" } if k.is_a?(Hash) && !k.empty? && k.all? { |n, _| n.is_a?(Symbol) }
+    a = a.empty? ? "" : "(#{a.join(", ")})"
     "#<Enumerator: #{@recv.inspect}:#{@meth}#{a}>"
   end
 end

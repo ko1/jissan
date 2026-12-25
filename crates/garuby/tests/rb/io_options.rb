@@ -29,4 +29,7 @@ begin; (1..3).to_h { 1 }; rescue TypeError => e; p e.backtrace.map { |l| l[/'(.*
 b = BasicObject.new
 [-> { File.open(b) }, -> { File.basename(b) }, -> { IO.popen(b) }, -> { Dir.glob(b) }, -> { $stdin.gets(b, 1) }, -> { File.open(__FILE__).seek(b) }, -> { IO.select([b]) }].each { |l| begin; l.call; rescue TypeError => e; p e.message; end }
 p 1
-print "2"
+puts "2"
+
+# how an enumerator shows its keywords
+p 1.to_enum(:x, {a: 1}), 1.to_enum(:x, 2, a: 1, "b" => 2), 1.to_enum(:x, 2, a: 1, b: "s"), 1.to_enum(:x, {}), 1.to_enum(:x, {1 => 2}), 1.to_enum(:x, {a: 1}, 3), 1.to_enum(:x, "a?": 1)

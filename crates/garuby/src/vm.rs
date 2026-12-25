@@ -5536,6 +5536,8 @@ impl<'p> Vm<'p> {
                 // A frame at its start: the call into it, whoever made it.
                 #[cfg(any(debug_assertions, feature = "gc_check"))]
                 if pc == 0 {
+                    // (`Op::Shadow` has not run yet: what is there is of a frame before)
+                    self.ec.shadows.truncate(self.ec.frames.len() - 1);
                     self.gc_point([]);
                 }
                 window!();
