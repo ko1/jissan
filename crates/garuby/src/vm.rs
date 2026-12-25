@@ -30,7 +30,7 @@ use crate::compile::{CompileState, FuncInfo, Unit};
 use crate::enc::{CR_ASCII, CR_UNKNOWN, CR_VALID, Enc, Str, Tag};
 use crate::shape::{ShapeId, Shapes};
 use crate::heap::{ArrayBuf, BindingData, ClassRefs, Config as HeapConfig, ExceptionData, External, Heap, Jump, JumpKind, Kind as HeapKind, MethodData, Pending, Place, ProcData, StrBuf};
-use crate::insn::{BLOCK_GIVEN, METHOD_ADDED, METHOD_UNDEFINED, BinaryOp, CheckMatchType, DefinedType, FuncId, NOT, Sym, intern};
+use crate::insn::{BLOCK_GIVEN, Keywords, METHOD_ADDED, METHOD_UNDEFINED, BinaryOp, CheckMatchType, DefinedType, FuncId, NOT, Sym, intern};
 use crate::value::{BUILTIN_CLASSES, BUILTIN_MODULES, ClassId, Kind, Value};
 use std::collections::HashMap;
 use std::io::Write;
@@ -458,6 +458,11 @@ struct SendCache {
 const NO_SLOT: u32 = u32::MAX;
 /// The bit of a cached slot that is not a plain object's in-line one.
 const SLOW_SLOT: u32 = 1 << 31;
+
+/// `Cache::nargs` of a method whose arguments are laid out by a list (`Vm::bind_site`, `args` is its number; `fast` is 0).
+const BOUND: u16 = u16::MAX;
+/// In such a list: the parameter is not given.
+const NOT_GIVEN: u32 = u32::MAX;
 
 /// The entries of `Vm::send_cache` (a power of two).
 const SEND_CACHE: usize = 256;
@@ -939,6 +944,12 @@ pub struct Vm<'p> {
     lazy_made: bool,
     /// Encoding, once it is made (`make_lazy_classes`).
     pub(crate) encoding: Option<ClassId>,
+    /// The lists of keyword names (`Keywords::Names`, `Code::kw_names`).
+    kw_lists: Vec<&'p [Sym]>,
+    /// `bind_site`: of a parameter each, the register of the caller's frame it is copied from, or `NOT_GIVEN`; and the
+    /// number of the list of a site and a function (nothing of it changes).
+    bound: Vec<Box<[u32]>>,
+    bound_of: crate::insn::FxMap<(u32, u32), u32>,
     /// The core files loaded at their first use (docs/lazy-core.md).
     lazy: lazydefs::LazyDefs,
     /// Methods the program defined (after the prelude): an `<internal:...>` source loaded later must not replace them.
@@ -1042,6 +1053,9 @@ impl<'p> Vm<'p> {
             any_private_consts: false,
             lazy_made: false,
             encoding: None,
+            kw_lists: Vec::new(),
+            bound: Vec::new(),
+            bound_of: Default::default(),
             lazy: lazydefs::LazyDefs::new(),
             user_defs: Default::default(),
             internal_load: 0,
@@ -1129,6 +1143,7 @@ impl<'p> Vm<'p> {
         self.strings.extend(u.strings.iter().map(|(s, t)| (&s[..], *t)));
         self.sigs.extend(u.sigs.iter().map(|(&k, v)| (k, v.clone())));
         self.files.push(u.path.clone());
+        self.kw_lists.extend(u.kw_lists.iter().map(|l| &l[..]));
         let empty = Cache { serial: 0, class: ClassId::OBJECT, method: Method::AttrReader(Sym(0)), fast: 0, nargs: 0, args: 0 };
         self.caches.resize(self.sites.len(), empty);
         assert!(u.first_ivc as usize == self.ivcs.len(), "a unit out of order");
@@ -2680,10 +2695,12 @@ impl<'p> Vm<'p> {
     pub(crate) fn lookup_entry(&self, c: ClassId, mid: Sym) -> Option<(Method, Visibility, ClassId)> {
         let mut vis = None;
         let mut class = Some(c);
+        // (most names are of no file that is still to load)
+        let lazy = self.lazy.defines(mid);
         while let Some(c) = class {
             let kc = &self.classes[c.0 as usize];
             for k in kc.prepends.iter().copied().chain(std::iter::once(c)).chain(kc.includes.iter().copied()) {
-                match self.entry_at(k, mid) {
+                match if lazy { self.entry_at(k, mid) } else { self.methods.get(&(k, mid)).copied() } {
                     None => {}
                     Some(Method::Undef) => return None,
                     Some(m) => {
@@ -2851,7 +2868,8 @@ impl<'p> Vm<'p> {
         if self.jit.opts.on {
             self.jit_saw_class(site, class);
         }
-        let Some((m, vis, owner)) = self.lookup_entry(class, s.mid) else {
+        // (a site of several classes comes here at each change of them)
+        let Some((m, vis)) = self.send_entry(class, s.mid) else {
             let m = Method::Missing(s.mid, if s.form.vcall() { Missing::Vcall } else { Missing::NoEntry });
             // (a definition, an `include` or a load changes the serial)
             self.caches[site as usize] = Cache { serial: self.serial, class, method: m, fast: 0, nargs: 0, args: 0 };
@@ -2860,6 +2878,7 @@ impl<'p> Vm<'p> {
         match vis {
             Visibility::Private if !s.fcall => return Method::Missing(s.mid, Missing::Private),
             Visibility::Protected if !s.fcall => {
+                let owner = self.lookup_entry(class, s.mid).expect("the method found").2;
                 if !self.subclass_of(self.class_of(self.ec.regs[base]), owner) {
                     return Method::Missing(s.mid, Missing::Protected);
                 }
@@ -2872,14 +2891,14 @@ impl<'p> Vm<'p> {
             Method::Lazy(_) => return m,
             Method::Func(id, ..) => {
                 let callee = &self.codes[id.0 as usize];
-                let simple = callee.simple && callee.nparams as usize == s.args.len as usize && matches!(s.block, SiteBlock::None) && !s.splat && !s.kw;
+                let simple = callee.simple && callee.nparams as usize == s.args.len as usize && matches!(s.block, SiteBlock::None) && !s.splat && !s.kw.any();
                 if simple { u16::try_from(callee.nregs + callee.nenv).unwrap_or(0) } else { 0 }
             }
             // A builtin called plainly (not `send`): `send_op_other` calls it itself (1).
             // `send` / `__send__` without a block or keywords: `send_op_other` tries
             // `send_symbol` (2).
-            Method::Builtin(..) if self.is_send(m) => if matches!(s.block, SiteBlock::None) && !s.kw { SEND_SYMBOL } else { 0 },
-            Method::Builtin(..) => (matches!(s.block, SiteBlock::None) && !s.splat && !s.kw) as u16,
+            Method::Builtin(..) if self.is_send(m) => if matches!(s.block, SiteBlock::None) && !s.kw.any() { SEND_SYMBOL } else { 0 },
+            Method::Builtin(..) => (matches!(s.block, SiteBlock::None) && !s.splat && !s.kw.any()) as u16,
             _ => 0,
         };
         let (fast, nargs) = match u16::try_from(s.args.len) {
@@ -2888,12 +2907,84 @@ impl<'p> Vm<'p> {
         };
         // An `attr_reader`'s / `attr_writer`'s cache starts without its instance variable
         // (`send_slow` fills it).
-        let args = if let Method::AttrReader(_) | Method::AttrWriter(_) = m { crate::shape::NO_SHAPE } else { s.args.start };
+        let (args, nargs) = match m {
+            Method::AttrReader(_) | Method::AttrWriter(_) => (crate::shape::NO_SHAPE, nargs),
+            Method::Func(id, ..) if fast == 0 && s.form != crate::code::SiteForm::Opt => match self.bind_site(site, s, id, s.args.get(&self.code(self.cur().func).pool)) {
+                Some(i) => (i, BOUND),
+                None => (s.args.start, 0),
+            },
+            _ => (s.args.start, nargs),
+        };
         self.caches[site as usize] = Cache { serial: self.serial, class, method: m, fast, nargs, args };
-        if fast != 0 && self.jit.has_bodies() && (matches!(m, Method::Func(..)) || self.is_class_new(m)) {
+        if self.jit.has_bodies() && (if let Method::Func(..) = m { fast != 0 || nargs == BOUND } else { self.is_class_new(m) && (fast != 0 || matches!(s.kw.get(), Keywords::Names(_))) }) {
             self.jit_late(site);
         }
         m
+    }
+
+    /// The plain call `s` of the method `id`, whose parameters are only required, optional and
+    /// named ones (`Code::direct`): which argument each gets.  None: the call is wrong, or passes a Hash.
+    fn bind_site(&mut self, site: u32, s: SendSite, id: FuncId, args: &[bassan::Value]) -> Option<u32> {
+        let code = self.code(id);
+        if !code.direct || s.splat || s.kw.get() == Keywords::Hash || !matches!(s.block, SiteBlock::None) {
+            return None;
+        }
+        if let Some(&i) = self.bound_of.get(&(site, id.0)) {
+            return Some(i);
+        }
+        let given: &[Sym] = if let Keywords::Names(n) = s.kw.get() { self.kw_lists[n as usize] } else { &[] };
+        let info = self.infos[id.0 as usize];
+        if !given.is_empty() && code.nkw == 0 {
+            return None;
+        }
+        let npos = args.len() - given.len();
+        let all = (code.nparams - code.nkw as u32) as usize;
+        let names = if code.kw { self.kw_lists[info.kw_names as usize] } else { &[] };
+        if npos < code.nrequired as usize || npos > all || given.iter().any(|g| !names.contains(g)) || names[..info.nkwreq as usize].iter().any(|n| !given.contains(n)) {
+            return None;
+        }
+        let reg = |i: Option<usize>| i.map_or(NOT_GIVEN, |i| args[i].index() as u32);
+        let list = (0..all).map(|i| reg((i < npos).then_some(i))).chain(names.iter().map(|n| reg(given.iter().position(|g| g == n).map(|j| npos + j))));
+        self.bound.push(list.collect());
+        let i = self.bound.len() as u32 - 1;
+        self.bound_of.insert((site, id.0), i);
+        Some(i)
+    }
+
+    /// What the send with the cache `c` calls that a frame of required, optional and named
+    /// parameters is made for: the size of that frame, and for a bound call which of the
+    /// arguments `args` each parameter gets.
+    fn site_call(&self, c: &Cache, args: &[bassan::Value]) -> Option<(u32, Option<Vec<Option<u32>>>)> {
+        let Method::Func(id, ..) = c.method else { return None };
+        if c.fast != 0 {
+            return Some((c.fast as u32, None));
+        }
+        (c.nargs == BOUND).then(|| (self.codes[id.0 as usize].frame, Some(self.bound_args(c.args, args))))
+    }
+
+    /// The list `at` of `bind_site` by the arguments' numbers.
+    fn bound_args(&self, at: u32, args: &[bassan::Value]) -> Vec<Option<u32>> {
+        self.bound[at as usize].iter().map(|&r| args.iter().position(|a| a.index() as u32 == r).map(|i| i as u32)).collect()
+    }
+
+    /// A call by the list `at` of `bind_site`: the frame of `id`, on `r`.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn send_bound(&mut self, base: usize, top: usize, dst: usize, r: Value, (id, owner, mid, cref): (FuncId, ClassId, Sym, Cref), at: u32) -> Result<bool> {
+        let frame = self.codes[id.0 as usize].frame as usize;
+        self.reserve(top + frame)?;
+        let list = &self.bound[at as usize];
+        let (caller, callee) = self.ec.regs.split_at_mut(top);
+        let caller = &caller[base..];
+        let (params, more) = callee[..frame].split_at_mut(1 + list.len());
+        params[0] = r;
+        for (x, &a) in params[1..].iter_mut().zip(list) {
+            *x = if a == NOT_GIVEN { Value::UNDEF } else { caller[a as usize] };
+        }
+        more.fill(Value::NIL);
+        let home = self.next_frame();
+        self.push_frame(Frame { func: id, base: top as u32, pc: 0, dst: dst as u32, blk: NO_BLOCK, own: NO_BLOCK, cref, flags: IS_HOME, method: (owner, mid), home })?;
+        if crate::interrupt::pending() { self.run_pushed(dst) } else { Ok(true) }
     }
 
     /// `invoke` of `Method::Missing`: `method_missing` with the receiver, arguments and block
@@ -2966,7 +3057,7 @@ impl<'p> Vm<'p> {
     }
 
     /// Pushes a frame, unless there are too many.
-    #[inline]
+    #[inline(always)]
     fn push_frame(&mut self, f: Frame) -> Result<()> {
         if self.ec.frames.len() >= MAX_FRAMES {
             return Self::stack_too_deep();
@@ -3366,7 +3457,7 @@ impl<'p> Vm<'p> {
     fn op_super(&mut self, s: SendSite, args: &[bassan::Value], base: usize, top: usize, dst: usize) -> Result<bool> {
         let r = self.ec.regs[base];
         let (m, holder) = self.find_super(r, self.cur().method(), self.super_place())?;
-        self.call_site_flags(m, r, args, s.block, self.real_blk(self.cur()), base, top, dst, s.splat, s.kw, holder.flags())
+        self.call_site_flags(m, r, args, s.block, self.real_blk(self.cur()), base, top, dst, s.splat, s.kw.get(), holder.flags())
     }
 
     /// The home a `return` in the block running leaves: its method's or lambda's frame, None if that
@@ -4107,30 +4198,42 @@ impl<'p> Vm<'p> {
         let code = self.code(id);
         let frame = code.frame as usize;
         self.reserve(a.at + frame)?;
-        // The keyword arguments go to the last parameter of a method that takes them;
+        // The keyword arguments go to the parameters of a method that takes them;
         // to one that does not, they are a positional Hash.
         let mut argc = a.argc;
-        let keywords = if code.kw && a.kw && argc > 0 {
-            argc -= 1;
-            self.ec.regs[a.at + 1 + argc]
-        } else {
-            Value::UNDEF
-        };
-        let npos = code.nparams as usize - code.kw as usize;
+        let mut keywords = Value::UNDEF;
+        let mut npos = code.nparams as usize;
+        if code.kw {
+            npos -= code.nkw as usize;
+            if a.kw && argc > 0 {
+                argc -= 1;
+                keywords = self.ec.regs[a.at + 1 + argc];
+            }
+        }
         let end = a.at + 1 + argc;
-        Self::check_arity(argc, code.nrequired, if code.rest { u32::MAX } else { npos as u32 })?;
+        if argc < code.nrequired as usize || argc > npos && !code.rest {
+            self.no_keywords(id, keywords)?;
+            return Err(self.callee_arity(id, (owner, mid), a.at, argc));
+        }
         if code.rest_or_post {
             if a.kw {
                 self.mark_keywords(id, argc.checked_sub(1).map(|i| self.ec.regs[a.at + 1 + i]));
             }
-            self.enter_rest(id, a, argc, keywords);
+            if code.kw {
+                let r = self.push_root(keywords);
+                self.enter_rest(id, a.at, argc);
+                let keywords = self.root(r);
+                self.pop_root();
+                return self.enter_bind(id, owner, mid, cref, a, dst, flags, keywords);
+            }
+            self.enter_rest(id, a.at, argc);
         } else {
             // The registers past the parameters start nil: a value left by an earlier frame is
             // no root.
             self.ec.regs[(a.at + 1 + code.nparams as usize).min(a.at + frame)..a.at + frame].fill(Value::NIL);
             self.ec.regs[end..a.at + 1 + npos].fill(Value::UNDEF);
             if code.kw {
-                self.ec.regs[a.at + 1 + npos] = keywords;
+                return self.enter_bind(id, owner, mid, cref, a, dst, flags, keywords);
             }
         }
         let home = self.next_frame();
@@ -4140,14 +4243,289 @@ impl<'p> Vm<'p> {
     /// `enter_func` of a method with `*rest` or required parameters after the optional ones:
     /// its `argc` positional arguments laid out.  (Not in line: binary_trees +0.3 %.)
     #[inline(never)]
-    fn enter_rest(&mut self, id: FuncId, a: Args, argc: usize, keywords: Value) {
+    fn enter_rest(&mut self, id: FuncId, at: usize, argc: usize) {
         let code = self.code(id);
-        let frame = a.at + code.frame as usize;
-        let given = self.ec.regs[a.at + 1..a.at + 1 + argc].to_vec();
+        let frame = at + code.frame as usize;
+        let given = self.ec.regs[at + 1..at + 1 + argc].to_vec();
         // The registers past the parameters start nil, those that held arguments too: before
         // the allocation of `*rest`, when the frame is a root.
-        self.ec.regs[(a.at + 1 + code.nparams as usize).min(frame)..frame].fill(Value::NIL);
-        self.lay_out_params(id, a.at, &given, keywords);
+        self.ec.regs[(at + 1 + code.nparams as usize).min(frame)..frame].fill(Value::NIL);
+        if code.kw {
+            self.clear_keywords(id, at);
+        }
+        self.lay_out_params(id, at, &given);
+    }
+
+    /// The end of `enter_func` of a method that takes keywords (or `*rest`): its frame, then its
+    /// keywords from the Hash `keywords` (UNDEF: none given).
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn enter_bind(&mut self, id: FuncId, owner: ClassId, mid: Sym, cref: Cref, a: Args, dst: u32, flags: u32, keywords: Value) -> Result<()> {
+        self.no_keywords(id, keywords)?;
+        let home = self.next_frame();
+        self.clear_keywords(id, a.at);
+        self.push_frame(Frame { func: id, base: a.at as u32, pc: 0, dst, blk: a.blk, own: NO_BLOCK, cref, flags: flags | IS_HOME, method: (owner, mid), home })?;
+        self.bind_keywords(id, a.at, keywords)
+    }
+
+    /// The registers of the keywords of a frame of `id` at `at`: none given.
+    #[inline]
+    fn clear_keywords(&mut self, id: FuncId, at: usize) {
+        let (code, info) = (&self.codes[id.0 as usize], &self.infos[id.0 as usize]);
+        let end = at + 1 + (code.nparams - code.block_param as u32) as usize;
+        self.ec.regs[end - code.nkw as usize..end].fill(Value::UNDEF);
+        if info.kwrest {
+            self.ec.regs[end - 1] = Value::NIL;
+        }
+    }
+
+    /// The keywords of the frame on top, of `id` at `at` (`clear_keywords`), from the Hash
+    /// `keywords` (UNDEF: none given).  Missing and unknown ones are an ArgumentError in the
+    /// callee, whose frame is dropped.
+    fn bind_keywords(&mut self, id: FuncId, at: usize, keywords: Value) -> Result<()> {
+        let (code, info) = (self.code(id), &self.infos[id.0 as usize]);
+        if !code.kw || keywords == Value::UNDEF && info.nkwreq == 0 && !info.kwrest || info.nokey {
+            return Ok(());
+        }
+        let outer = std::mem::replace(&mut self.ec.sp, at + code.frame as usize);
+        let mut r = self.bind_keyword_hash(id, at, keywords);
+        self.ec.sp = outer;
+        if let Err(e) = &mut r {
+            self.leave_unentered(id, e);
+        }
+        r
+    }
+
+    fn bind_keyword_hash(&mut self, id: FuncId, at: usize, keywords: Value) -> Result<()> {
+        let (code, info) = (self.code(id), self.infos[id.0 as usize]);
+        let names = self.kw_lists[info.kw_names as usize];
+        let end = at + 1 + (code.nparams - code.block_param as u32) as usize;
+        let first = end - code.nkw as usize;
+        let (mut found, mut size) = (0, 0);
+        if keywords != Value::UNDEF {
+            let h = self.heap.external::<crate::hash::RHash>(keywords).expect("the Hash of the keywords");
+            size = h.len();
+            for (i, &name) in names.iter().enumerate() {
+                if let Some(v) = h.symbol_value(name) {
+                    self.ec.regs[first + i] = v;
+                    found += 1;
+                }
+            }
+        }
+        if self.ec.regs[first..first + info.nkwreq as usize].contains(&Value::UNDEF) {
+            let missing: Vec<String> = (0..info.nkwreq as usize).filter(|&i| self.ec.regs[first + i] == Value::UNDEF).map(|i| Value::symbol(names[i]).literal_inspect()).collect();
+            let s = if missing.len() == 1 { "" } else { "s" };
+            return err(ClassId::ARGUMENT_ERROR, format!("missing keyword{s}: {}", missing.join(", ")));
+        }
+        let top = self.ec.sp;
+        if info.kwrest {
+            // The others, in a Hash of its own (the callee may change it).
+            let r = self.push_root(keywords);
+            let h = self.new_hash();
+            self.ec.regs[end - 1] = h;
+            let mut i = 0;
+            let mut done = Ok(());
+            while done.is_ok() && size > found && let Some(e) = self.hash(self.root(r)).unwrap().entry_at(i) {
+                if let Some((k, v)) = e && !matches!(k.kind(), Kind::Symbol(k) if names.contains(&k)) {
+                    done = self.hash_set(self.ec.regs[end - 1], k, v, top);
+                }
+                i += 1;
+            }
+            self.pop_root();
+            return done;
+        }
+        if size == found {
+            return Ok(());
+        }
+        let unknown: Vec<Value> = self.hash(keywords).unwrap().pairs().map(|p| p.0).filter(|k| !matches!(k.kind(), Kind::Symbol(k) if names.contains(&k))).collect();
+        let n = unknown.len();
+        // `inspect` of each may collect: the keys are in a rooted Array meanwhile.
+        let list = self.new_array(unknown);
+        let r = self.push_root(list);
+        let mut shown = Vec::new();
+        let mut done = Ok(());
+        for i in 0..n {
+            let u = self.array(self.root(r)).unwrap()[i];
+            match self.send(u, intern("inspect"), &[], top) {
+                Ok(s) => shown.push(String::from_utf8_lossy(self.string_bytes(s).unwrap_or(b"?")).into_owned()),
+                Err(e) => {
+                    done = Err(e);
+                    break;
+                }
+            }
+        }
+        self.pop_root();
+        done?;
+        let s = if n == 1 { "" } else { "s" };
+        err(ClassId::ARGUMENT_ERROR, format!("unknown keyword{s}: {}", shown.join(", ")))
+    }
+
+    /// `**nil` and a call with `keywords`: an error before anything else is looked at.
+    #[inline]
+    fn no_keywords(&self, id: FuncId, keywords: Value) -> Result<()> {
+        if self.infos[id.0 as usize].nokey && self.hash(keywords).is_some_and(|h| !h.is_empty()) { err(ClassId::ARGUMENT_ERROR, "no keywords accepted") } else { Ok(()) }
+    }
+
+    /// `e` was raised for the arguments of the frame on top, of `id`: the backtrace has it, at
+    /// the line of its `def` (CRuby's raise_argument_error), and it is dropped.
+    #[cold]
+    #[inline(never)]
+    fn leave_unentered(&mut self, id: FuncId, e: &mut RubyError) {
+        if e.jump.is_none() && e.backtrace.is_empty() {
+            self.fill_backtrace(e, false);
+            if let Some(p) = e.backtrace.first_mut() {
+                // (that frame of CRuby's knows no method of a block)
+                if self.codes[id.0 as usize].block_level > 0 {
+                    p.method = None;
+                }
+                if let Some(&(_, line)) = self.sigs.get(&id.0)
+                    && line != 0
+                {
+                    p.at.1 = line;
+                }
+            }
+        }
+        self.ec.frames.pop();
+    }
+
+    /// The ArgumentError of a call of `id` with `argc` positional arguments.
+    #[cold]
+    #[inline(never)]
+    fn callee_arity(&mut self, id: FuncId, method: (ClassId, Sym), at: usize, argc: usize) -> Box<RubyError> {
+        let code = self.code(id);
+        let r = Self::arity_error(argc, code.nrequired, if code.rest { u32::MAX } else { code.nparams - code.nkw as u32 - code.block_param as u32 });
+        let mut e = r.expect_err("an error");
+        self.name_required(id, &mut e);
+        // (no more frames: without it)
+        if self.push_frame(Frame { func: id, base: at as u32, pc: 0, dst: 0, blk: NO_BLOCK, own: NO_BLOCK, cref: 0, flags: IS_HOME, method, home: 0 }).is_ok() {
+            self.leave_unentered(id, &mut e);
+        }
+        e
+    }
+
+    /// CRuby's rb_arity_error_new names the required keywords, if one was not given.
+    fn name_required(&self, id: FuncId, e: &mut RubyError) {
+        let info = &self.infos[id.0 as usize];
+        if info.nkwreq > 0 {
+            let names: Vec<String> = self.kw_lists[info.kw_names as usize][..info.nkwreq as usize].iter().map(|n| n.name().to_string()).collect();
+            e.msg.pop();
+            e.msg += &format!("; required keyword{}: {})", if names.len() == 1 { "" } else { "s" }, names.join(", "));
+        }
+    }
+
+    /// A call whose last arguments are the values of the keywords `names`, laid out in the
+    /// registers `a.at ..`, of a method that takes them by name: its frame (true).  False,
+    /// nothing done: they have to be a Hash (`collect_keywords`).
+    #[allow(clippy::too_many_arguments)]
+    fn enter_names(&mut self, id: FuncId, owner: ClassId, mid: Sym, cref: Cref, a: Args, names: u32, dst: u32, flags: u32) -> Result<bool> {
+        let (code, info) = (self.code(id), self.infos[id.0 as usize]);
+        let given = self.kw_lists[names as usize];
+        let argc = a.argc - given.len();
+        let npos = (code.nparams - code.nkw as u32) as usize;
+        if code.nkw == 0 || info.kwrest || argc < code.nrequired as usize || argc > npos && !code.rest {
+            return Ok(false);
+        }
+        let params = self.kw_lists[info.kw_names as usize];
+        let mut found = 0;
+        for (i, p) in params.iter().enumerate() {
+            match given.contains(p) {
+                true => found += 1,
+                false if i < info.nkwreq as usize => return Ok(false),
+                false => {}
+            }
+        }
+        if found != given.len() {
+            return Ok(false);
+        }
+        let frame = code.frame as usize;
+        self.reserve((a.at + frame).max(a.top()))?;
+        // (no allocation until they are in the frame)
+        let values = self.ec.regs[a.at + 1 + argc..a.top()].to_vec();
+        let positional = code.rest_or_post.then(|| self.ec.regs[a.at + 1..a.at + 1 + argc].to_vec());
+        self.ec.regs[(a.at + 1 + code.nparams as usize).min(a.at + frame)..a.at + frame].fill(Value::NIL);
+        self.ec.regs[a.at + 1 + argc.min(npos)..a.at + 1 + npos].fill(Value::UNDEF);
+        for (i, p) in params.iter().enumerate() {
+            self.ec.regs[a.at + 1 + npos + i] = given.iter().position(|g| g == p).map_or(Value::UNDEF, |j| values[j]);
+        }
+        if let Some(positional) = positional {
+            self.lay_out_params(id, a.at, &positional);
+        }
+        let home = self.next_frame();
+        self.push_frame(Frame { func: id, base: a.at as u32, pc: 0, dst, blk: a.blk, own: NO_BLOCK, cref, flags: flags | IS_HOME, method: (owner, mid), home })?;
+        Ok(true)
+    }
+
+    /// `call_site_flags` of a call with the keywords `names`, its arguments laid out: done (as that
+    /// says), or (Err) the arguments with a Hash of them.
+    #[inline(never)]
+    fn call_names(&mut self, m: Method, a: Args, names: u32, dst: usize, flags: u32) -> Result<std::result::Result<bool, Args>> {
+        match m {
+            Method::Func(id, owner, mid, cref) if self.codes[id.0 as usize].nkw != 0 => match self.enter_names(id, owner, mid, cref, a, names, dst as u32, flags) {
+                Ok(true) => return if crate::interrupt::pending() { self.run_pushed(dst) } else { Ok(true) }.map(Ok),
+                Ok(false) => {}
+                Err(e) => {
+                    if flags & PUSHED != 0 {
+                        self.ec.blocks.truncate(a.blk as usize);
+                    }
+                    return Err(e);
+                }
+            },
+            m if flags & PUSHED == 0 && self.is_class_new(m) => {
+                if let Some(r) = self.new_names(a, names) {
+                    self.ec.regs[dst] = r?;
+                    return Ok(Ok(false));
+                }
+            }
+            _ => {}
+        }
+        Ok(Err(self.collect_keywords(a, names)))
+    }
+
+    /// The keywords `names` of a call laid out in the registers `a.at ..` as a Hash, its last argument.
+    #[inline(never)]
+    fn collect_keywords(&mut self, a: Args, names: u32) -> Args {
+        let names = self.kw_lists[names as usize];
+        let first = a.top() - names.len();
+        let outer = std::mem::replace(&mut self.ec.sp, a.top());
+        let h = self.new_hash();
+        let r = self.push_root(h);
+        for (i, &name) in names.iter().enumerate() {
+            let v = self.ec.regs[first + i];
+            self.hash_set(self.root(r), Value::symbol(name), v, a.top()).expect("a Symbol key");
+        }
+        self.ec.regs[first] = self.pop_root();
+        self.ec.sp = outer;
+        Args { argc: a.argc - names.len() + 1, kw: true, ..a }
+    }
+
+    /// `C.new(k: 1)` of a class of plain objects whose `initialize` takes the keywords by name:
+    /// the object, without a Hash.  None: `class_new` does it.
+    fn new_names(&mut self, a: Args, names: u32) -> Option<Result> {
+        let Kind::Class(c) = self.ec.regs[a.at].kind() else { return None };
+        if c == ClassId::CLASS || c == ClassId::MODULE || self.classes[c.0 as usize].is_singleton || crate::builtins::class_alloc_kind(self, c) != Some(crate::heap::Kind::Plain) {
+            return None;
+        }
+        let Some(Method::Func(id, owner, mid, cref)) = self.send_lookup(c, crate::insn::INITIALIZE) else { return None };
+        if self.codes[id.0 as usize].nkw == 0 {
+            return None;
+        }
+        let outer = std::mem::replace(&mut self.ec.sp, a.top());
+        let obj = self.new_object(c);
+        self.ec.sp = outer;
+        let recv = std::mem::replace(&mut self.ec.regs[a.at], obj);
+        let r = self.push_root(obj);
+        let v = match self.enter_names(id, owner, mid, cref, a, names, 0, ENTRY) {
+            Ok(true) => self.run().map(|_| ()),
+            Ok(false) => {
+                self.pop_root();
+                self.ec.regs[a.at] = recv;
+                return None;
+            }
+            Err(e) => Err(e),
+        };
+        let obj = self.root(r);
+        self.pop_root();
+        Some(v.map(|()| obj))
     }
 
     /// Calls `m` on the receiver and arguments in registers `a.at ..`, from Rust (a method runs
@@ -4372,14 +4750,14 @@ impl<'p> Vm<'p> {
     /// Puts the positional arguments `given` (as many as the parameters of `id` take) in the
     /// parameters of the frame at `at`, which are past `given`'s values in the registers:
     /// the leading required ones, the optional ones (UNDEF if not given), `*rest` (an Array of
-    /// what is left), the required ones after, and `keywords` for the keyword parameters.
+    /// what is left) and the required ones after.
     /// The registers of the frame must hold values: they are roots for the Array.
     #[inline(never)]
-    fn lay_out_params(&mut self, id: FuncId, at: usize, given: &[Value], keywords: Value) {
+    fn lay_out_params(&mut self, id: FuncId, at: usize, given: &[Value]) {
         let code = &self.codes[id.0 as usize];
         let (nlead, npost) = ((code.nrequired - code.npost) as usize, code.npost as usize);
-        let nopt = code.nparams as usize - code.nrequired as usize - code.rest as usize - code.kw as usize - code.block_param as usize;
-        let (rest, kw, frame) = (code.rest, code.kw, code.frame as usize);
+        let nopt = code.nparams as usize - code.nrequired as usize - code.rest as usize - code.nkw as usize - code.block_param as usize;
+        let (rest, frame) = (code.rest, code.frame as usize);
         let n = given.len();
         let opts = (n - nlead - npost).min(nopt);
         let p = at + 1;
@@ -4392,9 +4770,6 @@ impl<'p> Vm<'p> {
             q += 1;
         }
         self.ec.regs[q..q + npost].copy_from_slice(&given[n - npost..]);
-        if kw {
-            self.ec.regs[q + npost] = keywords;
-        }
         if rest {
             let extra = given[nlead + opts..n - npost].to_vec();
             let outer = std::mem::replace(&mut self.ec.sp, at + frame);
@@ -4544,11 +4919,14 @@ impl<'p> Vm<'p> {
         }
         let code = self.code(br.func);
         if code.block_args_slow {
-            self.block_args(h, args, kw, blk, top)?;
-            return self.push_block_frame(h, br, top, dst, flags).map(|()| None);
+            let keywords = self.block_args(h, args, kw, blk, top)?;
+            self.push_block_frame(h, self.ec.blocks[h as usize], top, dst, flags)?;
+            return self.bind_keywords(br.func, top, keywords).map(|()| None);
         }
         if br.lambda {
-            Self::check_arity(args.len(), code.nrequired, if code.rest { u32::MAX } else { code.nparams })?;
+            if args.len() < code.nrequired as usize || args.len() > code.nparams as usize && !code.rest {
+                return Err(self.callee_arity(br.func, (NO_CLASS, Sym(0)), top, args.len()));
+            }
         }
         let spread;
         let packed;
@@ -4642,17 +5020,21 @@ impl<'p> Vm<'p> {
     /// one Array (unless keywords are given), then is given nil for missing required arguments
     /// and drops extra ones.  Keyword arguments (`kw`) go to the keyword parameters; to a block
     /// without them they are a positional Hash.
+    /// Gives that Hash back (UNDEF: none).
     #[inline(never)]
-    fn block_args(&mut self, h: Blk, args: &[Value], kw: bool, blk: Blk, top: usize) -> Result<()> {
+    fn block_args(&mut self, h: Blk, args: &[Value], kw: bool, blk: Blk, top: usize) -> Result {
         let br = self.ec.blocks[h as usize];
         let code = self.code(br.func);
         let (min, rest) = (code.nrequired as usize, code.rest);
-        let nopt = code.nparams as usize - min - rest as usize - code.kw as usize - code.block_param as usize;
+        let nopt = code.nparams as usize - min - rest as usize - code.nkw as usize - code.block_param as usize;
         let max = if rest { usize::MAX } else { min + nopt };
         let mut given = args.to_vec();
         let keywords = if code.kw && kw { given.pop().unwrap_or(Value::UNDEF) } else { Value::UNDEF };
+        self.no_keywords(br.func, keywords)?;
         if br.lambda {
-            Self::check_arity(given.len(), min as u32, max.min(u32::MAX as usize) as u32)?;
+            if given.len() < min || given.len() > max {
+                return Err(self.callee_arity(br.func, (NO_CLASS, Sym(0)), top, given.len()));
+            }
         } else {
             // `|a, &b|` takes the Array as `a`, as `|a|` does; so do `|a, k: 1|` and `|a = 1, k: 1|`
             // (vm_callee_setup_block_arg; `|*a, k: 1|` gets it in `a`).
@@ -4682,14 +5064,18 @@ impl<'p> Vm<'p> {
         self.ec.regs[top] = br.self_v;
         self.ec.regs[top + 1..top + frame].fill(Value::NIL);
         self.ec.regs[top + code.nregs as usize] = br.env;
-        self.lay_out_params(br.func, top, &given, keywords);
+        let r = self.push_root(keywords);
+        self.clear_keywords(br.func, top);
+        self.lay_out_params(br.func, top, &given);
         if code.block_param {
             let outer = std::mem::replace(&mut self.ec.sp, top + frame);
             let p = self.block_to_proc(blk);
             self.ec.sp = outer;
             self.ec.regs[top + code.nparams as usize] = p;
         }
-        Ok(())
+        let keywords = self.root(r);
+        self.pop_root();
+        Ok(keywords)
     }
 
     /// Pushes the frame of the block `h` (`br`) at `top`, which holds its arguments.
@@ -4876,7 +5262,7 @@ impl<'p> Vm<'p> {
     /// pushed (true: `run` continues in it); anything else is called here.
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
-    fn call_site(&mut self, m: Method, recv: Value, args: &[bassan::Value], block: SiteBlock, pass: Blk, base: usize, top: usize, dst: usize, splat: bool, kw: bool) -> Result<bool> {
+    fn call_site(&mut self, m: Method, recv: Value, args: &[bassan::Value], block: SiteBlock, pass: Blk, base: usize, top: usize, dst: usize, splat: bool, kw: Keywords) -> Result<bool> {
         self.call_site_flags(m, recv, args, block, pass, base, top, dst, splat, kw, 0)
     }
 
@@ -4884,7 +5270,7 @@ impl<'p> Vm<'p> {
     /// it may have run to its end when this returns, `run_pushed`).
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
-    fn call_site_flags(&mut self, m: Method, mut recv: Value, args: &[bassan::Value], block: SiteBlock, pass: Blk, base: usize, top: usize, dst: usize, splat: bool, kw: bool, flags: u32) -> Result<bool> {
+    fn call_site_flags(&mut self, m: Method, mut recv: Value, args: &[bassan::Value], block: SiteBlock, pass: Blk, base: usize, top: usize, dst: usize, splat: bool, kw: Keywords, flags: u32) -> Result<bool> {
         let (blk, pushed) = match block {
             SiteBlock::Literal(func, env) => {
                 let fr = self.cur();
@@ -4907,25 +5293,32 @@ impl<'p> Vm<'p> {
             SiteBlock::None => (pass, false),
         };
         // The receiver and the arguments go to the callee's frame (a builtin's `Args`).
-        let a = if splat && self.marked_hashes && !kw && self.marked_splat(args, base) {
+        let a = if splat && self.marked_hashes && !kw.any() && self.marked_splat(args, base) {
             self.splat_marked(m, recv, self.ec.regs[base + args[0].index()], blk, top)
         } else if splat {
-            self.splat_args(recv, self.ec.regs[base + args[0].index()], blk, kw, top)
+            self.splat_args(recv, self.ec.regs[base + args[0].index()], blk, kw.any(), top)
         } else {
             self.reserve(top + 1 + args.len()).map(|()| {
                 for (i, a) in args.iter().enumerate() {
                     self.ec.regs[top + 1 + i] = self.ec.regs[base + a.index()];
                 }
                 self.ec.regs[top] = recv;
-                Args { at: top, argc: args.len(), blk, kw }
+                Args { at: top, argc: args.len(), blk, kw: kw == Keywords::Hash }
             })
         };
         // Out of registers (SystemStackError): the block pushed above goes, as below.
         if a.is_err() && pushed {
             self.ec.blocks.truncate(blk as usize);
         }
-        let a = a?;
+        let mut a = a?;
+        if let Keywords::Names(names) = kw {
+            match self.call_names(m, a, names, dst, if pushed { PUSHED } else { 0 } | flags)? {
+                Ok(entered) => return Ok(entered),
+                Err(hash) => a = hash,
+            }
+        }
         let (m, a) = match m {
+            Method::Func(..) => (m, a),
             Method::Missing(mid, why) => self.through_missing(mid, why, a),
             m => self.through_send(m, a),
         };
@@ -5236,8 +5629,8 @@ impl<'p> Vm<'p> {
     pub(crate) fn set_ruby2_keywords(&mut self, id: FuncId) -> bool {
         let code = self.code(id);
         // (`**nil` is no parameter: marked, as CRuby, and still refuses keywords)
-        let nokey = code.kw && self.sigs.get(&id.0).is_some_and(|s| s.0.split(", ").any(|p| p == "**nil"));
-        if !code.rest || code.kw && !nokey || code.npost > 0 {
+        let info = &self.infos[id.0 as usize];
+        if !code.rest || code.kw && !info.nokey || code.npost > 0 {
             return false;
         }
         if self.r2k_funcs.insert(id.0)
@@ -5967,8 +6360,17 @@ impl<'p> Vm<'p> {
         let s = self.sites[site as usize];
         let c = &self.caches[site as usize];
         let m = if c.serial == self.serial && c.class == class { c.method } else { self.send_miss(class, site, base) };
+        if matches!(s.block, SiteBlock::None)
+            && let Method::Func(id, owner, mid, cref) = m
+        {
+            // (a method of this class that the cache does not hold is no `Func`, or refined)
+            let c = &self.caches[site as usize];
+            if c.nargs == BOUND && c.fast == 0 && c.serial == self.serial && c.class == class {
+                return self.send_bound(base, top, base + d as usize, r, (id, owner, mid, cref), c.args);
+            }
+        }
         // `attr_reader` / `attr_writer` called plainly: `invoke`'s, without `call_site`'s setup.
-        if matches!(s.block, SiteBlock::None) && !s.splat && !s.kw {
+        if matches!(s.block, SiteBlock::None) && !s.splat && !s.kw.any() {
             match (m, s.args.len) {
                 (Method::AttrReader(name), 0) => {
                     self.fill_attr_cache(site, class, r, name);
@@ -5987,10 +6389,10 @@ impl<'p> Vm<'p> {
                 _ => {}
             }
         }
-        if matches!(s.block, SiteBlock::None) && !s.kw && self.is_send(m) && self.send_symbol(code, base, top, d, r, s) {
+        if matches!(s.block, SiteBlock::None) && !s.kw.any() && self.is_send(m) && self.send_symbol(code, base, top, d, r, s) {
             return if crate::interrupt::pending() { self.run_pushed(base + d as usize) } else { Ok(true) };
         }
-        self.call_site(m, r, s.args.get(&code.pool), s.block, NO_BLOCK, base, top, base + d as usize, s.splat, s.kw)
+        self.call_site(m, r, s.args.get(&code.pool), s.block, NO_BLOCK, base, top, base + d as usize, s.splat, s.kw.get())
     }
 
     /// The instance variable of an `attr_reader` in the cache of `site` (valid for `class`), for
@@ -6761,7 +7163,7 @@ impl<'p> Vm<'p> {
         }
         let m = self.site_method(r, site, base);
         let args = [bassan::Value(arg.unwrap_or(0))];
-        self.call_site(m, r, &args[..arg.is_some() as usize], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, false)
+        self.call_site(m, r, &args[..arg.is_some() as usize], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, Keywords::None)
     }
 
     /// The send of `code.ops[pc - 1]`, an opt op whose own cases did not apply (`opt_aref`'s
@@ -6793,7 +7195,7 @@ impl<'p> Vm<'p> {
         self.set_pc(pc);
         let m = self.site_method(r, s.get(), base);
         let scratch = base + code.nregs as usize - 1;
-        self.call_site(m, r, &[bassan::Value(i), bassan::Value(v)], SiteBlock::None, NO_BLOCK, base, top, scratch, false, false)
+        self.call_site(m, r, &[bassan::Value(i), bassan::Value(v)], SiteBlock::None, NO_BLOCK, base, top, scratch, false, Keywords::None)
     }
 
     /// `r === x` (`opt_eqq`) where the builtin answers and no Ruby code runs; None: the send at
@@ -6862,7 +7264,7 @@ impl<'p> Vm<'p> {
             self.ec.regs[base + d as usize] = Value::bool(!r.truthy());
             return Ok(false);
         }
-        self.call_site(m, r, &[], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, false)
+        self.call_site(m, r, &[], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, Keywords::None)
     }
 
     /// `opt_size` / `opt_length`: the length of an Array, a String or a Hash (exactly of the
@@ -6891,7 +7293,7 @@ impl<'p> Vm<'p> {
     fn opt_size_send(&mut self, d: u32, r: Value, site: u32, base: usize, top: usize, pc: usize) -> Result<bool> {
         self.set_pc(pc);
         let m = self.site_method(r, site, base);
-        self.call_site(m, r, &[], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, false)
+        self.call_site(m, r, &[], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, Keywords::None)
     }
 
     /// `x.to_s` for a Fixnum, flonum, Symbol, nil, true or false whose class's builtin `to_s`
@@ -6940,7 +7342,7 @@ impl<'p> Vm<'p> {
             self.ec.regs[base + d as usize] = Value::bool(self.cur().blk != NO_BLOCK);
             return Ok(false);
         }
-        self.call_site(m, r, &[], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, false)
+        self.call_site(m, r, &[], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, Keywords::None)
     }
 
     /// For the backtrace of what an op calls, and the call's return.

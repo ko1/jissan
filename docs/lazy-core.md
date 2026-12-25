@@ -11,6 +11,8 @@
 - 読み込みで初めてできる class（`SystemExit`・`Enumerator::Product`）の method は入れない。読む前に探されることが無い
 - **表と実体が同じこと**は unit test `the_table_is_what_the_files_define` が見る。file を 1 つずつ実際に読み、表だけにある・実体だけにある・可視性が違う・読む前からある、を全部挙げる。file を直して表が追いつかなければここで落ちる（`__` で始まる、その file だけが使う Rust の関数は見ない）
 
+**file や method を足すとき**: 上の 6 つの file に method を足すだけなら、build.rs が表を作り直すので何もしなくてよい（書き方が表の読める形でなければ、上の unit test が「実体だけにある」と言う）。Rust で定義するものは `#: ` の行を足す。新しい file を足すなら、build_lazy.rs の `FILES`、lazydefs.rs の `File`・`FILES`、`Vm::load_core` の読み方の 3 か所。同じ名前の method が祖先の遠い方に前からある形（`Kernel#spawn` と `Process.spawn`）は、近い方が表にあれば正しく見つかる。近い方の class が読み込みの前から在ることだけ確かめる。
+
 ## 2. 探し方
 
 - 祖先を順にたどる普通の探索（`lookup_entry`・`find_super`・refinement の `lookup_steps`）は、class の表に無ければ `Vm::entry_at` が埋めた表も見て、まだ読んでいない file のものなら `Method::Lazy(番号)` を返す。**その class の位置で見つかる**ので、祖先の遠い方にある利用者の同名の method（`class Object; def between?`）に負けない

@@ -941,6 +941,9 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
     }
     // Homes: what may be a heap reference and is read has a register (the GC's roots are the
     // registers, docs/jit.md 3.1), and so has what the interpreter reads.
+    // (a parameter that a call does not give is no argument of the interpreter's send: UNDEF)
+    let undef = crate::value::Value::UNDEF.raw();
+    let not_given: Vec<Value> = f.blocks.iter().flat_map(|b| &b.insts).filter_map(|i| if let Const(d, bits) = i { (*bits == undef).then_some(*d) } else { None }).collect();
     let mut read = vec![false; nv];
     for b in &f.blocks {
         for inst in &b.insts {
@@ -954,7 +957,7 @@ pub fn verify(k: &Kfunc) -> Result<(), Vec<String>> {
         for inst in b.insts.iter().chain(try_inst) {
             if let Interp { uses, .. } | FloatOrInterp { uses, .. } | Call { uses, .. } | Attr { uses, .. } | Snapshot { vals: uses, .. } | Finish { vals: uses, .. } = inst {
                 for v in uses.get(&f.pool) {
-                    if k.reg[v.index()] == NO_REG {
+                    if k.reg[v.index()] == NO_REG && !(matches!(inst, Call { .. }) && not_given.contains(v)) {
                         errs.push(format!("{v} has no register and the interpreter reads it"));
                     }
                 }

@@ -129,6 +129,12 @@ about in a `begin` whose `rescue` / `else` / `ensure` / `retry` reads locals tha
   `*a, **k`, `...`, `send`, Procs, `define_method`, `super` and `method_missing`; constants that an `autoload`
   puts nearer while hot code reads them (`require` is the program's own and evaluates a String); hooks of
   constants and mixins that come and go; subclasses of Module (docs/ruby2_keywords.md, docs/autoload.md).
+* `kw_mix` (alone, `seed % 25 == 14`, kw_mix.rb), 2026-12-25: hot calls whose keywords and optional arguments
+  the code says, to methods of every shape of parameters, with defaults that are code, calls that are wrong,
+  one site for several classes, `new`, both forms of `super`, blocks, lambdas, and methods redefined with other
+  parameters (docs/keywords.md).  Its first 100 programs found, in the first version of that: the registers of
+  the keywords not set before `*rest` is allocated (GC stress, 12 programs), and the order of the checks.
+  `L.call(*[1], k: 1)` with a wrong number of arguments differs from CRuby (docs/keywords.md 6).
 * `strings_mix` (alone, `seed % 25 == 16`, strings_mix.rb), 2026-12-24: `+`, `<<`, interpolation, `==`, `[]`,
   `size`, Hash keys, `sub`, `setbyte`, `force_encoding` ... on Strings of three encodings, ASCII, of
   several bytes a character, broken, empty: what a header says of a String goes from one

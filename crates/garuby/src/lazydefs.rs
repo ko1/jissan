@@ -53,6 +53,13 @@ impl LazyDefs {
     #[inline]
     fn has(&self, c: ClassId) -> bool { self.has.get((c.0 >> 6) as usize).is_some_and(|w| w >> (c.0 & 63) & 1 != 0) }
 
+    /// Does any of the files define a method of this name?
+    #[inline]
+    pub(super) fn defines(&self, mid: Sym) -> bool {
+        let known = self.names.borrow().get(mid.0 as usize).copied().unwrap_or(UNKNOWN);
+        known != NOWHERE && self.first(mid).is_some()
+    }
+
     fn is_loaded(&self, file: u8) -> bool { self.loaded >> file & 1 != 0 }
 
     /// The index of the first of `DEFS` named `mid`, if any.

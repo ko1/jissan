@@ -95,6 +95,32 @@ pub fn intern(name: &str) -> Sym {
 /// The Symbol of that name, if there is one.
 pub fn find_sym(name: &str) -> Option<Sym> { SYMS.lock().unwrap().ids.get(name).map(|&i| Sym(i)) }
 
+/// The keyword arguments of a call (`Insn::Send`, `Insn::Super`; docs/keywords.md).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Keywords {
+    None,
+    /// The last argument is the Hash of them (`f(**h)`, `f("a" => 1)`).
+    Hash,
+    /// The last arguments are their values, in the order of the names: the list of that number
+    /// (`Vm::kw_lists`; `f(a, k: 1)`).
+    Names(u32),
+}
+
+impl Keywords {
+    #[inline]
+    pub fn any(self) -> bool { self != Keywords::None }
+}
+
+impl fmt::Display for Keywords {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Keywords::None => Ok(()),
+            Keywords::Hash => f.write_str(" keywords"),
+            Keywords::Names(n) => write!(f, " names{n}"),
+        }
+    }
+}
+
 /// Ends the name in the record of a C extension's method that hides a builtin of garuby (`Sym::hiding`).
 const HIDING: char = '\u{200b}';
 
@@ -382,10 +408,10 @@ pub enum Insn {
     /// `splat`: the argument is an Array whose elements are the arguments (`f(*a)`); a second one
     /// (`f(x, *a)`) is the Array at the end of it, whose last element may be keywords
     /// (docs/ruby2_keywords.md).
-    /// `kw`: the last argument is the Hash of keyword arguments (`f(a, k: 1)`).
+    /// `kw`: the keyword arguments among the arguments (`Keywords`).
     /// `refined`: the method is looked up with the refinements of the lexical scope, and the
     /// inline cache is never filled (docs/refinements.md).
-    Send { dst: Value, recv: Value, mid: Sym, args: ArgList, cache: u32, vcall: bool, fcall: bool, block: BlockArg, splat: bool, kw: bool, refined: bool },
+    Send { dst: Value, recv: Value, mid: Sym, args: ArgList, cache: u32, vcall: bool, fcall: bool, block: BlockArg, splat: bool, kw: Keywords, refined: bool },
     /// A new Array of the values in the list.
     NewArray(Value, ArgList),
     /// `*v` in a list: a new Array of the elements of `v` (an Array), `[]` for nil, else `[v]`.
@@ -408,7 +434,7 @@ pub enum Insn {
     /// `begin..end` (`exclusive`: `begin...end`).
     NewRange { dst: Value, begin: Value, end: Value, exclusive: bool },
     /// `dst = yield args...`: calls the block of the method.  `bool`: the last argument is the
-    /// Hash of keyword arguments, as `Send`'s `kw`; the second `bool`: they are in an
+    /// Hash of keyword arguments (`Keywords::Hash`); the second `bool`: they are in an
     /// Array, as `Send`'s `splat` (`yield *a`).
     InvokeBlock(Value, ArgList, bool, bool),
     /// `dst = target` matches one of the elements of the Array `pattern` (`when *list`,
@@ -482,7 +508,7 @@ pub enum Insn {
     /// `dst = super(args...) { block }`: the method of the same name after the current one's
     /// owner, on `self`.  Without a block literal it passes the method's block.  `cache` is the
     /// index of its call site, as for `Send`; `splat` and `kw` as `Send`'s.
-    Super { dst: Value, args: ArgList, cache: u32, block: BlockArg, splat: bool, kw: bool },
+    Super { dst: Value, args: ArgList, cache: u32, block: BlockArg, splat: bool, kw: Keywords },
     /// The value of the constant `name` (NameError if there is none).
     /// A constant by its name alone: the lexical scopes, then the ancestors of the innermost.
     GetConstant(Value, Sym),
@@ -601,7 +627,7 @@ impl Inst for Insn {
             Aset { recv, idx, val, fcall, .. } => write!(f, "opt_aset {recv}, {idx}, {val}{}", if fcall { " fcall" } else { "" }),
             Not { dst, recv, fcall, .. } => write!(f, "{dst} = opt_not {recv}{}", if fcall { " fcall" } else { "" }),
             Send { dst, recv, mid, args, vcall, fcall, block, splat, kw, refined, .. } => {
-                write!(f, "{dst} = send :{}, {recv}, {}{:?}{}", mid.name(), if splat { "*" } else { "" }, args.get(pool), if kw { " keywords" } else { "" })?;
+                write!(f, "{dst} = send :{}, {recv}, {}{:?}{}", mid.name(), if splat { "*" } else { "" }, args.get(pool), kw)?;
                 print_block(f, block)?;
                 if refined {
                     f.write_str(" refined")?;
@@ -653,7 +679,7 @@ impl Inst for Insn {
                 write!(f, "{dst} = define_{} :{}, {superclass}, func{}", if module { "module" } else { "class" }, name.name(), body.0)
             }
             Super { dst, args, block, splat, kw, .. } => {
-                write!(f, "{dst} = super {}{:?}{}", if splat { "*" } else { "" }, args.get(pool), if kw { " keywords" } else { "" })?;
+                write!(f, "{dst} = super {}{:?}{}", if splat { "*" } else { "" }, args.get(pool), kw)?;
                 print_block(f, block)
             }
             GetConstant(d, name) => write!(f, "{d} = get_constant :{}", name.name()),

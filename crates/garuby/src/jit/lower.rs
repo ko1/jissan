@@ -610,6 +610,10 @@ impl Lower<'_> {
         let mut stores = Vec::new();
         for &u in uses {
             let (r, o) = (self.reg(u), self.opnd(u)?);
+            // (a parameter that the send does not give)
+            if r == NO_REG && matches!(o, Opnd::Imm(bits) if bits as u64 == V::UNDEF.raw()) {
+                continue;
+            }
             self.f.effect(b, Op::StoreSlot(r, o));
             stores.push((r, o));
         }

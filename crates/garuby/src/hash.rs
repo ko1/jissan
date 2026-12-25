@@ -62,6 +62,12 @@ impl RHash {
     pub(crate) fn add_iteration(&mut self, by: i32) { self.iter_lev.0 = self.iter_lev.0.wrapping_add_signed(by as _); }
     pub fn iterating(&self) -> bool { self.iter_lev.0 > 0 }
 
+    /// The value of the key `name`.
+    pub(crate) fn symbol_value(&self, name: crate::insn::Sym) -> Option<Value> {
+        let k = Value::symbol(name);
+        self.entries.iter().find(|e| e.0 == k).map(|e| e.1)
+    }
+
     /// The live entries, in order.
     pub fn pairs(&self) -> impl Iterator<Item = (Value, Value)> + '_ { self.entries.iter().filter(|e| e.0 != Value::UNDEF).map(|e| (e.0, e.1)) }
 
@@ -916,59 +922,6 @@ pub fn define(vm: &mut Vm) {
     vm.def_private(class, "__dup0", 0, |vm, a| {
         let copy = vm.hash(vm.recv(&a)).unwrap().clone();
         Ok(vm.new_external(ClassId::HASH, copy))
-    });
-    // For keyword parameters (compile.rs `keywords`): the receiver is the Hash of the keyword
-    // arguments, `required` the names that must be there, `allowed` all names (nil: `**rest`).
-    vm.def(class, "__check_keywords", 2, |vm, a| {
-        let names = |vm: &Vm, v: Value| vm.array(v).map(|a| a.iter().map(|s| s.raw()).collect::<Vec<_>>());
-        let given: Vec<Value> = vm.hash(vm.recv(&a)).unwrap().pairs().map(|p| p.0).collect();
-        let missing: Vec<String> = vm.array(vm.arg(&a, 0)).unwrap().iter().filter(|s| !given.iter().any(|g| g.raw() == s.raw())).map(|s| s.literal_inspect()).collect();
-        if !missing.is_empty() {
-            let s = if missing.len() == 1 { "" } else { "s" };
-            return err(ClassId::ARGUMENT_ERROR, format!("missing keyword{s}: {}", missing.join(", ")));
-        }
-        if let Some(allowed) = names(vm, vm.arg(&a, 1)) {
-            let unknown: Vec<Value> = given.into_iter().filter(|g| !allowed.contains(&g.raw())).collect();
-            if !unknown.is_empty() {
-                let s = if unknown.len() == 1 { "" } else { "s" };
-                // `inspect` of each may collect: the keys are in a rooted Array meanwhile.
-                let n = unknown.len();
-                let list = vm.new_array(unknown);
-                let r = vm.push_root(list);
-                let mut shown = Vec::new();
-                for i in 0..n {
-                    let u = vm.array(vm.root(r)).unwrap()[i];
-                    match vm.send(u, intern("inspect"), &[], a.top()) {
-                        Ok(s) => shown.push(String::from_utf8_lossy(vm.string_bytes(s).unwrap_or(b"?")).into_owned()),
-                        Err(e) => {
-                            vm.pop_root();
-                            return Err(e);
-                        }
-                    }
-                }
-                vm.pop_root();
-                return err(ClassId::ARGUMENT_ERROR, format!("unknown keyword{s}: {}", shown.join(", ")));
-            }
-        }
-        Ok(Value::NIL)
-    });
-    vm.def(class, "__except", 1, |vm, a| {
-        let drop: Vec<u64> = vm.array(vm.arg(&a, 0)).unwrap().iter().map(|s| s.raw()).collect();
-        let h = vm.new_hash();
-        let r = vm.push_root(h);
-        // Each insertion may collect: every entry is read from the receiver (a root) just before.
-        let mut i = 0;
-        while let Some(&(k, v, _)) = vm.hash(vm.recv(&a)).unwrap().entries.get(i) {
-            if k != Value::UNDEF
-                && !drop.contains(&k.raw())
-                && let Err(e) = vm.hash_set(vm.root(r), k, v, a.top())
-            {
-                vm.pop_root();
-                return Err(e);
-            }
-            i += 1;
-        }
-        Ok(vm.pop_root())
     });
     // Optcarrot needs these (docs/optcarrot.md 4).
     vm.def(class, "compare_by_identity", 0, |vm, a| {

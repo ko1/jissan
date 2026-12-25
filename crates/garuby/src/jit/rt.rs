@@ -1500,6 +1500,7 @@ impl<'p> Vm<'p> {
             return None;
         }
         let (mut callees, mut twice) = (std::collections::HashMap::new(), Vec::new());
+        let mut bound = std::collections::HashMap::new();
         let mut attrs = std::collections::HashMap::new();
         let mut attr_sites = std::collections::HashMap::new();
         let mut builtins = std::collections::HashSet::new();
@@ -1522,10 +1523,11 @@ impl<'p> Vm<'p> {
                 }
                 continue;
             }
-            if c.serial == self.serial && c.fast != 0 && let Method::Func(id, owner, mid, cref) = c.method {
+            let args = self.sites[site as usize].args.get(&code.pool);
+            if c.serial == self.serial && let Method::Func(id, owner, mid, cref) = c.method && let Some((frame, list)) = self.site_call(&c, args) {
                 // Decided by this body, one way or the other (`jit_late`).
                 self.jit.see_site(site);
-                if c.fast as usize > SMALL_FRAME {
+                if frame as usize > SMALL_FRAME {
                     continue;
                 }
                 self.jit_one_scope(id.0, cref);
@@ -1544,8 +1546,11 @@ impl<'p> Vm<'p> {
                 };
                 // the caller's pc while the callee runs: past the send
                 let desc = self.jit.desc(crate::jit::Desc { func: id.0, owner: owner.0, mid: mid.0, cref, frame: code.frame, pc: pc as u32 + 1, block: false });
+                if let Some(b) = list {
+                    bound.insert(site, b);
+                }
                 // One op a site: the descriptor has the op's pc.
-                if callees.insert(site, Callee { func: id.0, owner: owner.0, mid: mid.0, name: self.sites[site as usize].mid.0, cref, frame: c.fast as u32, class: c.class.0, cell, site, pc: pc as u32, dst, desc, full: self.jit.full.get(id.0 as usize).is_some_and(|f| *f), guard, alloc: None, block: crate::jit::kassan::BlockUse::None }).is_some() {
+                if callees.insert(site, Callee { func: id.0, owner: owner.0, mid: mid.0, name: self.sites[site as usize].mid.0, cref, frame, class: c.class.0, cell, site, pc: pc as u32, dst, desc, full: self.jit.full.get(id.0 as usize).is_some_and(|f| *f), guard, alloc: None, block: crate::jit::kassan::BlockUse::None }).is_some() {
                     twice.push(site);
                 }
             } else if c.serial == self.serial && c.fast != 0 && matches!(c.method, Method::Builtin(..)) {
@@ -1566,7 +1571,19 @@ impl<'p> Vm<'p> {
                 // `Class#new` of a class whose objects are made in line (docs/jit.md 5.15).
                 if self.jit.opts.heap && self.is_class_new(c.method) {
                     self.jit.see_site(site);
-                    if let Some(callee) = self.jit_new_site(code, pc, recv, site) && callees.insert(site, callee).is_some() {
+                    if let Some((callee, list)) = self.jit_new_site(code, pc, recv, site) {
+                        list.map(|b| bound.insert(site, b));
+                        if callees.insert(site, callee).is_some() {
+                            twice.push(site);
+                        }
+                    }
+                }
+            } else if c.serial == self.serial && self.is_class_new(c.method) && matches!(self.sites[site as usize].kw.get(), crate::insn::Keywords::Names(_)) {
+                // `C.new(k: 1)` (`Vm::new_names`).
+                self.jit.see_site(site);
+                if self.jit.opts.heap && let Some((callee, list)) = self.jit_new_site(code, pc, recv, site) {
+                    list.map(|b| bound.insert(site, b));
+                    if callees.insert(site, callee).is_some() {
                         twice.push(site);
                     }
                 }
@@ -1593,7 +1610,7 @@ impl<'p> Vm<'p> {
         let ext = this.is_object() && self.heap.shape(this) & crate::heap::SHAPE_EXT != 0;
         self.jit.out_of_line = ext && self.jit.opts.heap && self.jit.opts.opt;
         let ivars = (self.jit.opts.heap && self.jit.opts.opt && !ext && self.jit.shapes_left.get(&func.0).is_none_or(|n| *n < crate::jit::MAX_SHAPES_LEFT)).then(|| Self::jit_heap(true));
-        Some(crate::jit::build::Sites { callees, self_class, self_heap, attr_sites, attrs, builtins, leaves, known, yield_to, yields, sym_sends, heap, consts, scope: Some(scope), same, ivars, clone: None, not: false, yield_calls: Default::default(), block_given: None, block: false })
+        Some(crate::jit::build::Sites { callees, bound, self_class, self_heap, attr_sites, attrs, builtins, leaves, known, yield_to, yields, sym_sends, heap, consts, scope: Some(scope), same, ivars, clone: None, not: false, yield_calls: Default::default(), block_given: None, block: false })
     }
 
     /// The helper that the plain send at `site` of a builtin of Array has, by its cache `c`.
@@ -1657,7 +1674,7 @@ impl<'p> Vm<'p> {
         use crate::jit::kassan::{Arith, Unary};
         let st = self.sites[site as usize];
         let Method::Builtin(_, _, owner, name) = c.method else { return None };
-        if c.fast != 1 || owner != c.class || name != st.mid || !matches!(st.block, SiteBlock::None) || st.splat || st.kw {
+        if c.fast != 1 || owner != c.class || name != st.mid || !matches!(st.block, SiteBlock::None) || st.splat || st.kw.any() {
             return None;
         }
         let nargs = st.args.get(&code.pool).len();
