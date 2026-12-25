@@ -200,8 +200,18 @@ pub fn define(vm: &mut Vm) {
                 None => Value::NIL,
             })
         });
-        vm.def(class, "owner", 0, |vm, a| Ok(Value::class(data(vm, &a).owner)));
-        vm.def(class, "arity", 0, |vm, a| Ok(Value::fixnum(entry_arity(vm, data(vm, &a).entry)).unwrap()));
+        vm.def(class, "owner", 0, |vm, a| {
+            let d = data(vm, &a);
+            if clone_of_class(vm, &d) {
+                return Ok(Value::class(ClassId::CLASS));
+            }
+            Ok(Value::class(crate::vm::lazydefs::shown_owner(vm, d.owner, d.mid).unwrap_or(d.owner)))
+        });
+        vm.def(class, "arity", 0, |vm, a| {
+            let d = data(vm, &a);
+            let n = entry_arity(vm, d.entry);
+            Ok(Value::fixnum(if n < 0 && shown_as_c(vm, &d) { -1 } else { n }).unwrap())
+        });
         vm.def(class, "source_location", 0, |vm, a| {
             Ok(match data(vm, &a).entry {
                 Method::Func(id, ..) => source_location(vm, id),
@@ -225,7 +235,12 @@ pub fn define(vm: &mut Vm) {
             })
         });
         vm.def(class, "parameters", 0, |vm, a| {
-            let list: Vec<(&str, String)> = match data(vm, &a).entry {
+            let d = data(vm, &a);
+            let list: Vec<(&str, String)> = match d.entry {
+                Method::Func(..) if shown_as_c(vm, &d) => match entry_arity(vm, d.entry) {
+                    n if n >= 0 => (0..n).map(|_| ("req", String::new())).collect(),
+                    _ => vec![("rest", String::new())],
+                },
                 Method::Func(id, ..) => parameter_list(vm.sigs.get(&id.0).map_or("", |s| &s.0)),
                 Method::Proc(i, ..) => crate::proc::proc_parameter_list(vm, vm.proc_data(vm.bmethods[i as usize]).unwrap(), true),
                 Method::Builtin(_, n, ..) if n >= 0 => (0..n).map(|_| ("req", String::new())).collect(),
@@ -242,6 +257,24 @@ pub fn define(vm: &mut Vm) {
         vm.def(class, "inspect", 0, inspect);
         vm.def(class, "to_s", 0, inspect);
     }
+}
+
+/// Is it Kernel#clone here, found for a Class?  CRuby's Class has a `clone` of its own, a C function.
+fn clone_of_class(vm: &Vm, d: &MethodData) -> bool {
+    matches!(d.entry, Method::Func(_, ClassId::KERNEL, mid, _) if &*mid.name() == "clone")
+        && vm.subclass_of(if d.recv == Value::UNDEF { d.from } else { vm.class_of(d.recv) }, ClassId::CLASS)
+}
+
+/// A method of the core written in Ruby here is a C function in CRuby: it tells how many arguments it takes, not
+/// their names.  But for those that are Ruby there too (docs/lazy-core.md 4).
+fn shown_as_c(vm: &Vm, d: &MethodData) -> bool {
+    let Method::Func(id, owner, mid, _) = d.entry else { return false };
+    let ruby_there = match (owner, &*mid.name()) {
+        (ClassId::KERNEL, "clone") => !clone_of_class(vm, d),
+        (ClassId::STRING, "unpack" | "unpack1") => true,
+        _ => false,
+    };
+    !ruby_there && vm.internal_func(id)
 }
 
 /// `Method#arity` of a method entry.

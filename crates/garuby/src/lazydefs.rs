@@ -32,6 +32,22 @@ pub(crate) enum File {
 }
 const FILES: [File; 6] = [File::Ext, File::Late, File::Lazy, File::Enumx, File::Pack, File::Set];
 
+/// The methods that are in another class than CRuby's (tools/core_shapes.rb): (the class, the name, what `owner` says).
+const OWNERS: [(&str, &str, &str); 5] = [("Float", "div", "Numeric"), ("Float", "remainder", "Numeric"), ("Integer", "finite?", "Numeric"), ("Integer", "infinite?", "Numeric"), ("Set", "freeze", "Kernel")];
+
+/// The owner that reflection shows for the method `mid` of the core class `c`, if it is not `c`.
+pub(crate) fn shown_owner(vm: &Vm, c: ClassId, mid: Sym) -> Option<ClassId> {
+    if vm.user_defined(c, mid) {
+        return None;
+    }
+    let name = vm.class_name(c);
+    let owner = OWNERS.iter().find(|o| o.0 == &*name && o.1 == mid.name())?.2;
+    match vm.classes[ClassId::OBJECT.0 as usize].constants.get(&intern(owner))?.kind() {
+        Kind::Class(k) => Some(k),
+        _ => None,
+    }
+}
+
 /// `LazyDefs::names` of a name not looked for yet, and of one no file defines.
 const UNKNOWN: u16 = 0;
 const NOWHERE: u16 = 1;
@@ -176,6 +192,9 @@ impl<'p> Vm<'p> {
     /// Before an entry is copied or kept (`alias`, `instance_method`, ...): what `mid` finds from
     /// `c` (`lookup_from`) is no `Method::Lazy` after this (a GC point).
     pub(crate) fn settle(&mut self, c: ClassId, mid: Sym, top: usize) -> Result<()> {
+        if !self.lazy.defines(mid) {
+            return Ok(());
+        }
         while let Some((Method::Lazy(i), ..)) = self.lookup_from(c, mid) {
             self.load_core(FILES[DEFS[i as usize].file as usize], top)?;
         }

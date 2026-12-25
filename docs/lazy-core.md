@@ -22,12 +22,20 @@
 - 答えだけなら読まない: `respond_to?`・`method_defined?` ほか・`instance_methods` ほか・`defined?`・可視性のエラー。method の中身を写す・残すときは読む（`Vm::settle`: `alias`・`method`・`instance_method`・`private :x`・`remove_method`・`module_function`、class の `dup` は `load_core_of`）。`Method#arity` は Method を作る時点で読む
 - 利用者が先に同じ class に定義・undef していれば、読み込みはそれを置き換えない（`user_defs`、前から）
 
+**cache を通さない探索（`lookup`・`lookup_entry`・`find_method`、約 90 か所）** は、名前が表にあると祖先ごとに `entry_at` をたどるぶん重くなる。通る操作 40 種の命令数を表の前後で比べて（trials/2026-12-25-garuby-callkinds の `call1-lk.rb`・`call1-lookups.tsv`）、増えていた変換（`check_conversion`・`check_funcall`: `a, b = obj`・`[*obj]`・`Array(obj)`・`coerce`・`to_int`）を `send_lookup` に移した。まだ増えているのは、method を物として扱う操作: `method(:v)` +111 命令、`instance_method` +103、`define_method` +227、`defined?(q.x)` +83。
+
 ## 3. 無かったことの記憶
 
 inline cache は「この class にはこの名前の method が無い」（`Method::Missing`）も覚える。定義・`include`・読み込み・`remove_method` は `Vm::serial` を変えるので消える。private・protected で呼べなかった場合と、refinement のある所は覚えない。
 
 `method_missing` が `def` なら、`call_site` は引数を 1 つずらして、その method の frame を直接積む（入れ子の `run` に入らない）。
 
-## 4. 表に載せていないもの
+## 4. 見せる形
+
+Ruby で書いた組み込みは、CRuby では C の関数なので、`parameters` と `arity` も C の関数のように答える（`method.rs` の `shown_as_c`: 数が決まっていれば名前の無い `:req` をその数、そうでなければ `[[:rest]]` と -1）。CRuby でも Ruby で書かれている `Kernel#clone`・`String#unpack`・`unpack1` は除く（`Class` だけは C の `clone` を持つので、`Class` の実体から取った `clone` は持ち主も `Class` と答える）。持ち主が CRuby と違う 5 つは `lazydefs.rs` の `OWNERS` が `owner` の答えだけを直す。
+
+`ruby tools/core_shapes.rb <garuby>` が、表の method 全部の owner・parameters・arity・可視性を CRuby と並べる。2026-12-25 の値（CRuby にある 313 個のうち同じもの、直す前 → 後）: owner 308 → 313、parameters 89 → 300、arity 293 → 302、可視性 313 → 313。残りの 13 個は docs/todo.md。
+
+## 5. 表に載せていないもの
 
 File・Dir・Time・IO・Encoding・ENV（class ごとの `method_missing` で読む）と、Rational・Complex・encoding の stub（method の表に実体がある）は前のまま。

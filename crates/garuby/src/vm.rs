@@ -5431,8 +5431,13 @@ impl<'p> Vm<'p> {
     }
 
     /// Is `mid` in `c` garuby's own builtin of that name, or no method?
-    pub(crate) fn is_default(&self, c: ClassId, mid: Sym) -> bool {
-        match self.lookup(c, mid) {
+    pub(crate) fn is_default(&self, c: ClassId, mid: Sym) -> bool { Self::default_entry(self.lookup(c, mid), mid) }
+
+    /// `is_default` through `send_cache`.
+    pub(crate) fn send_default(&mut self, c: ClassId, mid: Sym) -> bool { Self::default_entry(self.send_lookup(c, mid), mid) }
+
+    fn default_entry(m: Option<Method>, mid: Sym) -> bool {
+        match m {
             None => true,
             Some(Method::Builtin(_, _, _, m)) => m == mid,
             Some(Method::Lazy(_)) => true,
@@ -7152,9 +7157,9 @@ impl<'p> Vm<'p> {
     /// `x.to_ary` / `x.to_a` (rb_check_funcall: a `respond_to?` or `method_missing` of the
     /// program is asked), None if `x` has none.  A GC point.
     fn check_conversion(&mut self, x: Value, name: &str, top: usize) -> Result<Option<Value>> {
-        let builtin = |vm: &Self, name: &str| vm.is_default(vm.class_of(x), intern(name));
-        let m = self.lookup(self.class_of(x), intern(name));
-        if builtin(self, "respond_to?") && (m.is_some() || builtin(self, "method_missing")) {
+        let class = self.class_of(x);
+        let m = self.send_lookup(class, intern(name));
+        if self.send_default(class, intern("respond_to?")) && (m.is_some() || self.send_default(class, self.missing_sym)) {
             return m.map(|m| self.call(m, x, &[], NO_BLOCK, top)).transpose();
         }
         let r = self.push_root(x);

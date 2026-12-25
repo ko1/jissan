@@ -3773,7 +3773,7 @@ where
     let class = vm.class_of(recv(vm));
     let respond_to = intern("respond_to?");
     let mut responds = false;
-    if let Some(m) = vm.lookup(class, respond_to)
+    if let Some(m) = vm.send_lookup(class, respond_to)
         && !matches!(m, Method::Builtin(_, _, ClassId::KERNEL, n) if n == respond_to)
     {
         let argc = match crate::method::entry_arity(vm, m) {
@@ -3787,12 +3787,12 @@ where
             return Ok(None);
         }
     }
-    if vm.lookup(vm.class_of(recv(vm)), mid).is_some() {
+    if vm.send_lookup(vm.class_of(recv(vm)), mid).is_some() {
         return call(vm).map(Some);
     }
     let respond_missing = intern("respond_to_missing?");
     let class = vm.class_of(recv(vm));
-    if let Some(m) = vm.lookup(class, respond_missing)
+    if let Some(m) = vm.send_lookup(class, respond_missing)
         && !matches!(m, Method::Builtin(_, _, ClassId::KERNEL, n) if n == respond_missing)
     {
         if !vm.call(m, recv(vm), &[Value::symbol(mid), Value::TRUE], NO_BLOCK, top)?.truthy() {
@@ -3801,7 +3801,7 @@ where
         responds = true;
     }
     let missing = intern("method_missing");
-    if vm.lookup(vm.class_of(recv(vm)), missing).is_none_or(|m| {
+    if vm.send_lookup(vm.class_of(recv(vm)), missing).is_none_or(|m| {
         matches!(m, Method::Builtin(_, _, ClassId::BASIC_OBJECT, n) if n == missing)
     }) {
         return Ok(None);

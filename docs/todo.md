@@ -79,6 +79,8 @@
   - 条件は docs/current_goals.md「特定のベンチマークだけに合わせた調整はしない」。前後の表と、別に書かれたプログラムでの効きを出す
 - [ ] `[P3][S]` 要旨: 初めて使うときに読む組み込みの表（docs/lazy-core.md）に、Rational・Complex・encoding の stub と File・Dir・Time・IO・Encoding・ENV の `method_missing` を移す。stub は alias すると stub の写しになり、`respond_to?` は file を読む。
 - [ ] `[P3][S]` 要旨: Ruby で書いた組み込みの中で上がる変換の TypeError が `<internal:…>` の行と補助の method を指す（call-1 の review 12-25、c682bec から）。`[1].each_slice("a") { }` の backtrace の先頭が actual `<internal:prelude>:299:in 'Kernel#__conv'`、expected `x.rb:1:in 'Enumerable#each_slice'`。引数の数の誤りは `Vm::leave_unentered` が呼ぶ側の行に直している。同じことを `fill_backtrace`（先頭から続く内部の frame を 1 つにまとめる）でできるか見る。
+- [ ] `[P3][S]` 要旨: 組み込みの引数の形が CRuby と違う 13 個（`ruby tools/core_shapes.rb <garuby> --all`、12-25）。引数を取れないもの（実際の呼び出しも ArgumentError になりうる）: `Symbol#{upcase,downcase,capitalize,swapcase}`・`Enumerable#{each_entry,entries,reverse_each}`・`Hash#transform_keys` は actual `[]`・0、expected `[[:rest]]`・-1。余分に取るもの: `{Range,Enumerable,Set}#to_set` は actual `[[:rest]]`・-1、expected `[]`・0。名前だけ: `Integer#ceildiv`・`Array#fetch_values`。表に無い組み込みも合わせると 950 個のうち 32 個。
+- [ ] `[P2][S]` 要旨: `Array#flatten` が `method_missing` で答える `to_ary` を聞かない（c682bec から、12-25）。`class Q; def respond_to_missing?(m, a) = m == :to_ary; def method_missing(m, *) = m == :to_ary ? [7, 8] : super; end; p [Q.new].flatten.size` は actual 1、expected 2。array.rs の `has_to_ary`（`to_ary_defined` と `lookup` だけを見る）。`Array#join` の `to_str`・`to_ary` も同じ形の探し方なので一緒に確かめる。
 - [ ] `[P2][M]` 要旨: call-1 の review（12-25）で見つかった前からの違い。再現は trials `2026-12-22-garuby-jit-teams/handoff/rev-call/break/repro/`（CRuby と並べて流す）。
   - `N.prepend(M)` を、N が include された後でする（r7）: 後から足した module が 2 か所目に入らない
   - `prepend` した class の `remove_method` / `undef_method` の後の message と NameError（r10）
