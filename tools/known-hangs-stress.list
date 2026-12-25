@@ -18,3 +18,12 @@ cov_coerce300_1201.rb
 # all 1.1 million characters and keeps their numbers, the other keeps many Strings: a collection at every allocation takes over 300 s.
 inspect_uni17_1125i.rb
 pb2_paths_1115.rb
+# slow only: Unicode properties over all characters, a collection at every allocation of `scan` (re-1, 2026-12-25; it ended at once while the Regexp engine was a stand-in)
+uniprop_00_1125p2.rb
+uniprop_01_1125p2.rb
+uniprop_03_1125p2.rb
+uniprop_04_1125p2.rb
+uniprop_05_1125p2.rb
+uniprop_06_1125p2.rb
+uniprop_07_1125p2.rb
+uniprop_forms_1125p2.rb

@@ -279,11 +279,12 @@ class String
   def index(pat, pos = 0)
     pos = __iconv(pos)
     pos += size if pos < 0
-    return nil if pos < 0 || pos > size
     if pat.is_a?(Regexp)
-      m = pat.match(self, pos)
+      # (outside: nil, `$~` too)
+      m = pos < 0 || pos > size ? pat.__send__(:__match, nil) : pat.__send__(:__match, self, pos)
       return m ? m.begin(0) : nil
     end
+    return nil if pos < 0 || pos > size
     pat = __sconv(pat)
     bi = __bindex(pat, pos == 0 ? 0 : self[0, pos].bytesize)
     bi && byteslice(0, bi).size
@@ -292,16 +293,11 @@ class String
   def rindex(pat, pos = size)
     pos = __iconv(pos)
     pos += size if pos < 0
-    return nil if pos < 0
+    return (pat.__send__(:__match, nil) if pat.is_a?(Regexp)) if pos < 0
     pos = size if pos > size
     if pat.is_a?(Regexp)
-      i = pos
-      while i >= 0
-        m = pat.match(self, i)
-        return i if m && m.begin(0) == i
-        i -= 1
-      end
-      return nil
+      m = pat.__send__(:__rmatch, self, pos)
+      return m && m.begin(0)
     end
     pat = __sconv(pat)
     bi = __brindex(pat, self[0, pos].bytesize)
@@ -345,11 +341,15 @@ class String
       raise IndexError, "string not matched" unless i
       __splice(i, a.size, val)
     when Regexp
-      m = a.match(self)
+      m = a.__send__(:__match, self)
       raise IndexError, "regexp not matched" unless m
       cap = args[1] || 0
+      if Integer === cap
+        raise IndexError, "index #{cap} out of regexp" if cap >= m.size || cap < 0 && cap <= -m.size
+        cap += m.size if cap < 0
+      end
       b = m.begin(cap)
-      raise IndexError, "index #{cap} out of regexp" unless b
+      raise IndexError, "regexp group #{Integer === cap ? cap : m.regexp.named_captures[cap.to_s][-1]} not matched" unless b
       __splice(b, m[cap].size, val)
     else
       raise TypeError, "no implicit conversion of #{a.class} into Integer"
@@ -382,7 +382,7 @@ class String
 
   def partition(pat)
     if pat.is_a?(Regexp)
-      m = pat.match(self)
+      m = pat.__send__(:__match, self)
       return m ? [m.pre_match, m[0], m.post_match] : [String.new(self), byteslice(0, 0), byteslice(0, 0)]
     end
     pat = __pconv(pat)
@@ -391,15 +391,14 @@ class String
   end
 
   def rpartition(pat)
-    pat = __pconv(pat) unless pat.is_a?(Regexp)
+    if pat.is_a?(Regexp)
+      m = pat.__send__(:__rmatch, self, size)
+      return m ? [m.pre_match, m[0], m.post_match] : [byteslice(0, 0), byteslice(0, 0), String.new(self)]
+    end
+    pat = __pconv(pat)
     i = rindex(pat)
     return [byteslice(0, 0), byteslice(0, 0), String.new(self)] unless i
-    if pat.is_a?(Regexp)
-      m = pat.match(self, i)
-      [self[0, i], m[0], m.post_match]
-    else
-      [self[0, i], pat, self[i + pat.size..]]
-    end
+    [self[0, i], pat, self[i + pat.size..]]
   end
 
   def delete_prefix(p)
@@ -516,21 +515,21 @@ class String
   def byteindex(pat, pos = 0)
     pos = __iconv(pos)
     pos += bytesize if pos < 0
-    return nil if pos < 0 || pos > bytesize
+    return (pat.__send__(:__match, nil) if pat.is_a?(Regexp)) if pos < 0 || pos > bytesize
     __byte_pos(pos)
     return __bindex(__sconv(pat), pos) unless pat.is_a?(Regexp)
-    m = pat.match(self, byteslice(0, pos).size)
-    m && m.pre_match.bytesize
+    m = pat.__send__(:__match, self, byteslice(0, pos).size)
+    m && m.bytebegin(0)
   end
 
   def byterindex(pat, pos = bytesize)
     pos = __iconv(pos)
     pos += bytesize if pos < 0
-    return nil if pos < 0
+    return (pat.__send__(:__match, nil) if pat.is_a?(Regexp)) if pos < 0
     __byte_pos(pos = pos > bytesize ? bytesize : pos)
     return __brindex(__sconv(pat), pos) unless pat.is_a?(Regexp)
-    i = rindex(pat, byteslice(0, pos).size)
-    i && self[0, i].bytesize
+    m = pat.__send__(:__rmatch, self, byteslice(0, pos).size)
+    m && m.bytebegin(0)
   end
 
   def bytesplice(*a)
@@ -1565,10 +1564,3 @@ class Integer
   def gcdlcm(o) = [gcd(o), lcm(o)]
 end
 
-class MatchData
-  def named_captures(symbolize_names: false)
-    h = {}
-    names.each { |n| h[symbolize_names ? n.to_sym : n] = self[n] }
-    h
-  end
-end
