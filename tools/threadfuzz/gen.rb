@@ -261,6 +261,33 @@ def alone
   S
 end
 
+# A Thread in a loop of short C calls (thrfuzz.c) until told to stop: others get their turns, and Timeout comes.
+def c_loop
+  i = id
+  call = pick("ThrFuzz.noop; ThrFuzz.noop; ThrFuzz.noop; ThrFuzz.noop", "ThrFuzz.noop", "ThrFuzz.work(#{n(1, 80)})", "ThrFuzz.yield(1) { }", "ThrFuzz.nest(#{n(1, 4)}) { }", "ThrFuzz.nap(#{n(1, 60)})")
+  <<~S
+    stop#{i} = false
+    a#{i} = #{n(1, 3)}.times.map { Thread.new { until stop#{i}; #{n(1, 300)}.times { #{call} }; end; :stopped } }
+    b#{i} = #{n(1, 4)}.times.map { Thread.new { #{n(2, 12)}.times.map { #{pick("sleep 0.002", "Thread.pass", "begin; Timeout.timeout(0.003) { sleep }; rescue Timeout::Error; end")} }.size } }
+    checks << -> { x = b#{i}.map(&:value).uniq; stop#{i} = true; "c_loop #{i} \#{x} \#{a#{i}.map(&:value).uniq}" }
+  S
+end
+
+# C that calls Ruby that switches, waits in C beside a Thread that computes, and a Mutex taken in C.
+def c_calls
+  i = id
+  k, t = n(1, 25), n(2, 5)
+  <<~S
+    m#{i} = Mutex.new
+    l#{i} = []
+    e#{i} = []
+    stop#{i} = false
+    s#{i} = Thread.new { nil until stop#{i} }
+    t#{i} = #{t}.times.map { |w| Thread.new { #{k}.times { |j| #{pick("ThrFuzz.yield(1) { Thread.pass }", "ThrFuzz.nest(3) { #{work} }", "#{work}")}; ThrFuzz.push(m#{i}, l#{i}, [w, j]); #{pick("e#{i} << ThrFuzz.nap(#{n(50, 2000)})", "ThrFuzz.noop")} } } }
+    checks << -> { t#{i}.each(&:join); stop#{i} = true; s#{i}.join; "c_calls #{i} \#{l#{i}.sort == [*0...#{t}].product([*0...#{k}])} \#{e#{i}.uniq - [0]} \#{m#{i}.locked?}" }
+  S
+end
+
 # Threads in a loop of the core's own Ruby that never ends: others run, and a kill, an exception or a Timeout ends it.
 def endless
   i = id
@@ -273,8 +300,8 @@ def endless
   S
 end
 
-KINDS = %i[endless shared_io shared_io closers signals signals alone weak fibers spinners counter counter pipeline pipeline condition victims victims losers losers locals pipes timeouts]
-puts "require \"monitor\"; require \"timeout\"", "$stdout.sync = true", "checks = []"
+KINDS = %i[endless c_loop c_loop c_calls shared_io shared_io closers signals signals alone weak fibers spinners counter counter pipeline pipeline condition victims victims losers losers locals pipes timeouts]
+puts "$:.unshift ENV.fetch(\"THREADFUZZ_EXT\"); require \"thrfuzz\"", "require \"monitor\"; require \"timeout\"", "$stdout.sync = true", "checks = []"
 puts endless if ARGV[1]
 n(2, 7).times { puts send(KINDS[R.rand(KINDS.size)]) }
 puts "checks.each { |c| puts c.call }", "puts \"end 0\""

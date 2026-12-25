@@ -54,7 +54,8 @@ pub struct Watch {
 }
 
 impl Watch {
-    /// One look, with `at_work`: the interpreter's thread `tid` is not in C code and has no signal on its way.  True: it
+    /// One look, with `at_work`: nothing is on its way to the interpreter's thread `tid` (it may be in C code: a tick that
+    /// came in there is marked, and one that is late without that mark is lost).  True: it
     /// is to be asked (its next check, which the signal makes come).
     pub fn observe(&mut self, tid: i32, at_work: bool) -> bool {
         let (runnable, tick_at, turns) = (RUNNABLE.load(Relaxed), TICK_AT.load(Relaxed), TURNS.load(Relaxed));

@@ -332,8 +332,8 @@ impl Vm<'_> {
         let to = self.thread_next();
         if to != me {
             self.thread_switch(to);
-        } else if self.int_waits() {
-            interrupt::poke();
+        } else {
+            self.int_resumed();
         }
     }
 
@@ -434,7 +434,12 @@ impl Vm<'_> {
         self.threads.show();
         self.thread_timer();
         self.fiber_switch_thread(self.threads.list[to].fiber);
-        if self.int_waits() {
+        self.int_resumed();
+    }
+
+    /// This Thread goes on: what was sent to it, and finalizers (their mark went down in `thread_next`, where none can run).
+    fn int_resumed(&self) {
+        if self.int_waits() || self.weak.as_ref().is_some_and(|w| w.is_due()) {
             interrupt::poke();
         }
     }

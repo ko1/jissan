@@ -1,9 +1,10 @@
 //! The operating system's side of signals (docs/interrupts.md, docs/unsafe.md 5): the handler, its
 //! registration, and what waits for a signal.
 
+use crate::handover::{Handover, Place};
 use crate::interrupt::Words;
 use std::ffi::c_int;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering::Relaxed, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering::Relaxed};
 
 #[repr(C)]
 struct SigAction {
@@ -229,27 +230,20 @@ const SA_RESTART: c_int = 0x1000_0000;
 const SIGEV_THREAD_ID: c_int = 4;
 const MONOTONIC: c_int = 1;
 
-/// What the interpreter's thread is in, for the timer's (`RUBY`, or one of the others).
-static PLACE: AtomicU32 = AtomicU32::new(RUBY);
-/// There is a timer.
+/// Where the interpreter's thread is, for the timer's.
+static PLACE: Handover = Handover::new();
+/// There is a timer.  (Only the interpreter's thread writes and reads it.)
 static TIMED: AtomicBool = AtomicBool::new(false);
-const RUBY: u32 = 0;
-/// The signal is on its way to it.
-const SENT: u32 = 1;
-/// In C code of an extension, whose system calls a signal would end (`nanosleep`, `poll`: never restarted).
-const IN_C: u32 = 2;
-/// So, and the time came: the tick is made when C returns.
-const LATE: u32 = 3;
 
 extern "C" fn on_timer(_: c_int) {
     crate::interrupt::tick();
-    PLACE.store(RUBY, SeqCst);
+    PLACE.arrived();
 }
 
 /// The interpreter's thread goes into C code of an extension.  No signal of the timer comes in it: one that was sent is waited for.
 #[inline]
 pub fn enter_c() {
-    while TIMED.load(Relaxed) && PLACE.compare_exchange(RUBY, IN_C, SeqCst, SeqCst).is_err_and(|p| p == SENT) {
+    while TIMED.load(Relaxed) && !PLACE.enter() {
         std::thread::yield_now();
     }
 }
@@ -257,7 +251,7 @@ pub fn enter_c() {
 /// It is back in Rust, or C called it.
 #[inline]
 pub fn leave_c() {
-    if TIMED.load(Relaxed) && PLACE.swap(RUBY, SeqCst) == LATE {
+    if TIMED.load(Relaxed) && PLACE.leave() {
         crate::interrupt::tick();
     }
 }
@@ -271,14 +265,12 @@ fn pass_on(tid: c_int) -> ! {
     loop {
         // S13: a set, and a time or none.
         let fired = unsafe { sigtimedwait(&set, std::ptr::null_mut(), limit) } == VTALRM;
-        if !fired && !(crate::watch::on() && watch.observe(tid, PLACE.load(SeqCst) == RUBY)) {
+        if !fired && !(crate::watch::on() && watch.observe(tid, matches!(PLACE.at(), Place::Ruby | Place::InC))) {
             continue;
         }
-        if PLACE.compare_exchange(RUBY, SENT, SeqCst, SeqCst).is_ok() {
+        if PLACE.fired() {
             // S14: three integers.
             unsafe { tgkill(std::process::id() as c_int, tid, VTALRM) };
-        } else {
-            let _ = PLACE.compare_exchange(IN_C, LATE, SeqCst, SeqCst);
         }
     }
 }

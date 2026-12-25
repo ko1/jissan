@@ -55,6 +55,14 @@ fn set_came(on: bool) {
     PENDING.set(0, QUIET.load(Relaxed) | on as u32 * CAME);
     SHOWN.store(on, Relaxed);
 }
+/// `PENDING` again, `QUIET` has changed.  (A signal between the look and the store would be lost.)
+fn keep_came() {
+    set_came(came());
+    compiler_fence(SeqCst);
+    if signals() || ticked() {
+        poke();
+    }
+}
 /// `came()`, for the watchdog on another thread (`PENDING` is only for the one that runs the VM).
 static SHOWN: AtomicBool = AtomicBool::new(false);
 pub fn shown() -> bool { SHOWN.load(Relaxed) }
@@ -112,7 +120,7 @@ pub fn signals() -> bool { COUNT.iter().any(|c| c.load(Relaxed) > 0) }
 pub fn ask_always() {
     ASK.store(true, Relaxed);
     QUIET.store(STRESS, Relaxed);
-    set_came(came());
+    keep_came();
     SMALL.set(0, 0);
 }
 static ASK: AtomicBool = AtomicBool::new(false);
@@ -214,7 +222,7 @@ pub fn stress_from_env() -> Result<(), String> {
     }
     if stress_every() != 0 {
         QUIET.store(STRESS, Relaxed);
-        set_came(came());
+        keep_came();
         SMALL.set(0, 0);
     }
     Ok(())

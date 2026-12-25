@@ -75,7 +75,7 @@ Mutex・ConditionVariable・Queue・SizedQueue・Monitor は Rust で書く: 途
 ## 4. 時間切れ
 
 - timer は `timer_create`。鳴ると**専用の native thread**（`sigwait` で眠るだけ）が受け、interpreter の thread に `SIGVTALRM` を送る（CRuby が自分用に取っている signal。`trap` は断る）。handler は interpreter の thread で走り、`interrupt::tick` が印を立てて arm するだけ。signal と同じく、もともとある検査が失敗する形なので、通常の道に命令は増えない。子 process には timer も handler も残らない（tests/rb/thread_child.rb）。
-- **C 拡張の中には送らない**: `nanosleep`・`poll`・`select`・`usleep`・`sem_timedwait` は、`SA_RESTART` でも signal で `EINTR` になる（CRuby では timer が別の native thread なのでならない）。C に入る所と出る所（C が Ruby を呼び返す所も）で `signal_os::PLACE` を書き換え、C の中で鳴ったら「遅れ」の印だけ付け、戻ったときに `tick` する。送る途中に C に入ろうとしたら、届くまで待つ。timer を作る前は flag を 1 つ読むだけ。C の呼び出しごとに `pthread_sigmask` や `timer_settime` を呼ぶ形は、system call が毎回 2〜4 回要るので取らなかった。C の外の `read`・`flock` などは `SA_RESTART` で続く。
+- **C 拡張の中には送らない**: `nanosleep`・`poll`・`select`・`usleep`・`sem_timedwait` は、`SA_RESTART` でも signal で `EINTR` になる（CRuby では timer が別の native thread なのでならない）。C に入る所と出る所（C が Ruby を呼び返す所も）で `signal_os::PLACE` を移し、C の中で鳴ったら「遅れ」（`Late`）にだけして、戻ったときに `tick` する。送る途中（`Sent`）に C に入ろうとしたら、届くまで待つ。移り方は 4 つの純粋な関数（`handover.rs`: `fired`・`enter`・`leave`・`arrived`）で、どれも 1 回の compare-and-swap の loop で移る。timer を作る前は flag を 1 つ読むだけ。C の呼び出しごとに `pthread_sigmask` や `timer_settime` を呼ぶ形は、system call が毎回 2〜4 回要るので取らなかった。C の外の `read`・`flock` などは `SA_RESTART` で続く。
 - **印と予定は一緒に消す**（`Threads::forget_tick`）: 鳴ったのに `tick_at` が残ると、二度と仕掛からない（ほかの Thread が終わった後に鳴ったとき、signal の handler が例外を投げたとき）。
 - **1 回ずつ仕掛ける**: 走れる Thread がほかに居るか、待っている blop に fd か期限があるときだけ。次の時刻は、fd があれば 10 ms 後、なければ「持ち時間の残り」と「いちばん近い期限」の早い方。全員が待っているときは仕掛けず、pump で眠る。
 - 検査では、`pump` を時間 0 で 1 回（計算中でも、よその Thread の IO と期限が進む）、持ち時間（100 ms、CRuby と同じ）を使い切っていて走れる Thread が居れば切り替える。
@@ -137,7 +137,7 @@ Mutex・ConditionVariable・Queue・SizedQueue・Monitor は Rust で書く: 途
 
 ## 10. 印の表と番犬
 
-止まる不具合は 5 回とも、印を「立てる・見る・消す」の順の取り違えだった。**決まり: 印を消したら、消す前に立っていたものを全部、Ruby のコードが走り出す前に見直す。見ないうちに走らせるなら、立て直す。**
+止まる不具合は 6 回とも、印を「立てる・見る・消す」の順の取り違えだった。**決まり: 印を消したら、消す前に立っていたものを全部、Ruby のコードが走り出す前に見直す。見ないうちに走らせるなら、立て直す。**
 
 | 印 | 立てる | 消す | 消した後に見直す | 忘れると |
 |---|---|---|---|---|
@@ -148,9 +148,33 @@ Mutex・ConditionVariable・Queue・SizedQueue・Monitor は Rust で書く: 途
 | `held`（handler の中。context ごと） | `hold(true)` | `hold(false)` | `COUNT` | ほかの signal が待ち続ける |
 | `tries`・`held`・`again`（断られた切り替え） | `thread_ints` | 切り替えたか割り込みを届けたとき（`again` は次の検査で） | — | `held` を早く消すと 200 ms の守りが効かない。`again` の代わりに `tries` を見ると、fd を誰も見ない（12-25） |
 | `ints`（ほかの Thread が送ったもの） | `thread_send`（相手が待っていれば起こす。自分なら `poke`） | `thread_deliver` | 残りがあれば `int_again`。`hard`・finalizer・mask を抜けるときも `int_again`。切り替えた先で残っていれば `poke` | 届かない |
-| `due`（finalizer） | 回収の終わり（`poke`） | `run_finalizers` | `show_tick`、終わったら `int_again` | 走らない |
+| `due`（finalizer） | 回収の終わり（`poke`） | `run_finalizers` | `show_tick`、終わったら `int_again`。`thread_next` の `disarm` の後は、そこでは走らせられない（どの Thread も動いていない）ので、次に動く Thread が `int_resumed` で `poke` する | 次の回収まで走らない（12-25 まで） |
 | blop の完了（`Slab::complete` → `woken`） | `look`・`pump`・`wake_at`・cancel | `drain_woken` → `thread_wake` | `park` が `done` から見直す | 済んだのに眠る |
-| `PLACE`（C の中か） | `enter_c`、timer の thread（`SENT`・`LATE`） | `leave_c`、`on_timer` | `LATE` なら `tick` | C の間に鳴った tick が消える |
+| `PLACE`（C の中か） | `enter_c`、timer の thread（`Sent`・`Late`） | `leave_c`、`on_timer` | `Late` なら `tick` | C の間に鳴った tick が消える |
+
+### 見る所と変える所が分かれている形
+
+6 件目（12-25、最後の review）は、timer の thread が `PLACE` を「RUBY なら SENT」「IN_C なら LATE」と 2 回に分けて試し、その間に C が戻ると両方外れて tick を捨てていた。同じ形を全部挙げる。「誰が挟まるか」は、別の native thread か、同じ thread の signal の handler。
+
+| 所 | 分かれているもの | 間に挟まるもの | 扱い |
+|---|---|---|---|
+| `PLACE`（`handover.rs`） | 今の値と次の値 | もう一方の thread、handler | **1 つの値にまとめた**。どの移り方も compare-and-swap の loop |
+| `on_timer` | `tick` と `PLACE.arrived` | timer の thread の `fired` | `Sent` のままなので送らないが、`TICK` はもう立っていて、まだ誰も見ていない。失われない |
+| `leave_c` | `PLACE.leave` と `tick` | timer の thread、handler | `tick` は印を立てるだけなので、順が入れ替わっても重なっても同じ |
+| `enter_c`・`leave_c` | `TIMED` と `PLACE` | 無い（書くのも読むのも interpreter の thread） | timer を作るのは C が呼んだ Ruby の中のこともある。その C へ戻るときに `enter` する |
+| `disarm` | `came` を下ろすのと、`COUNT`・`TICK` を見るの | handler | 下ろした後に見る。下ろす前に来たものも、後に来たものも見える |
+| `thread_next` | `signals` を見るのと `disarm` | handler | `disarm` の後にもう一度 `signals` |
+| `keep_came`（起動時、`GARUBY_*_STRESS`） | `came` を読むのと書くの | handler | 書いた後に `COUNT` と `TICK` を見て `poke`（12-25 まで無かった。stress の mode の起動時だけ） |
+| `arrived`（signal）と `hold` | `HELD` と `came` | handler（`hold` の途中） | `hold(false)` は `HELD` を下ろしてから `COUNT` を見る |
+| `take` | `COUNT` を探すのと減らすの | handler（増やすだけ） | 減らすのは interpreter の thread だけ |
+| `set_jit_limit` | `limit` を書くのと `came` | handler | 書いた後に `came` を見る |
+| `signal_os::poll` | `came` と眠るの | handler | 見る前に signal を止め、`ppoll` が開ける |
+| `Worker`（blop.rs） | `stop` を見るのと system call に入るの | `cancel` | `cancel` は、終わるまで 1 ms ごとに kick をくり返す |
+| 待ち手の登録と操作を作るの（`wait_on`） | `waiter()` と `wait_by` | 別の Thread の wake（検査で切り替わる） | `wait_by` が、もう起こされていれば、その場で完了にする |
+| `timer_settime` と `tick_at` | 前の予定が、仕掛け直す間に鳴る | timer の thread | 早い tick が 1 つ余分に来るだけ。`tick_at` を消して `thread_timer` が仕掛け直す |
+| 番犬（`Watch::observe`） | `RUNNABLE`・`TICK_AT`・`TURNS` | interpreter の thread | 1 回では決めない。`TURNS` が同じまま CPU 時間で 300 ms たって初めて言う |
+
+`handover.rs` の unit test は、この組（timer の thread、kernel の timer、handler、signal、検査、`thread_next`、C の出入り）の 1 手ずつの全部の順を列挙する（302 状態）。「誰にも次の手が無いのに、予定が残り、印が下りている」「signal があるのに印が下りている」「C の中で handler が走る」が無いことを見る。上の 6 件目と、`TICK` を隠した形・`tick_at` を残した形・`thread_next` が見直さない形・`enter` が待たない形も書いてあり、どれも見つかることを同じ試験で確かめる。`PLACE` の移り方は本体と同じ関数を使うが、検査と `thread_next` の順は試験の中に写したものなので、`thread_ints`・`thread_next` の順を変えたら試験も直す。
 
 **番犬**（`watch.rs`）: `GARUBY_THREAD_WATCH=1` で、検査 build ではいつも。見つけたら全部の印と全 Thread の様子を書いて、status 99 で終わる。
 
@@ -158,6 +182,7 @@ Mutex・ConditionVariable・Queue・SizedQueue・Monitor は Rust で書く: 途
 - **済んだのに眠る**: 待っている Thread のいちばん内側の blop が完了している（pump で眠る前と、tick の検査で見る）。
 - **fd を見ない**: `Blop::look` を通らない tick が 200 回を超え、最後に見てから 1 秒たった。
 - **切り替わらない**: ほかに走れる Thread が居るまま tick が 60,000 回（鳴らし直しは 50 μs ごとなので、約 3 秒）。
+- C の中に居るときも見る: 正しく渡っていれば `Late` になっているので、`InC` のまま予定が過ぎていれば失われている。
 - timer を作る前（待つ Thread だけで、誰も計算していないとき）は、外からの見張りが無い。
 - 効くことは、印を 1 つずつ壊した build で確かめた（`show_tick` を抜く、`tick_at` を残す、`look` を飛ばす、起こすのを落とす、時間切れを見ない。5 つとも見つかり、壊さなければ何も言わない）。
 

@@ -38,6 +38,11 @@ ALL = {
 modes ||= ALL.keys - %w[calls jit-calls]
 FileUtils.mkdir_p(out)
 LIMIT = Integer(ENV["LIMIT"] || 60)
+# (the C extension of the programs, for both: without it nothing is run)
+EXT = ENV["THREADFUZZ_EXT"] = "#{out}/ext"
+[{ "RUBY" => RUBY }, { "RUBY" => nil }].each do |e|
+  system(e, File.join(__dir__, "../../crates/garuby/cext/build.sh"), EXT, "thrfuzz", File.join(__dir__, "thrfuzz.c"), out: File::NULL) or abort "threadfuzz: thrfuzz.c does not build for #{e["RUBY"] ? "CRuby" : "garuby"}"
+end
 def cap(env, *cmd, o, e) = system(env, "systemd-run", "--user", "--scope", "-q", "-p", "MemoryMax=4G", "-p", "MemorySwapMax=0", "timeout", "-s", "KILL", LIMIT.to_s, *cmd, in: File::NULL, out: o, err: e)
 gen = File.join(__dir__, "gen.rb")
 work = Queue.new
