@@ -2206,6 +2206,8 @@ impl<'p> Vm<'p> {
                 return Some(Ok(()));
             }
             "SystemExit" | "SignalException" | "Interrupt" | "Signal" if !self.ext_loaded => return Some(self.load_ext(top)),
+            "Pathname" => return Some(crate::require::load_pathname(self, top)),
+            "Ractor" => return Some(crate::require::load_source(self, "<internal:ractor>", include_bytes!("ractor.rb"), top).map(|_| ())),
             n if thread::NAMES.contains(&n) && !self.threads.made() => return Some(thread::make(self, top)),
             _ => return None,
         }
@@ -2317,7 +2319,7 @@ impl<'p> Vm<'p> {
     pub(crate) fn lazy_pending(&self, name: Sym) -> bool {
         let made = |n: Sym| self.classes[ClassId::OBJECT.0 as usize].constants.contains_key(&n);
         match name.name().as_str() {
-            "Math" | "ObjectSpace" | "FileTest" | "ARGF" | "RbConfig" | "TOPLEVEL_BINDING" => !made(name),
+            "Math" | "ObjectSpace" | "FileTest" | "ARGF" | "RbConfig" | "TOPLEVEL_BINDING" | "Pathname" | "Ractor" => !made(name),
             "SystemExit" | "SignalException" | "Interrupt" | "Signal" => !self.ext_loaded,
             n if thread::NAMES.contains(&n) => !self.threads.made(),
             _ => false,
