@@ -1177,7 +1177,7 @@ fn define_regexp(vm: &mut Vm) {
         Ok(Value::bool(find_in(vm, &a, &re, &s, from, Way::On, false)?.is_some()))
     });
     vm.def(re, "~", 0, |vm, a| {
-        let line = vm.global(intern("$_"));
+        let line = vm.last_line();
         if vm.str(line).is_none() {
             vm.set_last_match(Value::NIL);
             return Ok(Value::NIL);
