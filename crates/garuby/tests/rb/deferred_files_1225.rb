@@ -94,6 +94,54 @@ class After
 end
 p Before.new.f, After.new.f, After.new.g, After.new.h, 1.unused, 5.in_unused
 
+# `using` written in each way that calls it: the methods after it see the refinement; the word elsewhere is only a word.
+["using M%d", "using(M%d)", "self.using M%d", "using  \\\n M%d", "send(:using, M%d)", "send('using', M%d)", "  using(\n M%d)", "using \\\n(M%d)", "x = 1; using M%d if x"].each_with_index do |call, i|
+  m = "M#{i}"
+  src = "module #{m}; refine(Array) { def marked = #{i} }; end\n#{call % i}\nclass UsingAfter#{i}; def f = [].marked; def g(using: 5) = [using, using + 1]; end\n"
+  Dir.mktmpdir do |d|
+    File.write("#{d}/u.rb", src)
+    load "#{d}/u.rb"
+  end
+  c = Object.const_get("UsingAfter#{i}").new
+  p [i, (c.f rescue $!.class), c.g]
+end
+class OnlyAWord
+  # using this word in a comment
+  def f(using: 1, **o) = [using, o[:not_using], { using: using }]
+  def g
+    using = 3
+    using += 1
+    [using, (using == 4), using.to_s, "#{using}"]
+  end
+end
+p OnlyAWord.new.f(using: 2), OnlyAWord.new.g
+
+# Files of refinements alone (the one that activates them is another): their methods see each other.
+Dir.mktmpdir do |d|
+  File.write("#{d}/twice.rb", <<~'R')
+    module Twice
+      refine String do
+        def twice = self * 2
+        def quad(x = twice) = x.twice
+        def later = [self].map { |s| s.quad }
+      end
+    end
+    module Plain
+      def by_name = [thrice, [self].map(&:thrice)]
+      def thrice = self * 3
+    end
+    module Imports
+      refine(String) { import_methods Plain }
+    end
+  R
+  load "#{d}/twice.rb"
+end
+using Twice
+using Imports
+p "a".quad, "b".later, "c".by_name
+eval "def in_an_eval = ['d'.twice, 'e'.quad, 1.dbl]", binding
+p in_an_eval
+
 module Tools
   def shout = "#{self}!" + inner { |x| x.to_s * 2 }
   def inner = yield(self)

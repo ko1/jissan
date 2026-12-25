@@ -319,7 +319,7 @@ pub fn read_serialized(bytes: Vec<u8>, defer: Option<&[u8]>) -> ParseResult {
     let mut r = Reader::new(&bytes, 0);
     let p = read_prefix(&mut r);
     if let Some(src) = defer
-        && !(has(src, "using") && names_using(&bytes, &p, r.pos))
+        && !(has(src, "using") && names_using(src, &bytes, &p, r.pos))
     {
         r.defer = Defer::Of(src, Words { retry: has(src, "retry"), yields: has(src, "yield"), percent: has(src, "%r") });
     }
@@ -330,11 +330,29 @@ pub fn read_serialized(bytes: Vec<u8>, defer: Option<&[u8]>) -> ParseResult {
     ParseResult { root, constants, line_offsets: Arc::new(line_offsets), deferred, part: false, start_line, errors, warnings, data_loc, encoding }
 }
 
-/// The tree at `at` has the name `using`, or a literal `:using` or `"using"`.
-fn names_using(bytes: &[u8], p: &Prefix, at: usize) -> bool {
-    let mut found = p.names(bytes).contains(&&b"using"[..]);
+/// The tree at `at` may have a call `using(m)`, or it has a literal `:using` or `"using"` (not only a label, `using: x`).
+fn names_using(src: &[u8], bytes: &[u8], p: &Prefix, at: usize) -> bool {
+    let mut found = p.names(bytes).contains(&&b"using"[..]) && calls_using(src);
     if !found {
-        crate::prism_generic::scan(bytes, at, &mut |t, _, _, text| found |= (t == crate::prism_ast::T_SYMBOL || t == crate::prism_ast::T_STRING) && text == b"using");
+        let label = |l: Loc| src.get((l.start + l.len).saturating_sub(1) as usize) == Some(&b':');
+        crate::prism_generic::scan(bytes, at, &mut |t, loc, _, text| found |= text == b"using" && (t == crate::prism_ast::T_STRING || t == crate::prism_ast::T_SYMBOL && !label(loc)));
     }
     found
+}
+
+/// The text of the source has `using` where it could be a call with an argument: not as a part of another word, a label, a
+/// variable that is assigned or passed on, nor in a line that is a comment.
+fn calls_using(src: &[u8]) -> bool {
+    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80;
+    src.split(|&b| b == b'\n').any(|line| {
+        let text = line.trim_ascii_start();
+        if text.first() == Some(&b'#') && text.get(1) != Some(&b'{') {
+            return false;
+        }
+        (0..text.len()).filter(|&i| text[i..].starts_with(b"using") && (i == 0 || !word(text[i - 1]))).any(|i| match &text[i + 5..] {
+            [b'(' | b'\\', ..] => true,
+            [b' ' | b'\t', rest @ ..] => !matches!(rest.trim_ascii_start(), [] | [b'=' | b',' | b')' | b'.' | b'|' | b']' | b'}' | b';', ..]),
+            _ => false,
+        })
+    })
 }

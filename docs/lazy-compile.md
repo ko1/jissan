@@ -22,7 +22,7 @@ parse だけなら CRuby の全部より少ない。8 割が compile なので�
 
 - **延ばす: `def` の本体**（引数の既定値の式も）。`def` は新しい scope を開くので、外側の変数・`captured` の判定・`it`・loop・`rescue` のどれとも関係が無い。外から要るのは file ごとのこと（encoding・refinement の印）だけ
 - 延ばさない: class / module の本体とトップレベル（読むとすぐ走る）、block（外側の関数の変数の置き場所〔環境か register か〕が block の中身で決まる。`captured` は本体を歩けば分かるが、外側の AST の木と scope の列を持ち続けることになる）。延ばした `def` の中の block・入れ子の `def`・class の本体は、その `def` と一緒に（入れ子の `def` はもう 1 度延ばして）作る
-- 延ばさない `def`: compile だけが見つける SyntaxError を持ちうるもの（本文に `retry` の字がある、`yield` と `class <<` の両方がある）、`using` が効きうる file の全部（docs/refinements.md 2）。`refine` の block の中の `def` は、refinement の印を付けて延ばす
+- 延ばさない `def`: compile だけが見つける SyntaxError を持ちうるもの（本文に `retry` の字がある、`yield` と `class <<` の両方がある）、`using` が効きうる file の全部（docs/refinements.md 2。source の字面で、`using` が呼び出しになりうる所か、label でない `:using`・`"using"` の literal があるか。`using:` の label や同じ名前の変数だけなら延ばす）。`refine` の block の中の `def` は、refinement の印を付けて延ばす
 
 ## 3. 何を持っておくか
 
@@ -66,17 +66,25 @@ prism は `DefNode` にだけ長さを書いていて（飛ばして読むため
 |---|---|---|---|
 | `1` だけ | 17.7（17） | 6.0（17） | 24.7（17） |
 | load_big.rb | 470.9（21） | 76.3（17） | 123.7（16） |
-| activerecord | 1,885（41） | 693（25） | 470（20） |
+| activerecord | 1,885（41） | 約 610（25） | 470（20） |
 | activesupport | 794（22） | 238（17） | 214（17） |
 | rubygems の全 file | 1,677（32） | 475（18） | 373（18） |
 | mail | 5,507（126） | 959（58） | 439（27） |
 | rubocop | 3,002（61） | 833（34） | 806（27） |
-| aws-sdk-s3 | 1,579（34） | 684（24） | 339（23） |
+| aws-sdk-s3 | 1,579（34） | 約 480（24） | 339（23） |
 | Rails の環境（rubygems なし、当て木つき、1 回） | 40,392（307） | 30,046（182） | 5,876（95、4.0.10） |
 
 - library の行は、file を読むだけ（`if $nope` で包む）。class の本体も走らない
 - Rails の環境では、`def` 約 26,900 個のうち 2,532 個だけが compile された。コードに関わるメモリは約 110 MB → 63 MB（うち byte 列 16 MB、JIT だけが使う BASSAN 29 MB。1 回、内訳は構造体の大きさからの計算）
 - branch boot1（`require` と定数の直し）と合わせると、Rails の環境は 14,264 M（`GARUBY_EAGER_COMPILE=1` で 18,410 M）、rubygems つきの起動は 329 M（同 553 M、CRuby 142 M）。1 回ずつ
+
+残りの内訳（`load_stages`、起動を除く）: activerecord 601 = prism 204・AST 85・compile 312、mail 876 = 426・305・145、aws-sdk-s3 469 = 179・83・207。
+まだしていないことの見積もり（測ったのは命令の数の割合。作ってはいない）:
+
+- class の本体の block も延ばす: 読む時に作る BASSAN の命令のうち、block は activerecord で 13 %（外側の変数に触らないものはその半分）、aws-sdk-s3 で 11 %、rubygems で 6 %。全体では数 % にしかならないので、しない
+- 整数の並ぶ配列を、AST を作らずに読む: mail の AST 305 M の大半（全体の約 3 割）。ほかの library では現れない
+
+Rails の環境の 182 MB（m5、1 回、`/proc/self/smaps` と `GARUBY_GC_STATS`）: malloc の領域 約 135 MB（コードに関わる表と byte 列 63 MB、残り約 70 MB は class・method の表、Symbol、AST を捨てた後の隙間で、分けていない）、Ruby のヒープ 約 30 MB（生きているのは 7.7 MB。半空間なので 2 倍と余り）、実行ファイルと拡張 15 MB。
 
 ## 9. 試験
 
