@@ -6989,7 +6989,7 @@ impl<'p> Vm<'p> {
         } else {
             self.set_pc(pc);
             let s = self.send(x, crate::insn::TO_S, &[], top)?;
-            if self.string_bytes(s).is_some() { s } else { self.new_string(self.any_to_s(self.ec.regs[base + v as usize]).into_bytes()) }
+            if self.string_bytes(s).is_some() { s } else { self.new_string(crate::builtins::addr_to_s(self, self.ec.regs[base + v as usize]).into_bytes()) }
         };
         self.ec.regs[base + d as usize] = s;
         Ok(false)

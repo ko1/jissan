@@ -1,0 +1,34 @@
+message: ["[a]", "[b]", "[E1]", "[é]"]
+inspect: ["#<E1: [a]>", "#<E2: [E2]>"]
+nil: nil
+nil_inspect: "#<E3: #<E3:0x>>"
+empty: ["", "E4"]
+raise: raised KeyError: "in to_s"
+raise_inspect: raised KeyError: "in to_s"
+lines: ["two\nlines", "#<E6:\"two\\nlines\">"]
+rescued: raised E2: "[up]"
+message_of_its_own: ["m", "[a]"]
+singleton: ["own", "#<StandardError: own>"]
+detailed: "[a] (E1)"
+full: "[a] (E1)"
+eq: true
+eq_raw: [false, false, true]
+own none: ["raw", "raw", "#<Knone: raw>", "raw (Knone)", "raw (Knone)"]
+own none raised: ["raw", "raw", "#<Knone: raw>", "raw (Knone)", "raw (Knone)"]
+eq none: [true, false, false, false]
+own to_s: ["ts", "ts", "#<Kto_s: ts>", "ts (Kto_s)", "ts (Kto_s)"]
+own to_s raised: ["ts", "ts", "#<Kto_s: ts>", "ts (Kto_s)", "ts (Kto_s)"]
+eq to_s: [true, false, false, false]
+own message: ["ms", "raw", "#<Kmessage: raw>", "ms (Kmessage)", "ms (Kmessage)"]
+own message raised: ["ms", "raw", "#<Kmessage: raw>", "ms (Kmessage)", "ms (Kmessage)"]
+eq message: [true, false, false, false]
+own both: ["ms", "ts", "#<Kboth: ts>", "ms (Kboth)", "ms (Kboth)"]
+own both raised: ["ms", "ts", "#<Kboth: ts>", "ms (Kboth)", "ms (Kboth)"]
+eq both: [true, false, false, false]
+own detailed: ["raw", "raw", "#<Kdetailed: raw>", "d(raw (Kdetailed))", "d(raw (Kdetailed))"]
+own detailed raised: ["raw", "raw", "#<Kdetailed: raw>", "d(raw (Kdetailed))", "d(raw (Kdetailed))"]
+eq detailed: [true, false, false, false]
+own to_s_detailed: ["ts", "ts", "#<Kto_s_detailed: ts>", "d(ts (Kto_s_detailed))", "d(ts (Kto_s_detailed))"]
+own to_s_detailed raised: ["ts", "ts", "#<Kto_s_detailed: ts>", "d(ts (Kto_s_detailed))", "d(ts (Kto_s_detailed))"]
+eq to_s_detailed: [true, false, false, false]
+many: ["[a]"]

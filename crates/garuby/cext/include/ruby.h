@@ -443,6 +443,8 @@ char rb_garuby_num2chr(VALUE v);
 #define ULONG2NUM(n) rb_uint2inum((uintptr_t)(n))
 #define INT2NUM(n)   rb_int2inum((intptr_t)(n))
 #define RB_INT2NUM(n) INT2NUM(n)
+#define RB_NUM2LONG(v) NUM2LONG(v)
+#define RB_NUM2INT(v)  NUM2INT(v)
 #define UINT2NUM(n)  rb_uint2inum((uintptr_t)(n))
 #define LL2NUM(n)    rb_ll2inum(n)
 #define ULL2NUM(n)   rb_ull2inum(n)
@@ -548,8 +550,8 @@ st_index_t rb_memhash(const void *ptr, long len);
 #define rb_str_dup_frozen rb_str_new_frozen
 #define rb_str_new5 rb_str_new
 #define RSTRING(s) (s)
-/* encodings: an rb_encoding is an opaque handle (garuby's encoding index + 1) */
-typedef struct rb_garuby_encoding rb_encoding;
+/* encodings: one struct for each, which does not move (no more of CRuby's OnigEncodingType than this) */
+typedef const struct rb_garuby_encoding { const char *name; int max_enc_len, min_enc_len, ruby_encoding_index; } rb_encoding;
 VALUE rb_check_symbol_cstr(const char *name, long len, rb_encoding *enc);
 rb_encoding *rb_utf8_encoding(void);
 rb_encoding *rb_ascii8bit_encoding(void);
@@ -635,11 +637,38 @@ VALUE rb_get_path(VALUE obj);
 VALUE rb_str_encode_ospath(VALUE path);
 VALUE rb_stat_new(const struct stat *st);
 VALUE rb_file_open(const char *fname, const char *modestr);
+VALUE rb_file_open_str(VALUE fname, const char *modestr);
 VALUE rb_io_fdopen(int fd, int flags, const char *path);
 int rb_cloexec_open(const char *pathname, int flags, mode_t mode);
 void rb_update_max_fd(int fd);
 VALUE rb_str_conv_enc(VALUE str, rb_encoding *from, rb_encoding *to);
 VALUE rb_str_export_to_enc(VALUE str, rb_encoding *enc);
+/* conversions in parts (gcext.c: only what a String#encode of each part gives) */
+typedef struct rb_econv_t rb_econv_t;
+typedef enum { econv_invalid_byte_sequence, econv_undefined_conversion, econv_destination_buffer_full, econv_source_buffer_empty,
+               econv_finished, econv_after_output, econv_incomplete_input } rb_econv_result_t;
+#define ECONV_INVALID_MASK                0x0000000f
+#define ECONV_INVALID_REPLACE             0x00000002
+#define ECONV_UNDEF_MASK                  0x000000f0
+#define ECONV_UNDEF_REPLACE               0x00000020
+#define ECONV_UNDEF_HEX_CHARREF           0x00000030
+#define ECONV_NEWLINE_DECORATOR_MASK      0x00007f00
+#define ECONV_UNIVERSAL_NEWLINE_DECORATOR 0x00000100
+#define ECONV_CRLF_NEWLINE_DECORATOR      0x00001000
+#define ECONV_CR_NEWLINE_DECORATOR        0x00002000
+#define ECONV_LF_NEWLINE_DECORATOR        0x00004000
+#define ECONV_XML_TEXT_DECORATOR          0x00008000
+#define ECONV_XML_ATTR_CONTENT_DECORATOR  0x00010000
+#define ECONV_XML_ATTR_QUOTE_DECORATOR    0x00100000
+#define ECONV_PARTIAL_INPUT               0x00020000
+#define ECONV_AFTER_OUTPUT                0x00040000
+int   rb_econv_prepare_opts(VALUE opthash, VALUE *ecopts);
+rb_econv_t *rb_econv_open_opts(const char *source, const char *destination, int ecflags, VALUE ecopts);
+void  rb_econv_close(rb_econv_t *ec);
+rb_econv_result_t rb_econv_convert(rb_econv_t *ec, const unsigned char **sp, const unsigned char *se, unsigned char **dp, unsigned char *de, int flags);
+void  rb_econv_check_error(rb_econv_t *ec);
+VALUE rb_econv_str_convert(rb_econv_t *ec, VALUE src, int flags);
+VALUE rb_str_conv_enc_opts(VALUE str, rb_encoding *from, rb_encoding *to, int ecflags, VALUE ecopts);
 NORETURN(void rb_enc_raise(rb_encoding *enc, VALUE exc, const char *fmt, ...));
 /* coderange: computed on each call (garuby keeps no cache), so SET / CLEAR do nothing */
 #define RUBY_ENC_CODERANGE_UNKNOWN 0
@@ -703,6 +732,7 @@ long  rb_array_len(VALUE ary);
 #define RARRAY_LEN(a)      rb_array_len(a)
 #define RARRAY_LENINT(a)   ((int)rb_array_len(a))
 #define RARRAY_AREF(a, i)  rb_ary_entry((a), (i))
+#define RARRAY_ASET(a, i, v) rb_ary_store((a), (i), (v))
 /* a snapshot of the elements' handles, valid until the current extension call returns;
  * writes through RARRAY_PTR do not reach the Array (garuby: VALUE is a handle) */
 const VALUE *rb_array_const_ptr(VALUE ary);
@@ -1093,6 +1123,8 @@ NORETURN(void rb_sys_fail_str(VALUE msg));
 NORETURN(void rb_syserr_fail(int err, const char *msg));
 NORETURN(void rb_syserr_fail_str(int err, VALUE msg));
 NORETURN(void rb_notimplement(void));
+/* as a method: one that is not there on this platform */
+VALUE rb_f_notimplement(int argc, const VALUE *argv, VALUE obj, VALUE marker) __attribute__((noreturn));
 NORETURN(void rb_memerror(void));
 NORETURN(void rb_num_zerodiv(void));
 NORETURN(void rb_frozen_error_raise(VALUE frozen_obj, const char *fmt, ...));
@@ -1109,6 +1141,7 @@ typedef enum { RB_WARN_CATEGORY_NONE, RB_WARN_CATEGORY_DEPRECATED, RB_WARN_CATEG
                RB_WARN_CATEGORY_PERFORMANCE, RB_WARN_CATEGORY_STRICT_UNUSED_BLOCK } rb_warning_category_t;
 #define RB_WARN_CATEGORY_DEPRECATED RB_WARN_CATEGORY_DEPRECATED   /* extconf's have_macro probe */
 void  rb_category_warn(rb_warning_category_t category, const char *fmt, ...);
+void  rb_category_warning(rb_warning_category_t category, const char *fmt, ...);
 int   rb_opts_exception_p(VALUE opts, int default_value);
 VALUE rb_exc_new(VALUE klass, const char *ptr, long len);
 VALUE rb_exc_new_cstr(VALUE klass, const char *ptr);
@@ -1136,6 +1169,12 @@ void *rb_thread_call_without_gvl(void *(*func)(void *), void *data1, rb_unblock_
 void *rb_thread_call_with_gvl(void *(*func)(void *), void *data1);
 int   ruby_thread_has_gvl_p(void);   /* garuby: one native thread runs Ruby, so always 1 */
 void *rb_nogvl(void *(*func)(void *), void *data1, rb_unblock_function_t *ubf, void *data2, int flags);
+#define RB_NOGVL_INTR_FAIL            0x1
+#define RB_NOGVL_UBF_ASYNC_SAFE       0x2
+#define RB_NOGVL_OFFLOAD_SAFE         0x4
+#define RB_NOGVL_PENDING_INTR_FAIL    0x8
+VALUE rb_mutex_new(void);
+VALUE rb_mutex_synchronize(VALUE mutex, VALUE (*func)(VALUE arg), VALUE arg);
 void  rb_thread_check_ints(void);
 VALUE rb_thread_current(void);
 void  rb_thread_schedule(void);
@@ -1143,7 +1182,7 @@ void  rb_thread_schedule(void);
 #define rb_intern_str(s) rb_to_id(s)
 
 /* ---- IO: enough for extensions that hand a socket's fd to a C library ---- */
-typedef struct rb_io { VALUE self; int fd; int mode; } rb_io_t;
+typedef struct rb_io { VALUE self; int fd; int mode; VALUE pathv; } rb_io_t;    /* (a copy: what C writes in it stays in it) */
 rb_io_t *rb_io_get_fptr(VALUE io);
 #define GetOpenFile(obj, fp) rb_io_check_closed((fp) = rb_io_get_fptr(obj))   /* fileno raises on a closed IO */
 #define RB_IO_POINTER(obj, fp) GetOpenFile((obj), (fp))
@@ -1159,6 +1198,25 @@ enum rb_io_event { RUBY_IO_READABLE = 1, RUBY_IO_PRIORITY = 2, RUBY_IO_WRITABLE 
 VALUE rb_io_wait(VALUE io, VALUE events, VALUE timeout);
 VALUE rb_io_maybe_wait(int error, VALUE io, VALUE events, VALUE timeout);
 VALUE rb_io_timeout(VALUE io);
+VALUE rb_io_path(VALUE io);
+VALUE rb_io_get_write_io(VALUE io);
+VALUE rb_io_getbyte(VALUE io);
+VALUE rb_io_gets(VALUE io);
+int   rb_io_read_pending(rb_io_t *fptr);
+#define FMODE_READABLE  0x00000001
+#define FMODE_WRITABLE  0x00000002
+#define FMODE_READWRITE 0x00000003
+#define FMODE_SYNC      0x00000008
+struct rb_io_encoding;
+VALUE rb_io_open_descriptor(VALUE klass, int descriptor, int mode, VALUE path, VALUE timeout, struct rb_io_encoding *encoding);
+enum rb_io_mode { RUBY_FMODE_READABLE = FMODE_READABLE };
+int   rb_io_extract_encoding_option(VALUE opt, rb_encoding **enc_p, rb_encoding **enc2_p, enum rb_io_mode *fmode_p);
+#define rb_stdin  rb_gv_get("$stdin")
+#define rb_stdout rb_gv_get("$stdout")
+#define rb_stderr rb_gv_get("$stderr")
+#define rb_rs     rb_gv_get("$/")
+extern VALUE rb_default_rs;          /* "\n" */
+void  rb_lastline_set(VALUE str);
 int   rb_thread_wait_fd(int fd);
 int   rb_thread_fd_writable(int fd);
 
@@ -1170,6 +1228,7 @@ void *rb_ractor_local_storage_ptr(rb_ractor_local_key_t key);
 void  rb_ractor_local_storage_ptr_set(rb_ractor_local_key_t key, void *ptr);
 rb_ractor_local_key_t rb_ractor_local_storage_value_newkey(void);
 VALUE rb_ractor_local_storage_value(rb_ractor_local_key_t key);
+bool  rb_ractor_local_storage_value_lookup(rb_ractor_local_key_t key, VALUE *val);
 void  rb_ractor_local_storage_value_set(rb_ractor_local_key_t key, VALUE val);
 #define InitVM(ext) {void InitVM_##ext(void); InitVM_##ext();}
 
@@ -1282,12 +1341,12 @@ typedef time_t rb_time_t;
 typedef mode_t rb_mode_t;
 typedef off_t rb_off_t;
 typedef dev_t rb_dev_t;
-#define PIDT2NUM(v) LONG2NUM(v)
-#define NUM2PIDT(v) ((pid_t)NUM2LONG(v))
-#define UIDT2NUM(v) ULONG2NUM(v)
-#define NUM2UIDT(v) ((uid_t)NUM2ULONG(v))
-#define GIDT2NUM(v) ULONG2NUM(v)
-#define NUM2GIDT(v) ((gid_t)NUM2ULONG(v))
+#define PIDT2NUM(v) INT2NUM(v)
+#define NUM2PIDT(v) NUM2INT(v)
+#define UIDT2NUM(v) UINT2NUM(v)
+#define NUM2UIDT(v) NUM2UINT(v)
+#define GIDT2NUM(v) UINT2NUM(v)
+#define NUM2GIDT(v) NUM2UINT(v)
 #define MODET2NUM(v) UINT2NUM(v)
 #define NUM2MODET(v) ((mode_t)NUM2UINT(v))
 #define DEVT2NUM(v) ULONG2NUM(v)

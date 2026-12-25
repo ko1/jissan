@@ -609,7 +609,7 @@ impl<'p> Vm<'p> {
         if self.string_bytes(s).is_some() {
             return Ok(s);
         }
-        let text = self.any_to_s(self.ec.regs[r]);
+        let text = crate::builtins::addr_to_s(self, self.ec.regs[r]);
         Ok(self.new_string(text.into_bytes()))
     }
 

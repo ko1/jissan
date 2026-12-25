@@ -483,7 +483,7 @@ fn kernel(vm: &mut Vm) {
         if vm.send_entry(vm.class_of(vm.recv(&a)), name).is_none() {
             vm.load_stubbed(vm.recv(&a), name, a.top())?;
         }
-        if vm.send_entry(vm.class_of(vm.recv(&a)), name).is_some_and(|(_, vis)| all || vis == Visibility::Public) {
+        if vm.send_entry(vm.class_of(vm.recv(&a)), name).is_some_and(|(m, vis)| (all || vis == Visibility::Public) && !vm.cext.is_unimplemented(m)) {
             return Ok(Value::TRUE);
         }
         // Not found or not visible: as CRuby's basic_obj_respond_to, ask respond_to_missing?.
@@ -2066,6 +2066,13 @@ fn set_message(vm: &mut Vm, e: Value, m: Value) {
     }
 }
 
+/// The message that exception `e` was made with, whatever its `to_s` is.
+fn own_message(vm: &mut Vm, e: Value) -> Value {
+    let Some(d) = vm.heap.external::<ExceptionData>(e) else { return vm.new_ascii(b"") };
+    let (b, e) = (d.raw.as_ref().map_or_else(|| d.msg.as_bytes().to_vec(), |r| r.to_vec()), d.enc);
+    vm.new_str(b, e)
+}
+
 fn exception(vm: &mut Vm) {
     let exc = ClassId::EXCEPTION;
     vm.def(exc, "initialize", -1, |vm, a| {
@@ -2078,17 +2085,26 @@ fn exception(vm: &mut Vm) {
         }
         Ok(Value::NIL)
     });
-    let message: Builtin = |vm, a| {
-        let Some(d) = vm.heap.external::<ExceptionData>(vm.recv(&a)) else { return Ok(vm.new_ascii(b"")) };
-        let (b, e) = (d.raw.as_ref().map_or_else(|| d.msg.as_bytes().to_vec(), |r| r.to_vec()), d.enc);
-        Ok(vm.new_str(b, e))
-    };
-    vm.def(exc, "message", 0, message);
-    vm.def(exc, "to_s", 0, message);
+    vm.def(exc, "message", 0, |vm, a| {
+        let (e, name) = (vm.recv(&a), intern("to_s"));
+        if vm.is_default(vm.class_of(e), name) { Ok(own_message(vm, e)) } else { vm.send(e, name, &[], a.top()) }
+    });
+    vm.def(exc, "to_s", 0, |vm, a| {
+        let e = vm.recv(&a);
+        Ok(own_message(vm, e))
+    });
     vm.def(exc, "inspect", 0, |vm, a| {
         let s = vm.recv(&a);
         let class = vm.class_display(vm.real_class(vm.class_of(s)));
-        let (mut msg, raw) = vm.heap.external::<ExceptionData>(s).map_or_else(Default::default, |d| (d.msg.clone(), d.raw.clone().map(|r| (r, d.enc))));
+        let (mut msg, raw) = if vm.is_default(vm.class_of(s), intern("to_s")) {
+            vm.heap.external::<ExceptionData>(s).map_or_else(Default::default, |d| (d.msg.clone(), d.raw.clone().map(|r| (r, d.enc))))
+        } else {
+            let m = to_s(vm, s, a.top())?;
+            let m = vm.str(m).unwrap();
+            let text = crate::vm_str::text(m);
+            let raw = (text.as_bytes() != m.b).then(|| (m.b.into(), m.enc()));
+            (text, raw)
+        };
         if msg.is_empty() {
             return Ok(vm.new_text(class));
         }
@@ -2102,13 +2118,14 @@ fn exception(vm: &mut Vm) {
         }
         Ok(vm.new_formatted(format!("#<{class}: {msg}>")))
     });
-    // Exception#==: the same class, and `message` and `backtrace` ==.
+    // Exception#==: the same class, and what they were made with and `backtrace` ==.
     vm.def(exc, "==", 1, |vm, a| {
         let (s, o) = (vm.recv(&a), vm.arg(&a, 0));
         if s == o {
             return Ok(Value::TRUE);
         }
         let (rs, ro) = (vm.push_root(s), vm.push_root(o));
+        let mut converted = false;
         // Another class's object is converted with its #exception (a delegator); an error there is false.
         if vm.real_class(vm.class_of(s)) != vm.real_class(vm.class_of(o)) {
             let resp = vm.send(vm.root(ro), intern("respond_to?"), &[Value::symbol(intern("exception"))], a.top()).is_ok_and(|r| r.truthy());
@@ -2119,15 +2136,18 @@ fn exception(vm: &mut Vm) {
                 return Ok(Value::FALSE);
             };
             vm.ec.roots[ro] = conv;
+            converted = true;
         }
         let mut result = Ok(true);
         for name in ["message", "backtrace"] {
-            let x = vm.send(vm.root(rs), intern(name), &[], a.top());
+            // (no `to_s` or `message` of the program is called, but that of a converted one)
+            let own = name == "message";
+            let x = if own { Ok(own_message(vm, vm.root(rs))) } else { vm.send(vm.root(rs), intern(name), &[], a.top()) };
             let x = match x {
                 Ok(x) => vm.push_root(x),
                 Err(e) => { result = Err(e); break; }
             };
-            let y = vm.send(vm.root(ro), intern(name), &[], a.top());
+            let y = if own && !converted { Ok(own_message(vm, vm.root(ro))) } else { vm.send(vm.root(ro), intern(name), &[], a.top()) };
             result = match y {
                 Ok(y) => crate::array::equal(vm, vm.root(x), y, a.top()),
                 Err(e) => Err(e),
@@ -5080,16 +5100,18 @@ fn case_ascii(vm: &Vm, a: &Args, downcase: bool) -> Result<bool> {
     }
 }
 
-/// `v.to_s` as a String object (`#<Foo>` if `to_s` does not give a String).
+/// `v.to_s` as a String object (`#<Foo:0x...>` if `to_s` does not give a String).
 pub(crate) fn to_s(vm: &mut Vm, v: Value, top: usize) -> Result {
     gc_point!(vm, v);
     if vm.string_bytes(v).is_some() {
         return Ok(v);
     }
-    // `v` may move during the call: what is shown if `to_s` gives no String is made first.
-    let fallback = vm.any_to_s(v);
-    let s = vm.send(v, intern("to_s"), &[], top)?;
-    if vm.string_bytes(s).is_some() { Ok(s) } else { Ok(vm.new_string(fallback.into_bytes())) }
+    let at = vm.push_root(v);
+    let s = vm.send(v, intern("to_s"), &[], top);
+    let v = vm.root(at);
+    vm.pop_root();
+    let s = s?;
+    if vm.string_bytes(s).is_some() { Ok(s) } else { Ok(vm.new_string(addr_to_s(vm, v).into_bytes())) }
 }
 
 /// `v.inspect` as a String object.
