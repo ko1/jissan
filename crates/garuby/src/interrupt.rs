@@ -85,6 +85,14 @@ pub fn poke() {
     arm();
 }
 
+/// Before Ruby code runs in a check, between `disarm` and the look at the tick: the code, and the Threads it lets run,
+/// see a tick that came with the signal.
+pub fn show_tick() {
+    if ticked() {
+        poke();
+    }
+}
+
 /// A signal waits to be dealt with.
 pub fn signals() -> bool { COUNT.iter().any(|c| c.load(Relaxed) > 0) }
 

@@ -70,6 +70,7 @@ impl Vm<'_> {
         if !interrupt::held() && self.threads.current() == 0 {
             self.int_served += 1;
             while let Some(n) = interrupt::take() {
+                interrupt::show_tick();
                 interrupt::hold(true);
                 let r = self.signal_exec(n, top);
                 interrupt::hold(false);
