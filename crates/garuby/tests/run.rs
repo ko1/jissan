@@ -41,6 +41,23 @@ fn garuby_env(args: &[&str], env: &[(&str, &str)]) -> (String, String, bool) {
 #[test]
 fn ruby_programs() { run_programs(&[]) }
 
+/// tests/once: programs whose point is that they end in time (Hashes that change for long, docs/hash.md): not under
+/// GC stress.
+#[test]
+fn ruby_programs_run_once() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/once");
+    let mut n = 0;
+    for f in std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|x| x == "rb")) {
+        let want = std::fs::read_to_string(f.with_extension("expected")).unwrap();
+        for env in [&[][..], JIT] {
+            let (out, err, ok) = garuby_env(&[f.to_str().unwrap()], env);
+            assert!(ok && out == want, "{f:?} {env:?}\n{out}{err}");
+        }
+        n += 1;
+    }
+    assert!(n > 0, "no programs in {dir:?}");
+}
+
 /// The same with a collection at every safepoint: a heap value that a builtin or the
 /// interpreter keeps outside of the roots across a collection is found here (heap/).
 #[test]

@@ -7356,14 +7356,7 @@ impl<'p> Vm<'p> {
         let from = self.push_root(h);
         let to = self.new_hash();
         self.push_root(to);
-        let mut i = 0;
-        let mut done = Ok(());
-        while done.is_ok() && let Some(e) = self.hash(self.root(from)).unwrap().entry_at(i) {
-            if let Some((k, v)) = e {
-                done = self.hash_set(self.root(from + 1), k, v, top);
-            }
-            i += 1;
-        }
+        let done = self.walking(from, |vm| vm.put_all(from, from + 1, true, top));
         let to = self.pop_root();
         self.pop_root();
         done.map(|()| to)
@@ -7373,10 +7366,7 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     fn super_hash(&mut self, h: Value) -> Value {
-        let Some(old) = self.hash(h) else { return self.new_hash() };
-        let mut copy = old.clone();
-        (copy.default, copy.default_proc) = (Value::NIL, Value::NIL);
-        self.new_external(ClassId::HASH, copy)
+        if h == Value::NIL { self.new_hash() } else { self.bare_copy(h) }
     }
 
     /// `**x` of the value in register `r`, neither a Hash nor nil: its `to_hash`.

@@ -139,6 +139,11 @@ about in a `begin` whose `rescue` / `else` / `ensure` / `retry` reads locals tha
   caller handed on without a copy, passed 160 programs.  The `hand` form (`seed / 25 % 4 == 0`) hands on variables that
   the callee, the block argument or a later argument changes, and shows them after each call: it finds both, and found
   the marked Hash to `*rest, **nil`.  Known differences it still shows: docs/keywords.md 7 (`send` and an empty Hash).
+* `hash_mix` (alone, `seed % 25 == 23`, hash_mix.rb), 2026-12-25: Hashes under random operations with keys of many kinds;
+  some keys delete from the Hash, add so many that it is laid out anew, clear it, raise or throw when they are asked for
+  `hash`, `eql?`, `==` or `inspect` (only in steps that ask as often as CRuby does).  After each turn every key that is
+  there is looked for: without that it missed a key that was not in the index.  Left: when `hash` changes the Hash in
+  the middle of `h[k] = v` or `each`, CRuby may put a key in twice or not see the change.
 * `imm_mix` (alone, `seed % 25 == 5`, imm_mix.rb), 2026-12-25: small methods that call builtins of Integers, Floats,
   Symbols, nil and true, always or on a branch, in line in hot callers; the builtins are redefined, prepended,
   private or undefined at a turn.

@@ -1,0 +1,243 @@
+[6, :hash, :thrown, :thrown, 6]
+[RuntimeError, "r"]
+6
+5
+5
+44
+:done
+50
+:late
+[:g0, :g1, :g2, :g3, :g4, K15]
+1
+K14
+nil
+0
+{z: 1, K1 => 3}
+[6, :eql, :thrown, :thrown, 6]
+[RuntimeError, "r"]
+6
+5
+5
+44
+:done
+50
+:late
+[:g0, :g1, :g2, :g3, :g4, K15]
+1
+K14
+nil
+0
+{z: 1, K1 => 3}
+[8, :hash, :thrown, :thrown, 8]
+[RuntimeError, "r"]
+8
+7
+7
+46
+:done
+52
+:late
+[:g0, :g1, :g2, :g3, :g4, K17]
+1
+K16
+nil
+0
+{z: 1, K1 => 3}
+[8, :eql, :thrown, :thrown, 8]
+[RuntimeError, "r"]
+8
+7
+7
+46
+:done
+52
+:late
+[:g0, :g1, :g2, :g3, :g4, K17]
+1
+K16
+nil
+0
+{z: 1, K1 => 3}
+[9, :hash, :thrown, :thrown, 9]
+[RuntimeError, "r"]
+9
+8
+8
+47
+:done
+53
+:late
+[:g0, :g1, :g2, :g3, :g4, K18]
+1
+K17
+nil
+0
+{z: 1, K1 => 3}
+[9, :eql, :thrown, :thrown, 9]
+[RuntimeError, "r"]
+9
+8
+8
+47
+:done
+53
+:late
+[:g0, :g1, :g2, :g3, :g4, K18]
+1
+K17
+nil
+0
+{z: 1, K1 => 3}
+[30, :hash, :thrown, :thrown, 30]
+[RuntimeError, "r"]
+30
+29
+29
+68
+:done
+74
+:late
+[:g0, :g1, :g2, :g3, :g4, K39]
+1
+K38
+nil
+0
+{z: 1, K1 => 3}
+[30, :eql, :thrown, :thrown, 30]
+[RuntimeError, "r"]
+30
+29
+29
+68
+:done
+74
+:late
+[:g0, :g1, :g2, :g3, :g4, K39]
+1
+K38
+nil
+0
+{z: 1, K1 => 3}
+1000
+true
+nil
+500
+500
+nil
+2
+:q
+:v
+1
+nil
+2
+:q
+:v
+1
+nil
+2
+:q
+:v
+1
+nil
+2
+:q
+:v
+1
+nil
+2
+:q
+:v
+1
+nil
+2
+:q
+:v
+1
+nil
+2
+:q
+:v
+1
+nil
+2
+:q
+:v
+1
+nil
+2
+:q
+:v
+1
+nil
+2
+:q
+:v
+1
+nil
+2
+:q
+:v
+1
+nil
+2
+:q
+:v
+1
+nil
+2
+:q
+:v
+1
+nil
+2
+:q
+:v
+1
+70
+260
+299
+true
+:a
+[:b, 3]
+58
+5
+[KeyError, "key not found: :zz"]
+[0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30]
+{0 => 0, 2 => 2, 4 => 4, 6 => 6, 8 => 8, 10 => 10, 12 => 12, 14 => 14, 16 => 16, 18 => 18, 20 => 20, 22 => 22, 24 => 24, 26 => 26, 28 => 28, 30 => 30}
+16
+15
+15
+31
+6
+0
+[RuntimeError, "can't add a new key into hash during iteration"]
+31
+[1, 0]
+11
+11
+{}
+0
+[12, 12]
+78
+[12, 12]
+[9, 4]
+[9, 9]
+[5, 5, 3]
+26
+13
+true
+13
+[9, 9]
+9
+4
+true
+13
+13
+20
+"x3"
+true
+true
+true
+["x1"]
+true
+1

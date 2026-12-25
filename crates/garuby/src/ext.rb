@@ -1297,9 +1297,7 @@ class Hash
       raise TypeError, "no implicit conversion of #{other.nil? || other == true || other == false ? other.inspect : other.class} into Hash" unless other.respond_to?(:to_hash)
       other = other.to_hash
     end
-    clear
-    compare_by_identity if other.compare_by_identity?
-    other.each { |k, v| self[k] = v }
+    __take(other)
     pr = other.default_proc
     if pr
       self.default_proc = pr
@@ -1320,26 +1318,26 @@ class Hash
     __set_default_proc(pr)
     pr
   end
-  def select!(&b)
-    return __enum(:select!, :size) unless b
+  def select!
+    return __enum(:select!, :size) unless block_given?
     __check_frozen
     n = size
-    keep_if(&b)
+    __sweep(1) { |k, v| yield(k, v) }
     n == size ? nil : self
   end
 
-  def reject!(&b)
-    return __enum(:reject!, :size) unless b
+  def reject!
+    return __enum(:reject!, :size) unless block_given?
     __check_frozen
     n = size
-    delete_if(&b)
+    __sweep(0) { |k, v| yield(k, v) }
     n == size ? nil : self
   end
 
   def transform_values!
     return __enum(:transform_values!, :size) unless block_given?
     __check_frozen
-    keys.each { |k| self[k] = yield(self[k]) }
+    __sweep(2) { |_, v| yield(v) }
     self
   end
 
@@ -1354,12 +1352,12 @@ class Hash
 
   def slice(*ks)
     h = __empty
-    ks.each { |k| h[k] = self[k] if key?(k) }
+    ks.each { |k| h.__pick(k, self) }
     h
   end
 
   def except(*ks)
-    h = __empty.update(self)
+    h = __copy
     ks.each { |k| h.delete(k) }
     h
   end
@@ -1370,21 +1368,21 @@ class Hash
   end
 
   def rassoc(v)
-    each { |k, x| return [k, x] if x == v }
+    each { |k, x| return [k, x] if x.equal?(v) || x == v }
     nil
   end
 
   def delete_if
     return __enum(:delete_if, :size) unless block_given?
     __check_frozen
-    each { |k, v| delete(k) if yield(k, v) }
+    __sweep(0) { |k, v| yield(k, v) }
     self
   end
 
   def keep_if
     return __enum(:keep_if, :size) unless block_given?
     __check_frozen
-    each { |k, v| delete(k) unless yield(k, v) }
+    __sweep(1) { |k, v| yield(k, v) }
     self
   end
 
@@ -1396,7 +1394,7 @@ class Hash
   end
 
   def values_at(*keys)
-    keys.map { |k| self[k] }
+    keys.map { |k| __aref(k) }
   end
 
   def <=(other)
@@ -1429,25 +1427,36 @@ class Hash
     keys.map { |k| fetch(k, &b) }
   end
 
-  def compact! = reject! { |_, v| v.nil? }
+  def compact!
+    __check_frozen
+    n = size
+    __sweep(0) { |_, v| nil.equal?(v) }
+    n == size ? nil : self
+  end
 
-  def filter!(&b) = b ? select!(&b) : __enum(:filter!, :size)
+  def filter!
+    return __enum(:filter!, :size) unless block_given?
+    __check_frozen
+    n = size
+    __sweep(1) { |k, v| yield(k, v) }
+    n == size ? nil : self
+  end
 
   def to_hash = self
 
   def value?(x)
-    each_value { |v| return true if v == x }
+    __sweep(3) { |_, v| return true if v.equal?(x) || v == x }
     false
   end
 
   def has_value?(x)
-    each_value { |v| return true if v == x }
+    __sweep(3) { |_, v| return true if v.equal?(x) || v == x }
     false
   end
 
   def compact
-    h = dup
-    h.delete_if { |k, v| v.nil? }
+    h = __dup
+    h.__sweep(0) { |_, v| nil.equal?(v) }
     h
   end
 end

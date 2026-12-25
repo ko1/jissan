@@ -335,7 +335,7 @@ class Hash
     __check_frozen
     return others.each { |other| __put_all(__conv(other, 4)) } && self unless block_given?
     others.each do |other|
-      __conv(other, 4).each do |k, v|
+      __conv(other, 4).__sweep(3) do |k, v|
         # (not `self[k] = `: CRuby does not call one of a subclass)
         __put(k, __has(k) ? yield(k, __get(k), v) : v)
       end
@@ -351,19 +351,22 @@ class Hash
     end
   end
 
+  # (as CRuby, these call no `dup`, `update`, `each`, `[]=` of a subclass)
   def merge(*others)
+    h = __dup
     if block_given?
-      dup.update(*others) { |k, a, b| yield(k, a, b) }
+      others.each { |o| __conv(o, 4).__sweep(3) { |k, v| h.__put(k, h.__has(k) ? yield(k, h.__get(k), v) : v) } }
     else
-      dup.update(*others)
+      others.each { |o| h.__put_all(__conv(o, 4)) }
     end
+    h
   end
 
+  # A copy, and then its entries by position: no `hash` of a key is called, and the block may add keys to self.
   def select
     return __enum(:select, :size) unless block_given?
-    h = __empty
-    # Over a copy, as CRuby: the block may add keys to self.
-    __dup0.each { |k, v| h[k] = v if yield(k, v) }
+    h = __copy
+    h.__sweep(1) { |k, v| yield(k, v) }
     h
   end
 
@@ -371,20 +374,20 @@ class Hash
 
   def reject
     return __enum(:reject, :size) unless block_given?
-    h = __empty
-    __dup0.each { |k, v| h[k] = v unless yield(k, v) }
+    h = __copy
+    h.__sweep(0) { |k, v| yield(k, v) }
     h
   end
 
   def transform_values
     return __enum(:transform_values, :size) unless block_given?
-    h = __empty
-    __dup0.each { |k, v| h[k] = yield(v) }
+    h = __copy
+    h.__sweep(2) { |_, v| yield(v) }
     h
   end
 
   def key(value)
-    each { |k, v| return k if v == value }
+    each { |k, v| return k if v.equal?(value) || v == value }
     nil
   end
 
