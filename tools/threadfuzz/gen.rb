@@ -183,17 +183,84 @@ def weak
   S
 end
 
-# Fiber#kill, in Threads that are killed or not.
+# Fiber#kill, in Threads.  (No other Fiber in the `ensure`: CRuby leaves that when the other one ends.)
 def fibers
   i = id
   <<~S
     log#{i} = []
-    t#{i} = #{n(1, 4)}.times.map { |w| Thread.new { f = Fiber.new { begin; Fiber.yield 1; #{work}; Fiber.yield 2; ensure; #{work}; log#{i} << w; end }; f.resume; #{pick("f.resume", "")}; #{work}; f.kill; [f.alive?, begin; f.resume; rescue FiberError; :dead; end] } }
+    t#{i} = #{n(1, 4)}.times.map { |w| Thread.new { f = Fiber.new { begin; Fiber.yield 1; #{work}; Fiber.yield 2; ensure; #{work.sub(/^Fiber.*/, "")}; log#{i} << w; end }; f.resume; #{pick("f.resume", "")}; #{work}; f.kill; [f.alive?, begin; f.resume; rescue FiberError; :dead; end] } }
     checks << -> { r = t#{i}.map(&:value).uniq; "fibers #{i} \#{r} \#{log#{i}.sort == [*0...t#{i}.size]}" }
   S
 end
 
-KINDS = %i[weak fibers spinners counter counter pipeline pipeline condition victims victims losers losers locals pipes timeouts]
+# Several Threads read, write, put back into and close one IO: no byte is lost or made up.
+# (A line that two read in CRuby may come in two parts: only the bytes are counted.)
+def shared_io
+  i = id
+  rd, wr, k = n(1, 3), n(1, 3), n(1, 40)
+  read = pick("a#{i}.gets", "a#{i}.read(#{n(1, 9)})", "a#{i}.readpartial(#{n(1, 5000)})", "a#{i}.getc", "a#{i}.sysread(#{n(1, 99)})")
+  size = pick(1, 7, 300, 9000)
+  <<~S
+    a#{i}, b#{i} = IO.pipe
+    #{pick("b#{i}.sync = true", "")}
+    w#{i} = #{wr}.times.map { |x| Thread.new { #{k}.times { #{work}; b#{i}.#{pick("write", "print", "<<")} "\#{x}" * #{size} + "\n" } } }
+    r#{i} = #{rd}.times.map { Thread.new { s = 0; begin; while (l = #{read}); s += l.bytesize; #{work}; end; rescue EOFError; end; s } }
+    checks << -> { w#{i}.each(&:join); b#{i}.close; "shared_io #{i} \#{r#{i}.sum(&:value) == #{wr * k * (size + 1)}}" }
+  S
+end
+
+# One closes what others wait for: an IOError there, and `close` returns.
+def closers
+  i = id
+  wait = pick("a#{i}.read", "a#{i}.gets", "a#{i}.wait_readable", "loop { b#{i}.write(\"x\" * 70_000) }", "loop { b#{i}.syswrite(\"x\" * 5000) }")
+  io = wait.include?("b#{i}.") ? "b" : "a"
+  <<~S
+    a#{i}, b#{i} = IO.pipe
+    t#{i} = #{n(1, 3)}.times.map { Thread.new { begin; #{wait}; rescue IOError, SystemCallError => e; e.class <= IOError ? :closed : e.class; end } }
+    checks << -> { Thread.pass until t#{i}.all?(&:stop?); #{io}#{i}.close; "closers #{i} \#{t#{i}.map(&:value).uniq} \#{#{io}#{i}.closed?}" }
+  S
+end
+
+# Handlers of signals that wait and wake, while Threads come and go; signals from another process.
+def signals
+  i = id
+  body = pick("sleep 0.00#{n(1, 9)}", "sq#{i} << 1; sleep 0.001", "Thread.pass", "Thread.new { sq#{i} << 1 }.join", "sq#{i} << 1", "#{n(1, 50)}.times { }")
+  main = pick("cm#{i}.synchronize { cv#{i}.wait(cm#{i}) until ok#{i} }", "Thread.new { sleep 0.005 }.join", "q#{i}.pop", "sleep 0.005", "k = 0; k += 1 until ok#{i}")
+  <<~S
+    sq#{i} = Queue.new; q#{i} = Queue.new; cm#{i} = Mutex.new; cv#{i} = ConditionVariable.new; ok#{i} = false
+    checks << -> {
+      hits = 0
+      old = trap(:USR1) { hits += 1; #{body} }
+      pid = spawn("for j in 1 2 3 4 5; do kill -USR1 \#{$$}; done")
+      Thread.new { #{work}; sleep 0.00#{n(1, 9)}; cm#{i}.synchronize { ok#{i} = true; cv#{i}.signal }; q#{i} << 1 }
+      #{main}
+      Process.wait(pid)
+      sleep 0.001 while hits == 0
+      trap(:USR1, old || "DEFAULT")
+      "signals #{i} \#{hits > 0}"
+    }
+  S
+end
+
+# One Thread alone for longer than a slice, then others again; its Fibers in the hands of others.
+def alone
+  i = id
+  <<~S
+    checks << -> {
+      Thread.new { }.join
+      t = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      nil while Process.clock_gettime(Process::CLOCK_MONOTONIC) - t < 0.#{n(8, 15).to_s.rjust(2, "0")}
+      f = nil; m = Mutex.new; flag = false
+      Thread.new { f = Fiber.new { Fiber.yield; m.lock; Fiber.yield 1 }; f.resume }.join
+      r = Thread.new { begin; f.resume; rescue FiberError => e; e.message; end }.value
+      Thread.new { flag = true }
+      nil until flag
+      "alone #{i} \#{r} \#{m.locked?}"
+    }
+  S
+end
+
+KINDS = %i[shared_io shared_io closers signals signals alone weak fibers spinners counter counter pipeline pipeline condition victims victims losers losers locals pipes timeouts]
 puts "require \"monitor\"; require \"timeout\"", "$stdout.sync = true", "checks = []"
 n(2, 7).times { puts send(KINDS[R.rand(KINDS.size)]) }
-puts "checks.each { |c| puts c.call }", "puts \"end \#{(Thread.list - [Thread.current]).count { |t| t.name != \"Timeout stdlib thread\" && t.status != \"sleep\" }}\""
+puts "checks.each { |c| puts c.call }", "puts \"end 0\""

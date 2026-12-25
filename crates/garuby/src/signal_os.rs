@@ -262,11 +262,32 @@ pub const KICK: c_int = 64;
 
 extern "C" fn on_kick(_: c_int) {}
 
-/// `KICK` does nothing but that.
+/// How many workers there are, and what `KICK` did before the first (the program may `trap(64)`).
+static KICKED: std::sync::Mutex<(usize, usize)> = std::sync::Mutex::new((0, SIG_DFL));
+
+/// `KICK` does nothing but that, until `free_kick`.
 pub fn catch_kick() {
+    let mut k = KICKED.lock().expect("nothing panics with it");
+    k.0 += 1;
+    if k.0 > 1 {
+        return;
+    }
+    let mut old = SigAction { handler: 0, mask: [0; 16], flags: 0, restorer: 0 };
     let new = SigAction { handler: on_kick as *const () as usize, mask: [!0; 16], flags: SA_ONSTACK, restorer: 0 };
     // S3: as in `set`; the handler does nothing.
-    unsafe { sigaction(KICK, &new, std::ptr::null_mut()) };
+    unsafe { sigaction(KICK, &new, &mut old) };
+    k.1 = old.handler;
+}
+
+/// The other end of `catch_kick`.
+pub fn free_kick() {
+    let mut k = KICKED.lock().expect("nothing panics with it");
+    k.0 -= 1;
+    if k.0 == 0 {
+        let old = SigAction { handler: k.1, mask: [!0; 16], flags: SA_ONSTACK, restorer: 0 };
+        // S3: what was there before.
+        unsafe { sigaction(KICK, &old, std::ptr::null_mut()) };
+    }
 }
 
 /// `f` with the signals blocked: a thread that it makes starts so.

@@ -56,11 +56,6 @@ pub(crate) mod thread;
 #[path = "weak.rs"]
 pub(crate) mod weak;
 
-thread_local! {
-    /// `missing_error_named` is calling a `name` / `inspect` (one that fails the same way would recurse).
-    static NAMING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
 /// Bumped whenever a lexical constant reference may find another value: a constant set or
 /// removed or deprecated, a module included or prepended, a superclass set; and by a collection
 /// after a cache was filled with a heap object (`Vm::const_cache_objects`: the caches hold
@@ -759,6 +754,8 @@ pub(crate) struct Ctx {
     pub(crate) hash_recursed: std::cell::Cell<bool>,
     /// The calls of C extensions running (docs/cext.md).
     pub(crate) cext: crate::cext::CtxExt,
+    /// `missing_error_named` is calling a `name` / `inspect` (one that fails the same way would recurse).
+    naming: bool,
 }
 
 impl Ctx {
@@ -2717,16 +2714,18 @@ impl<'p> Vm<'p> {
         let name = self.lookup(meta, intern("name"));
         let inspect = self.lookup(meta, intern("inspect"));
         // `name` raising NoMethodError for this class again would come back here: the plain name then.
-        if (builtin(name, "name") && (builtin(inspect, "inspect") || !self.class_name(c).is_empty())) || NAMING.get() {
+        if (builtin(name, "name") && (builtin(inspect, "inspect") || !self.class_name(c).is_empty())) || self.ec.naming {
             return self.missing_error(recv, mid, why);
         }
-        NAMING.set(true);
+        self.ec.naming = true;
         let r = self.push_root(recv);
         let mut s = name.map(|m| self.call(m, cv, &[], NO_BLOCK, top));
+        self.keep_kill(&s);
         if !matches!(s, Some(Ok(v)) if v != Value::NIL) {
             s = inspect.map(|m| self.call(m, cv, &[], NO_BLOCK, top));
+            self.keep_kill(&s);
         }
-        NAMING.set(false);
+        self.ec.naming = false;
         let recv = self.root(r);
         self.pop_root();
         let who = match s {

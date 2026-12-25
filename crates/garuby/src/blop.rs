@@ -49,7 +49,8 @@ impl Worker {
                     }
                 }
             })
-        })?;
+        })
+        .inspect_err(|_| signal_os::free_kick())?;
         Ok(Worker { thread: Some(thread), end: r.into_raw_fd(), stop, undo })
     }
 
@@ -82,6 +83,7 @@ impl Drop for Worker {
             (self.undo)(v);
         }
         let _ = sys::close_fd(self.end);
+        signal_os::free_kick();
     }
 }
 

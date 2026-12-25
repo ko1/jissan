@@ -181,17 +181,10 @@
 1 binding.rs new_layer: `d` new_env
 1 binding.rs string_eval_under: `cref` eval
 1 builtins.rs attr: `at` name_arg
-1 builtins.rs backtrace_location: `class` new_string
 1 builtins.rs backtrace_location: `loc` caller
-1 builtins.rs backtrace_location: `t` new_object
-1 builtins.rs backtrace_location: `thread` new_string
-1 builtins.rs backtrace_location: `tsc` new_string
-1 builtins.rs caller: `arr` new_string
-1 builtins.rs caller: `lines` new_array
-1 builtins.rs caller: `r` new_string
 1 builtins.rs case_bang: `s` set
 1 builtins.rs check_funcall_id: `call` call
-1 builtins.rs check_funcall_id: `recv` (param impl Fn(&Vm) -> Value) -> 3806 send -> use 3807
+1 builtins.rs check_funcall_id: `recv` (param impl Fn(&Vm) -> Value) -> 3766 send -> use 3767
 1 builtins.rs class_method_visibility: `meta` visibility_names
 1 builtins.rs classes: `class` new_array
 1 builtins.rs classes: `inherit` load_ext_for
@@ -275,7 +268,7 @@
 1 builtins.rs kernel: `all` load_ext_for
 1 builtins.rs kernel: `argc` send
 1 builtins.rs kernel: `args` method_missing
-1 builtins.rs kernel: `at` io_flush
+2 builtins.rs kernel: `at` io_flush
 1 builtins.rs kernel: `at` io_write_line
 1 builtins.rs kernel: `at` puts
 1 builtins.rs kernel: `basic` send
@@ -317,6 +310,7 @@
 1 builtins.rs name_of: `v` intern_string
 1 builtins.rs new_class_object: `c` hook
 1 builtins.rs new_locations: `arr` new_object
+1 builtins.rs new_locations: `class` new_array
 1 builtins.rs new_locations: `file` new_object
 1 builtins.rs new_locations: `label_s` new_array
 1 builtins.rs new_locations: `label` new_object
@@ -329,6 +323,9 @@
 1 builtins.rs new_locations: `sym` new_string
 1 builtins.rs new_module_of: `m` send_passing
 1 builtins.rs object_inspect: `n` rb_inspect
+1 builtins.rs places_value: `arr` new_string
+1 builtins.rs places_value: `lines` new_array
+1 builtins.rs places_value: `r` new_string
 1 builtins.rs print_to_obj: `fs` write_parts
 1 builtins.rs print_to_obj: `r` write_parts
 1 builtins.rs print_to_obj: `rs` write_parts
@@ -403,7 +400,7 @@
 1 fiber.rs define: `obj` fiber_init
 1 fiber.rs define: `want` block_to_proc
 1 fiber.rs fiber_init: `want` block_to_proc
-1 fiber.rs fiber_main: `me` call_proc_with
+1 fiber.rs fiber_main: `me` thread_main
 1 fiber.rs fiber_transfer: `args` passed
 1 fiber.rs fiber_transfer: `f` passed
 1 float.rs define: `float` to_integer
@@ -675,6 +672,7 @@
 1 require.rs load_source: `held` run_toplevel
 1 require.rs load_source: `internal` run_toplevel
 1 require.rs load_source: `unit` unit_warnings
+1 require.rs require: `loader` load
 1 require.rs set_includes: `i` new_string
 1 stdio.rs define: `c` define_methods
 1 stdio.rs define: `c` load_full
@@ -825,6 +823,7 @@
 1 vm.rs push_to_proc: `p` call
 1 vm.rs push_to_proc: `v` call
 1 vm.rs run_interp: `outer` run_body
+1 vm.rs run_main: `end` threads_end
 1 vm.rs run_main: `r` file_stub
 1 vm.rs run_toplevel: `since` run
 1 vm.rs send_kw: `args` call_kw

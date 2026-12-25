@@ -75,6 +75,9 @@ pub fn tick() {
 /// Did it fire since the last time?  (After `disarm`.)
 pub fn take_tick() -> bool { TICK.swap(false, Relaxed) }
 
+/// It fired, and nobody has looked.
+pub fn ticked() -> bool { TICK.load(Relaxed) }
+
 /// The next check has something to do: the VM's own word to itself.
 pub fn poke() {
     set_came(true);

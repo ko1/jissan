@@ -45,7 +45,8 @@ koruby の **blop**（BLocking OPeration。user 2026-12-24）を、saruby が Ru
 - **signal**: `Poll` と `Timer` は、handler を走らせて（`check_ints_at`）待ち続ける。`Read` / `Write` は `EINTR` で**返る**: 呼んだ側が buffer を `IoData` に戻し、handler を走らせ、object を取り直して最初から試す。handler が同じ IO を閉じても、同じ IO に書いても、GC が object を動かしてもよい（待っている `Write` が、handler の後に古い buffer を書くことがない）。
 - **signal の取りこぼし**は `ppoll` の sigmask で防ぐ: signal を止めてから「来ているか」を見て、`ppoll` が眠るときだけ通す。眠る所が pump 1 か所なので、これで全部に効く（前の案の timer は要らない）。数え上げの確認: `~/ruby/src/trials/2026-12-25-garuby-blop/blop_model.py`。
 - **Thread**（docs/threads.md）: `Vm::park` は、済むまでほかの Thread に切り替え、誰も走れないときだけ pump する。`blop_wait` を呼ぶ側は変わらない。
-- **1 つの IO を 2 つの Thread が使うとき**: 待つ間、`rbuf` / `wbuf` は操作の側にある。ほかの Thread がその IO を読む・書き出すと、戻った buffer が上書きして失われるので、読む側・書く側に 1 本ずつ順番待ちがある（`IoData::reader` / `writer`、`Vm::io_hold`。CRuby の `write_lock` に当たる）。大きい String の `write` は、途中でほかの Thread の分が混ざらない。同じ Thread の signal の handler は待たずに通る。
+- **1 つの IO を 2 つの Thread が使うとき**: 待つ間、`rbuf` / `wbuf` は操作の側にある。ほかの Thread がその IO を読む・書き出すと、戻った buffer が上書きして失われるので、読む側・書く側に 1 本ずつ順番待ちがある（`IoData::reader` / `writer`、`Vm::io_hold`。CRuby の `write_lock` に当たる）。大きい String の `write` は、途中でほかの Thread の分が混ざらない。同じ Thread の signal の handler は待たずに通る。待っている読みがもう持っている分は、ほかの Thread には見えない（CRuby と同じ）。
+- **`close`**: ほかの Thread が読み書きで待っていれば、先にそれを IOError（`stream closed in another thread`）で終わらせ、終わるのを待ってから、残りを書き出して閉じる（`IoData::closer`）。
 
 | Ruby | blop |
 |---|---|

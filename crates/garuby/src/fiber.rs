@@ -53,6 +53,8 @@ struct Fiber<'p> {
     storage: Value,
     /// The Thread it belongs to (thread.rs), and its number: never given again (what owns a Mutex).
     thread: u32,
+    /// The number of that Thread (its first fiber's; the index is given again when it ended).
+    of: i64,
     serial: i64,
     /// A Thread runs on it (`Threads`), and the fiber that a Thread not running goes on in: roots.
     root: bool,
@@ -63,7 +65,7 @@ struct Fiber<'p> {
 
 impl Fiber<'_> {
     fn new(state: State, block: Value) -> Self {
-        Fiber { ec: Ctx::default(), stack: None, state, yielding: false, prev: None, resuming: None, obj: Value::NIL, block, storage: Value::NIL, thread: 0, serial: 0, root: false, parked: false, locals: Value::NIL }
+        Fiber { ec: Ctx::default(), stack: None, state, yielding: false, prev: None, resuming: None, obj: Value::NIL, block, storage: Value::NIL, thread: 0, of: 0, serial: 0, root: false, parked: false, locals: Value::NIL }
     }
 }
 
@@ -127,7 +129,7 @@ impl Fibers<'_> {
     /// A new entry (Created) for a fiber with the block `block`; its object is set after.
     fn add(&mut self, block: Value) -> usize {
         self.serial += 1;
-        let f = Fiber { thread: self.list[self.cur].thread, serial: self.serial, ..Fiber::new(State::Created, block) };
+        let f = Fiber { thread: self.list[self.cur].thread, of: self.list[self.cur].of, serial: self.serial, ..Fiber::new(State::Created, block) };
         match self.free.pop() {
             Some(i) => {
                 self.list[i] = f;
@@ -293,7 +295,7 @@ impl Vm<'_> {
     pub(crate) fn fiber_for_thread(&mut self, t: usize, block: Value) -> Option<usize> {
         let i = self.fibers.add(block);
         let f = &mut self.fibers.list[i];
-        (f.root, f.thread) = (true, t as u32);
+        (f.root, f.thread, f.of) = (true, t as u32, f.serial);
         if self.fiber_start(i).is_err() {
             self.fibers.list[i] = Fiber::new(State::Free, Value::NIL);
             self.fibers.free.push(i);
@@ -429,7 +431,7 @@ impl Vm<'_> {
     }
 
     fn fiber_of_this_thread(&self, i: usize) -> Result<()> {
-        if self.fibers.list[i].thread == self.fibers.list[self.fibers.cur].thread { Ok(()) } else { err(ClassId::FIBER_ERROR, "fiber called across threads") }
+        if self.fibers.list[i].of == self.fibers.list[self.fibers.cur].of { Ok(()) } else { err(ClassId::FIBER_ERROR, "fiber called across threads") }
     }
 
     /// `Fiber#transfer` (CRuby's fiber_transfer_kw).

@@ -7,7 +7,7 @@
 
 - **Thread は Fiber の上に作る。** Thread を 1 本作ると、Fiber の表（`src/fiber.rs`）に root の fiber が 1 つ増える。native の stack・register・frame・GC・JIT・C 拡張の切り替えは Fiber と同じ部品（`fiber_os::switch`、`cext::around_switch`）で、新しい `unsafe` の切り替えは無い。
 - Thread の表 `Vm::threads`（`src/thread.rs`）: 1 本ごとに object・root の fiber・いま動いている fiber・状態・待っている blop・届いた割り込み・`handle_interrupt` の mask・報告の設定。0 番が main。
-- fiber は作った Thread のもの。ほかの Thread から `resume` すると FiberError（`fiber called across threads`）。
+- fiber は作った Thread のもの。ほかの Thread から `resume` すると FiberError（`fiber called across threads`）。表の番号は使い回すので、比べるのは使い回さない番号（`Fiber::of` = その Thread の最初の fiber の通し番号）。
 - **2 本目を作るまで、表は main 1 つだけ**で、timer も無く、待つときは今までどおり自分で pump する。
 - 終わった Thread は、値・例外・local を object の隠し ivar に写して表から消える。表は生きている Thread だけを持つので、終わった Thread は普通の object として回収される。
 
@@ -22,6 +22,7 @@
 Mutex・ConditionVariable・Queue・SizedQueue・Monitor・`join`・`value`・`sleep`・`Thread.stop` は、どれも**期限つき（または期限なし）の `Op::Timer` を `blop_wait` で待つ**。起こす側は `Slab::complete` でそれを終わらせる。IO と同じ 1 本の道なので、kill・raise・signal・期限の扱いも 1 か所になる。
 
 - 待ち行列は `Threads::waiters`（FIFO、1 本）。1 件が（番号・Thread・何を待つか・起こされたか）。Mutex や Queue の object は待ち手を持たない: `unlock` や `push` は、待ち手が居るときだけ、その object を待つ先頭を探す。
+- `ConditionVariable#signal` が起こすのは、その `wait` の中の sleep だけ。`wait` の途中で走っている `trap` の handler の sleep は起こさない（`Waiter::held`）。
 - 起こされた側は必ず条件を見直す（起こされてから走るまでに、ほかの Thread が取っていることがある）。
 - **起こされたのに例外で抜けるときは、起こされたことを次の待ち手に渡す**（失うと、物があるのに全員が眠る）。
 - `Vm::park` の順番は「済んだか → 割り込み → ほかの Thread に切り替え → 誰も走れなければ pump」。**完了と cancel が重なったら完了が勝つ**。割り込みは直後の検査で届く。
@@ -53,7 +54,8 @@ Mutex・ConditionVariable・Queue・SizedQueue・Monitor は Rust で書く: 途
 
 ## 4. 時間切れ
 
-- timer は `timer_create`（`SIGEV_THREAD_ID`、`SIGVTALRM`: CRuby が自分用に取っている signal。`trap` は断る）。C のライブラリの system call は続く（`SA_RESTART`）。子 process には timer も handler も残らない（tests/rb/thread_child.rb）。handler は interpreter の thread で走り、`interrupt::tick` が印を立てて arm するだけ。signal と同じく、もともとある検査が失敗する形なので、通常の道に命令は増えない。
+- timer は `timer_create`（`SIGEV_THREAD_ID`、`SIGVTALRM`: CRuby が自分用に取っている signal。`trap` は断る）。C のライブラリの `read`・`write`・`connect`・`flock` などは続く（`SA_RESTART`）が、`nanosleep`・`poll`・`select` は `EINTR` で戻る（signal(7)。CRuby では timer が別の native thread なので戻らない）。戻り値を見ない拡張は短く眠る。子 process には timer も handler も残らない（tests/rb/thread_child.rb）。handler は interpreter の thread で走り、`interrupt::tick` が印を立てて arm するだけ。signal と同じく、もともとある検査が失敗する形なので、通常の道に命令は増えない。
+- **印と予定は一緒に消す**（`Threads::forget_tick`）: 鳴ったのに `tick_at` が残ると、二度と仕掛からない（ほかの Thread が終わった後に鳴ったとき、signal の handler が例外を投げたとき）。
 - **1 回ずつ仕掛ける**: 走れる Thread がほかに居るか、待っている blop に fd か期限があるときだけ。次の時刻は、fd があれば 10 ms 後、なければ「持ち時間の残り」と「いちばん近い期限」の早い方。全員が待っているときは仕掛けず、pump で眠る。
 - 検査では、`pump` を時間 0 で 1 回（計算中でも、よその Thread の IO と期限が進む）、持ち時間（100 ms、CRuby と同じ）を使い切っていて走れる Thread が居れば切り替える。
 - 機械語の loop は、今までの印で抜けて、interpreter が切り替える。inline 化した loop に戻れない件は、費用を測って見送った（interrupts.md 6）。

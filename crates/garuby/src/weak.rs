@@ -208,7 +208,8 @@ impl Vm<'_> {
         if !self.has_finalizers() {
             return;
         }
-        let id = crate::builtins::object_id(self, to);
+        // (its `object_id`, made here: `new_integer_i128` may collect, and `to` is no root)
+        let id = Value::fixnum(8 * self.heap.identity(to) as i64).expect("an identity is small");
         let w = self.weak();
         let new: Vec<Final> = w.finals.iter().filter(|f| f.obj == from).map(|f| Final { obj: to, callable: f.callable, id }).collect();
         w.finals.extend(new);

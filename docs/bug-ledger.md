@@ -136,3 +136,7 @@ release build では、古い参照は黙って別のメモリを読む。だか
 | `--jit` の深い再帰の間に割り込みが来ると、以後の呼び出しがずっと遅い（fib(37) +29.6 % の命令。int-1 から）。割り込みで作った frame の記録を「helper がよく要る」と数え、次の機械語が毎回書いた | 計算と timer を並べた命令数（thr-1） | int-1 の計測（割り込み 1 回あたりで見て、その後の速さを見ていない） | `tick.rb`（trials `2026-12-25-garuby-threads`）。試験には無い | 同上 |
 | thr-1（merge の前）: 起こされたのを失う（待ち手を登録してから操作を作るまでの検査で切り替わり、その間に `unlock` が来る）。期限の来た timer を検査のたびに仕掛け直して鳴らない | threadfuzz と tests/rb を `GARUBY_THREAD_STRESS` で | stress なしの試験 | 同じ mode、生成器の `losers`・`spinners` | 同上 |
 | thr-1（merge の前）: 2 つの Thread が同じ IO に書く・読むと、待つ間に取り出した buffer を上書きして失う | コードを読んで | 自作の Thread の試験（IO を分け合わない） | tests/rb `thread_io`、t/hand `garuby_thread_io_1225` | 同上 |
+| thr-1（merge の前）: 2 本の Thread が 1 つの IO を読むと panic（buffer が操作の側にある間、読んだ位置だけが残る）。書き手が待つ IO の `close` が返らない。`io_write` の失敗で、待つ間にほかの Thread が足した分まで捨てる | review（読む側） | threadfuzz（IO は書き手 1・読み手 1）、tests/rb `thread_io`（読む前に全部が届いていた） | 生成器の `shared_io`・`closers`（直す前の版で落ちることを確かめた）、tests/rb `thread_review` | thr-1 の branch |
+| thr-1（merge の前）: Thread が 1 本に戻った後に timer が鳴ると、以後ずっと時間切れの切り替えが無い（`Timeout.timeout(0.2) { loop { } }` が終わらない）。signal の handler が例外を投げたときも | 同じ | threadfuzz（途中で 1 本に戻る program が無い）。stress は timer に頼らないので見えない | 生成器の `alone`、同上 | 同上 |
+| thr-1（merge の前）: `cv.wait` の間に走る `trap` の handler の sleep を `signal` が起こし、`wait` は起きない。眠る直前に来た signal を落とす | 同じ | threadfuzz（handler が待つ形が無い） | 生成器の `signals`、同上 | 同上 |
+| thr-1（merge の前）: 終わった Thread の番号を次の Thread が使い、前の Thread の Fiber を resume できる。その Fiber が Mutex を取ると持ち主を取り違える | 同じ | tests/rb（生きている Thread の Fiber だけ） | 生成器の `alone`、同上 | 同上 |

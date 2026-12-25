@@ -92,6 +92,8 @@ struct Waiter {
     on: Value,
     woken: bool,
     op: Option<Id>,
+    /// In the handler of a signal, which may have interrupted another wait of the Thread.
+    held: bool,
 }
 
 /// The names of the hidden instance variables.
@@ -151,6 +153,14 @@ impl Threads {
     }
 
     pub(crate) fn current(&self) -> usize { self.cur }
+    /// The timer fired (one set before the others ended, too): it is not set any more.
+    pub(crate) fn forget_tick(&mut self) -> bool {
+        let fired = interrupt::take_tick();
+        if fired {
+            self.tick_at = None;
+        }
+        fired
+    }
     pub(crate) fn made(&self) -> bool { self.names.is_some() }
     pub(crate) fn stressed(&self) -> bool { self.stress != 0 && self.live > 1 }
     /// One Thread, and nothing was sent to it.
@@ -265,8 +275,11 @@ impl Vm<'_> {
             if came {
                 // (a tick, or a signal that is to wait: the pump would not sleep)
                 interrupt::disarm(&self.ints, &self.redefined);
-                interrupt::take_tick();
-                self.threads.tick_at = None;
+                self.threads.forget_tick();
+                // (a signal may have come since it was looked for)
+                if interrupt::signals() && !self.main_holds() {
+                    interrupt::poke();
+                }
                 continue;
             }
             if !self.threads_have_hope() && self.threads_deadlock() {
@@ -405,9 +418,8 @@ impl Vm<'_> {
     #[cold]
     #[inline(never)]
     pub(super) fn thread_ints(&mut self, blocking: bool) -> Result<()> {
-        let tick = interrupt::take_tick();
+        let tick = self.threads.forget_tick();
         if tick {
-            self.threads.tick_at = None;
             if let Some(b) = &mut self.blop {
                 b.look();
             }
@@ -465,7 +477,7 @@ impl Vm<'_> {
 
     /// The next check looks again, if there is something to see.
     pub(super) fn int_again(&self) {
-        if !self.threads.list[self.threads.cur].ints.is_empty() || self.weak.as_ref().is_some_and(|w| w.is_due()) {
+        if interrupt::ticked() || !self.threads.list[self.threads.cur].ints.is_empty() || self.weak.as_ref().is_some_and(|w| w.is_due()) {
             interrupt::poke();
         }
     }
@@ -500,6 +512,16 @@ impl Vm<'_> {
         jump(JumpKind::Kill, 0, Value::NIL)
     }
 
+    /// Rust code drops the error in `r`: if it is a kill, that comes again at the next check.
+    pub(crate) fn keep_kill(&mut self, r: &Option<Result>) {
+        if let Some(Err(e)) = r
+            && e.jump.is_some_and(|j| j.kind == JumpKind::Kill && j.tag == 0)
+        {
+            self.threads.list[self.threads.cur].killed = false;
+            self.thread_send(self.threads.cur, Value::TRUE);
+        }
+    }
+
     /// An interrupt for `t` (an exception, or true: a kill), which looks at it as soon as it runs.
     fn thread_send(&mut self, t: usize, v: Value) {
         self.threads.list[t].ints.push_back(v);
@@ -532,7 +554,7 @@ impl Vm<'_> {
         self.threads.next_waiter += 1;
         let id = self.threads.next_waiter;
         self.threads.waiting[what as usize] += 1;
-        self.threads.waiters.push(Waiter { id, thread: self.threads.cur, what, on, woken: false, op: None });
+        self.threads.waiters.push(Waiter { id, thread: self.threads.cur, what, on, woken: false, op: None, held: interrupt::held() });
         id
     }
 
@@ -877,6 +899,13 @@ impl Vm<'_> {
             while self.threads.live > 1 {
                 if self.wait_on(On::Join, Value::NIL, Some(Instant::now() + Duration::from_secs(1)), 0).is_err() {
                     continue 'kill;
+                }
+                // (those that an `ensure` made meanwhile)
+                for t in 1..self.threads.list.len() {
+                    let x = &self.threads.list[t];
+                    if x.state != State::Free && !x.killed && x.ints.is_empty() {
+                        self.thread_send(t, Value::TRUE);
+                    }
                 }
             }
         }
@@ -1492,8 +1521,12 @@ fn define_cond(vm: &mut Vm, c: ClassId) {
         }
         let Some(i) = vm.threads.waiters.iter().position(|w| w.what == On::Cond && w.on == c && !w.woken) else { return false };
         vm.mark_woken(i);
-        let t = vm.threads.waiters[i].thread;
-        vm.wake_sleeper(t);
+        // Its own sleep: not one of a handler that runs in the middle of it.
+        let w = &vm.threads.waiters;
+        let own = |k: &usize| w[*k].thread == w[i].thread && w[*k].held == w[i].held && matches!(w[*k].what, On::Sleep | On::Stop) && !w[*k].woken;
+        if let Some(k) = (i + 1..w.len()).find(own) {
+            vm.wake_at(k);
+        }
         true
     }
     vm.def(c, "signal", 0, |vm, a| {

@@ -1506,7 +1506,7 @@ fn integer(vm: &mut Vm) {
 }
 
 /// `Kernel#dup` with the hook `initialize_dup`; `__copy0` (None) installs the singleton class before late.rb calls initialize_clone.
-/// `v.object_id` (a small number: it allocates nothing).
+/// `v.object_id`.
 pub(crate) fn object_id(vm: &mut Vm, v: Value) -> Value {
     vm.new_integer_i128(match v.kind() {
         Kind::Fixnum => 2 * v.as_fixnum() as i128 + 1,

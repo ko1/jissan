@@ -51,7 +51,9 @@ jobs.times.map do
       system(RUBY, gen, s.to_s, out: f)
       cap({}, RUBY, f, "#{out}/#{s}.exp", "#{out}/#{s}.experr")
       want = File.binread("#{out}/#{s}.exp")
-      unless $?.success? && want.include?("\nend ")
+      # (CRuby loses bytes when two Threads read one IO now and then: what must hold is that none is lost)
+    want = want.gsub(/^(shared_io \d+) false$/, '\1 true')
+    unless $?.success? && want.include?("\nend ")
         lock.synchronize { puts "seed #{s}: CRuby itself failed" }
         next
       end

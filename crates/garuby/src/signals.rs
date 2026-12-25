@@ -87,7 +87,11 @@ impl Vm<'_> {
                 interrupt::poke();
             }
         }
-        if self.threads.quiet() { Ok(()) } else { self.thread_ints(blocking) }
+        if self.threads.quiet() {
+            self.threads.forget_tick();
+            return Ok(());
+        }
+        self.thread_ints(blocking)
     }
 
     /// `run` while an interrupt is pending: the frame on top returns, and then the handlers run, as after
