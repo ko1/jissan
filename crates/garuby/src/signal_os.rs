@@ -3,7 +3,7 @@
 
 use crate::handover::{Handover, Place};
 use crate::interrupt::Words;
-use std::ffi::c_int;
+use std::ffi::{c_int, c_long};
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering::Relaxed};
 
 #[repr(C)]
@@ -24,11 +24,8 @@ unsafe extern "C" {
     fn sigaction(signo: c_int, new: *const SigAction, old: *mut SigAction) -> c_int;
     fn pthread_sigmask(how: c_int, set: *const [u64; 16], old: *mut [u64; 16]) -> c_int;
     fn kill(pid: c_int, signo: c_int) -> c_int;
-    fn timer_create(clock: c_int, event: *const SigEvent, timer: *mut usize) -> c_int;
-    fn timer_settime(timer: usize, flags: c_int, new: *const [TimeSpec; 2], old: *mut [TimeSpec; 2]) -> c_int;
-    fn gettid() -> c_int;
-    fn tgkill(pid: c_int, tid: c_int, signo: c_int) -> c_int;
-    fn sigtimedwait(set: *const [u64; 16], info: *mut u8, timeout: *const TimeSpec) -> c_int;
+    // (what the timer needs, by number: each function of libc's own is a name that every start looks up, 900 instructions)
+    fn syscall(n: c_long, ...) -> c_long;
     fn ppoll(fds: *mut PollFd, n: u64, timeout: *const TimeSpec, mask: *const [u64; 16]) -> c_int;
 }
 
@@ -224,6 +221,9 @@ struct SigEvent {
     rest: [c_int; 11],
 }
 
+/// timer_create, timer_settime, gettid, tgkill, rt_sigtimedwait.
+const SYS: [c_long; 5] = if cfg!(target_arch = "aarch64") { [107, 110, 178, 131, 137] } else { [222, 223, 186, 234, 128] };
+
 /// The signal of the timer: CRuby keeps it for its own use too (`trap` refuses it).
 const VTALRM: c_int = 26;
 const SA_RESTART: c_int = 0x1000_0000;
@@ -258,25 +258,26 @@ pub fn leave_c() {
 
 /// The timer's thread: hands each firing on to the interpreter's thread `tid`, or leaves it for `leave_c`.
 fn pass_on(tid: c_int) -> ! {
-    let set: [u64; 16] = std::array::from_fn(|i| if i == 0 { 1 << (VTALRM - 1) } else { 0 });
+    // (the kernel's set: 8 bytes)
+    let set = 1u64 << (VTALRM - 1);
     let every = TimeSpec { sec: 0, nsec: crate::watch::EVERY.as_nanos() as i64 };
     let limit = if crate::watch::on() { &raw const every } else { std::ptr::null() };
     let mut watch = crate::watch::Watch::default();
     loop {
         // S13: a set, and a time or none.
-        let fired = unsafe { sigtimedwait(&set, std::ptr::null_mut(), limit) } == VTALRM;
+        let fired = unsafe { syscall(SYS[4], &raw const set, std::ptr::null_mut::<u8>(), limit, size_of_val(&set)) } == VTALRM as c_long;
         if !fired && !(crate::watch::on() && watch.observe(tid, matches!(PLACE.at(), Place::Ruby | Place::InC))) {
             continue;
         }
         if PLACE.fired() {
             // S14: three integers.
-            unsafe { tgkill(std::process::id() as c_int, tid, VTALRM) };
+            unsafe { syscall(SYS[3], std::process::id() as c_long, tid as c_long, VTALRM as c_long) };
         }
     }
 }
 
 /// The timer of the Threads (docs/threads.md 4).
-pub struct Timer(usize);
+pub struct Timer(c_int);
 
 impl Timer {
     /// One that calls `interrupt::tick` on the thread that makes it, but not in C code (`enter_c`): its signal goes to a
@@ -289,12 +290,12 @@ impl Timer {
             return None;
         }
         // S10: no argument.
-        let me = unsafe { gettid() };
+        let me = unsafe { syscall(SYS[2]) } as c_int;
         let (send, get) = std::sync::mpsc::channel();
         let old = set_mask(&[!0; 16]);
         let made = std::thread::Builder::new().name("timer".into()).stack_size(1 << 16).spawn(move || {
             // S10: as above.
-            let _ = send.send(unsafe { gettid() });
+            let _ = send.send(unsafe { syscall(SYS[2]) } as c_int);
             pass_on(me)
         });
         set_mask(&old);
@@ -302,16 +303,16 @@ impl Timer {
         let tid = get.recv().ok()?;
         TIMED.store(true, Relaxed);
         let event = SigEvent { value: 0, signo: VTALRM, notify: SIGEV_THREAD_ID, tid, rest: [0; 11] };
-        let mut id = 0;
-        // S11: structs of libc's layout; the id is written when it is 0.
-        if unsafe { timer_create(MONOTONIC, &event, &mut id) } != 0 { None } else { Some(Timer(id)) }
+        let mut id: c_int = 0;
+        // S11: the kernel's structs; the id is written when it is 0.
+        if unsafe { syscall(SYS[0], MONOTONIC as c_long, &raw const event, &raw mut id) } != 0 { None } else { Some(Timer(id)) }
     }
 
     /// Once, after `time` (zero: never).
     pub fn set(&self, time: std::time::Duration) {
         let new = [TimeSpec { sec: 0, nsec: 0 }, TimeSpec { sec: time.as_secs() as i64, nsec: time.subsec_nanos() as i64 }];
         // S12: a timer that `new` made and nothing deletes.
-        unsafe { timer_settime(self.0, 0, &new, std::ptr::null_mut()) };
+        unsafe { syscall(SYS[1], self.0 as c_long, 0 as c_long, &raw const new, std::ptr::null_mut::<u8>()) };
     }
 }
 
