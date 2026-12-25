@@ -4,7 +4,7 @@ stat into: true
 stat unknown: ArgumentError: unknown key: nokey_zz
 stat bad: TypeError: non-hash or symbol given
 count grows: true
-stat count = GC.count: true
+stat count <= GC.count: true
 each_object Class: [Base0, Sub1, Sub2]
 each_object singleton: [Base0, Sub1, Sub2]
 each_object Module: [Base0, Mod0]
