@@ -7,6 +7,23 @@
 garuby はファイル全体を先にコンパイルするので、未対応の構文が 1 つあるとファイルの
 出力は全部なくなる。行単位の PASS 数は、ほとんど「コンパイルできたファイル」の数で決まる。
 
+## 2026-12-25（io-2: File / Dir / IO と子 process の前後）
+
+mt の全体は gates/io-2-1.txt（比べた file は 3,527、前 = master c682bec（re-1 の前）、後 = io2 の ecdaa40、正解は CRuby master fc64ea34e8）。単位は出力行。
+
+| | PASS 前 → 後 |
+|---|---:|
+| `--jit` 無し | 600,003 → 650,137 |
+| `--jit`（しきい値 30） | 597,788 → 652,017 |
+| `GARUBY_NO_OPT=1` | 600,001 → 652,015 |
+| GC stress と影の表（`GARUBY_CHECK_LOCALS=1`） | 592,367 → 647,670 |
+
+- PASS から FAIL の行は、`long_body_split_1128`（コンパイルが二次だった。直した）、負荷の時間切れ（`cov_branch14_1128`・`cov_fn88`・`garuby_enc_loop`。命令数は前と同じか少ない）、`t48_audit_1220` の 1 行（todo）。
+- GC stress では `sort_merge_paths`・`io_universal_newline_read` も時間切れになる。前者は変数が object を持ち続けるようになり、割り当てごとの GC が見る量が増えた（命令数 1,937 億 → 1 兆 6,083 億。stress でなければ 14.5 億 → 15.1 億）。後者は前はすぐ止まっていた。
+- re-1 を取り込んだ後（6669497、前 = master f570098）は、触った範囲の io・file・dir・process・regexp・string・str・cov・garuby を流して、PASS から FAIL は 0 行（gates/io-2-2.txt・io-2-3.txt）。全体は流し直していない。
+- 前は途中で止まっていた program が先へ進み、`Thread` が無い所（束 6）で止まるようになったものが 5 本ある。
+- ruby/spec（language・core、2,239 file）は基準より良い file が 343、悪い file は 0。基準を上げた。
+
 ## 2026-12-25（re-1: 本物の正規表現の前後）
 
 関門の `mt-plain` ほか（gates/re-1-1.txt、3,522 file、前 = master 66f04e1（encoding・C 拡張の段 1 まで）、後 = d23fdf4、正解は CRuby master fc64ea34e8）。単位は出力行。

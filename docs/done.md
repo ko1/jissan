@@ -12,6 +12,7 @@
 
 ## 2026-12-24 int-1（割り込みの検査、`trap`・Ctrl-C。docs/interrupts.md）
 
+- [x] `[P2][S]` ruby/spec の core/mutex/sleep_spec.rb が 60 秒で終わらず数が取れない（io-2 2026-12-25）。止まっていたのは lock していない `Mutex.new.sleep`（actual: 眠り続ける、expected: ThreadError）。lock を外して眠り、また取り、nil を返す。tests/rb `io_spec_finds`。
 - [x] rails 束 1D の仕上げ（io-2 2026-12-25、docs/io.md）: STDIN / STDOUT / STDERR も同じ `IoData`（読みと書きの buffer）、待つのは blop（user 2026-12-24、koruby / saruby の形。`blop.rs`）、子 process は 1 つの組み立て（`system`・`spawn`・`exec`・backquote・`popen` の redirect と option、`Process.wait` ほか）、`reopen`・`dup`・close の寿命、File / Dir / glob / fnmatch を CRuby の形に、`ARGF`、`Dir.scan`、finalizer。review（rev-io）の A の 9 件・B・D を直した。
 - [x] 変数は object を持ち続ける（io-2 2026-12-25、design.md 6.6 の 6。lead の判断で (f) 案）。
 - [x] `[P1][S]` （io-2 2026-12-25、済み） `RUBY_ENGINE` を `"ruby"` に、`RUBY_DESCRIPTION` に garuby を残す（koruby と同じ、2026-12-24。rails-1d が作業中）。確かめ: `require "active_support"` で concurrent-ruby が `SynchronizedMapBackend` を選ばない。
