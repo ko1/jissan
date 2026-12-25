@@ -16,4 +16,5 @@ end
 Thread.pass until log.include?(:in)
 t.raise "sent"
 t.join
-p log.first(2), log.last, log.count(:in) == log.count(:out), log.include?(:no)
+before = log.take_while { |x| x != "sent" }   # (a finalizer left over may run after it)
+p log.first(2), log.include?("sent"), before.count(:in) == before.count(:out), log.include?(:no)
