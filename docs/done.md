@@ -6,6 +6,12 @@
 
 `docs/todo.md` の整理で、済みの項目をここへ移す（文面は変えない。元の節見出しの下に、新しい順）。
 
+## 2026-12-25 cext-3（C 拡張、段 3 の (a)(c)。docs/cext.md 8.5）
+
+- [x] rails 束 4c のうち etc・zlib・io/console・io/nonblock・nokogiri が、ソースのまま動く。残りは socket。
+- [x] `[P2][S]` 要旨: C 拡張と新しい IO のつなぎ（cext-3 12-25、io2 が master に入ってから。docs/cext.md 9.1）: 端末の `VMIN` 0・`VTIME` の読みが時間切れで戻らない（`$stdin.getch(min: 0, time: 0.2)` が actual 待ち続ける・expected nil）、`rb_io_read_pending`、`rb_io_t` の mode、`known-diff.txt` の io2 待ちの行
+  - 直し: cext-3。`io_fill` が端末の VMIN / VTIME を見る。`rb_io_t` の mode と path、先読みの残り、待ちは本物の IO から。
+
 ## 2026-12-24 cext-1（C 拡張の互換層、段 1。docs/cext.md）
 
 - [x] rails 束 4 の段 2: sqlite3・bigdecimal・digest・psych・date・openssl・erb/escape・cgi/escape が、ソースのまま動く。残り（`Date.parse` の後読み = 束 3、本物の socket = 4c）は todo の束 3・4c。

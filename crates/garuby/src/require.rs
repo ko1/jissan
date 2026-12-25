@@ -214,6 +214,10 @@ fn find(vm: &Vm, name: &str, base: Option<PathBuf>) -> Result<Found> {
     }));
     if base.is_none() {
         let stem = name.strip_suffix(".rb").unwrap_or(name);
+        // (io/nonblock: garuby's own only where the extension was not built)
+        if stem == "io/nonblock" && let Some(f) = find_ext(vm, stem, &base, &features) {
+            return Ok(f);
+        }
         if let Some(&(_, src)) = EMBEDDED.iter().find(|e| e.0 == stem) {
             let feature = embedded_feature(stem);
             return Ok(if loaded(&features, &feature) { Found::Loaded } else { Found::Embedded(src, feature) });

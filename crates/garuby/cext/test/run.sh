@@ -125,6 +125,55 @@ else
   fail "a stage 2 extension does not build: $(grep -m1 error "$out/build-ext2.txt")"
 fi
 
+# etc, io/nonblock, io/console (also with a terminal, by script(1)), zlib, and nokogiri where a gem and the sources of its libraries are
+# (stage3/; racc as the gem has it for CRuby: its messages are not those of its Ruby version).  What they write to stderr is not compared: zlib's warnings of what a collection finds open.
+three="etc nonblock console zlib"
+if "$here/../build-ext.sh" "$out/ext3" racc etc io-nonblock io-console zlib > "$out/build-ext3.txt" 2>&1; then
+  ng=${NOKOGIRI_GEM:-$(ls -d "$HOME"/.rbenv/versions/*/lib/ruby/gems/*/gems/nokogiri-[0-9]* 2> /dev/null | awk -F/ '{print $NF "\t" $0}' | sort -V | tail -1 | cut -f2)}
+  export NOKOGIRI_GEM=$ng NOKOGIRI_PORTS=${NOKOGIRI_PORTS:-$out/nokogiri-ports}
+  if [ -z "$ng" ] || ! "$here/../build-nokogiri-ports.sh" "$NOKOGIRI_PORTS" > "$out/build-ports.txt" 2>&1; then echo "cext: no nokogiri gem, or not the sources of its libraries, to build from"
+  elif "$here/../build-ext.sh" "$out/ext3" nokogiri > "$out/build-nokogiri.txt" 2>&1 && RUBY=$ruby "$here/../build-ext.sh" "$out/cruby3" nokogiri >> "$out/build-nokogiri.txt" 2>&1; then three="$three nokogiri"
+  else fail "nokogiri does not build: $(grep -m1 error "$out/build-nokogiri.txt")"; fi
+  export RACC_LIB=${RACC_LIB:-}
+  # one NAME OUTFILE COMMAND...: without a terminal of its own
+  one() { local o=$2; case $1 in tty) shift 2; TTY=1 cap "${LIMIT:-300}" setsid -w script -qec "$(printf '%q ' "$@")" /dev/null > "$o" 2> "$o.err" < /dev/null ;; *) shift 2; cap "${LIMIT:-300}" setsid -w "$@" > "$o" 2> "$o.err" < /dev/null ;; esac; }
+  command -v script > /dev/null && three="$three tty" || echo "cext: no script(1): io/console is not tried with a terminal"
+  src3() { case $1 in tty) echo "$here/stage3/console.rb" ;; *) echo "$here/stage3/$1.rb" ;; esac; }
+  for t in $three; do one $t "$out/$t.cruby" "$ruby" -I "$out/cruby3" -I "$ng/lib" -I "$RACC_LIB" "$(src3 $t)" || fail "stage3 $t stops under CRuby"; done
+  ext3() {
+    local n=$1 t d; shift
+    for t in $three; do
+      one $t "$out/$t.$n" env GARUBY_GC_QUIET=1 GARUBY_EXTDIR="$out/ext3" "$@" "$g" -I "$ng/lib" -I "$RACC_LIB" "$(src3 $t)" || fail "stage3 $t $n: exit $?: $(tail -1 "$out/$t.$n.err" | cut -c1-200)"
+      d=$(diff "$out/$t.cruby" "$out/$t.$n" | grep '^[<>]' | cut -c3- | names | sed "s/^/$t /" | LC_ALL=C comm -13 <(grep -v '^#' "$here/known-diff.txt" | names) -)
+      [ -z "$d" ] || fail "stage3 $n differs in: $(echo $d)"
+    done
+    echo "cext stage3 $n: $(for t in $three; do cat "$out/$t.$n"; done | wc -l) lines of $three"
+  }
+  ext3 plain
+  ext3 jit GARUBY_JIT=1 GARUBY_JIT_THRESHOLD=1
+  ext3 small-poison GARUBY_GC_THRESHOLD_MIN=4096 GARUBY_GC_POISON=1
+  ext3 stress-ranges GARUBY_GC_STRESS=17 GARUBY_GC_BACKING=fresh-ranges
+  # io/console that reads, where IO can: the terminal is fed what console_input.rb asks for
+  feed() { sleep 1; for x in 'xy' 'word\n' 's3cret\n' 'l1\n' 'l2\n' 'pqr\n' '\033[5;7R' '\033[1;2R' 'pw2\n'; do printf "$x"; sleep 0.4; done; sleep 2; }
+  if [ "$("$g" -e 'print $stdin.respond_to?(:getc) && $stdin.respond_to?(:wait_readable)')" = true ] && command -v script > /dev/null; then
+    rm -f "$out/input.cruby" "$out/input.plain"
+    feed | cap 60 script -qec "env OUT=$out/input.cruby $ruby $here/stage3/console_input.rb" /dev/null > "$out/input.cruby.tty" 2>&1
+    feed | cap 60 script -qec "env OUT=$out/input.plain GARUBY_EXTDIR=$out/ext3 $g $here/stage3/console_input.rb" /dev/null > "$out/input.plain.tty" 2>&1
+    [ "$(tail -1 "$out/input.cruby")$(tail -1 "$out/input.plain")" = donedone ] || fail "stage3 console_input stops: $(tail -1 "$out/input.plain.tty" | cut -c1-200)"
+    d=$(diff "$out/input.cruby" "$out/input.plain" | grep '^[<>]' | cut -c3- | names | sed "s/^/input /" | LC_ALL=C comm -13 <(grep -v '^#' "$here/known-diff.txt" | names) -)
+    [ -z "$d" ] || fail "stage3 console_input differs in: $(echo $d)"
+    echo "cext stage3 input: $(wc -l < "$out/input.plain") lines"
+  else echo "cext: io/console is not tried with input (no IO#getc yet, or no script(1))"; fi
+  case " $three " in *" nokogiri "*) n=1 ;; *) n= ;; esac
+  one memory "$out/memory" env NOKOGIRI="$n" GARUBY_GC_QUIET=1 GARUBY_EXTDIR="$out/ext3" "$g" -I "$ng/lib" -I "$RACC_LIB" "$here/stage3/memory.rb"
+  [ "$(tail -1 "$out/memory")" = done ] || fail "stage3 memory: stopped: $(tail -1 "$out/memory.err" | cut -c1-200)"
+  d=$(grep -vE ': ok$|^done$' "$out/memory"); [ -z "$d" ] || fail "stage3 memory: $(echo $d)"
+  echo "cext stage3 memory: $(grep -c ': ok$' "$out/memory") kinds"
+  [ -z "${CHECKING:-}" ] || ext3 calls DROP=100 GARUBY_GC_STRESS=101 GARUBY_GC_STRESS_CALLS=1 GARUBY_GC_BACKING=fresh-ranges
+else
+  fail "a stage 3 extension does not build: $(grep -m1 error "$out/build-ext3.txt")"
+fi
+
 # CRuby's own .so is no extension of garuby: not by its name, and not when it is misnamed
 mkdir -p "$out/misnamed" && cp "$out/cruby/cext_api_test.so" "$out/misnamed/cext_api_test.garuby.so"
 for d in cruby misnamed; do

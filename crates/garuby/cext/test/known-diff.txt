@@ -1,5 +1,4 @@
 # Lines of api_test.rb whose difference from CRuby is garuby's own lack, not the layer's (label: why).
-types: File.open (rails-1d)
 enc_chars_euc: String#encode to EUC-JP
 enc_chars_sjis: String#encode to Shift_JIS
 enc_conv: String#encode to EUC-JP
@@ -105,6 +104,14 @@ adv5 sub rb_str_encode(s,rb_enc_from_encoding(rb_utf8_encoding()),0,Qnil): a met
 adv5 sub rb_str_resurrect(s): a method of the program that one of the two does not call
 adv5 sub rb_str_split(s,"b"): a method of the program that one of the two does not call
 adv5 sub rb_str_to_interned_str(s): a method of the program that one of the two does not call
-date parse: look-behind in a Regexp (bundle 3)
-date _parse: look-behind in a Regexp (bundle 3)
-date many: look-behind in a Regexp (bundle 3)
+# stage 3
+console str_getch: StringIO has no "generic_readable" (docs/todo.md)
+console str_getpass: StringIO has no "generic_readable" (docs/todo.md)
+tty str_getch: StringIO has no "generic_readable" (docs/todo.md)
+tty str_getpass: StringIO has no "generic_readable" (docs/todo.md)
+zlib reader_euc: String#encode from EUC-JP (NotImplementedError)
+zlib again_16_half: what is left of a broken pair is not read again (docs/cext.md 7)
+zlib again_16_half_read: the words name UTF-16BE, not UTF-16 (docs/cext.md 7)
+zlib again_16_lone_low: the words name UTF-16LE (docs/cext.md 7)
+zlib again_32_big: the words name UTF-32BE (docs/cext.md 7)
+zlib again_16_replace: UTF-16 without a mark raises, also with invalid: :replace (docs/cext.md 7)

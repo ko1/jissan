@@ -288,6 +288,25 @@ pub(crate) fn class_named(vm: &Vm, name: &str) -> ClassId {
     }
 }
 
+/// VTIME of the terminal `fd`, if it is raw with a VMIN of 0.
+fn raw_time(fd: i32) -> Option<Duration> {
+    const TCGETS: u64 = 0x5401;
+    // struct termios: four u32 (the last: c_lflag, ICANON 2), c_line, c_cc (VTIME 5, VMIN 6)
+    let mut t = [0u8; 256];
+    sys::user_ioctl(fd, TCGETS, &mut t).ok()?;
+    (t[12] & 2 == 0 && t[17 + 6] == 0).then(|| Duration::from_millis(100 * t[17 + 5] as u64))
+}
+
+/// `struct rb_io_t` for C extensions: 0 the descriptor (-1: none), 1 the mode (FMODE_*), 2 how much was read ahead.
+pub(crate) fn for_c(vm: &Vm, v: Value, what: i32) -> Option<i64> {
+    let d = vm.heap.external::<IoData>(v)?;
+    Some(match what {
+        0 => if d.is(INITED) && !d.is(CLOSED) { d.fd as i64 } else { -1 },
+        1 => [(READABLE, 1), (WRITABLE, 2), (BINMODE, 4), (SYNC, 8), (TTY, 0x10), (APPEND, 0x40)].iter().filter(|m| d.is(m.0)).map(|m| m.1).sum::<i64>() | if d.wfd >= 0 { 0x20 } else { 0 } | if d.is(AUTOCLOSE) { 0 } else { 0x10000 },
+        _ => d.waiting() as i64,
+    })
+}
+
 /// The data of `v`; an IOError if it is not initialized (`IO.allocate`), closed, or not for `need` (0, `READABLE`, `WRITABLE`).
 pub(crate) fn open_io<'a>(vm: &'a mut Vm, v: Value, need: u32) -> Result<&'a mut IoData> {
     let Some(d) = vm.heap.external::<IoData>(v) else {
@@ -371,6 +390,10 @@ impl Vm<'_> {
                 d.rpos = 0;
             }
             let (fd, ask, deadline) = (d.fd, d.is(ASK), d.timeout.map(|t| Instant::now() + t));
+            // A raw terminal with VMIN 0 says itself how long to wait: then there is nothing (read(2) gives 0).
+            let ends = if d.is(TTY) { raw_time(fd).map(|t| Instant::now() + t) } else { None };
+            let by_itself = ends.is_some_and(|e| deadline.is_none_or(|d| e <= d));
+            let deadline = if by_itself { ends } else { deadline };
             if d.rbuf.try_reserve_exact(n).is_err() {
                 return no_memory(self);
             }
@@ -386,6 +409,7 @@ impl Vm<'_> {
             match r {
                 Ok(k) => return Ok(k),
                 Err(sys::EINTR) => self.io_ints(s, top)?,
+                Err(ETIMEDOUT) if by_itself => return Ok(0),
                 Err(ETIMEDOUT) => return self.io_timed_out(top),
                 Err(e) if func == "io_fillbuf" => {
                     let detail = [format!("fd:{fd} ").as_bytes(), d.path.as_deref().unwrap_or(b"")].concat();
