@@ -71,10 +71,10 @@
 ## インタプリタ
 
 - [ ] **呼び出しの重い形を軽くする（束 call-1 の残り、opus 1 本）**: 53 種の操作の命令数を CRuby・YJIT と並べた表（trials/2026-12-25-garuby-callkinds、826f879 と、その下の `after-call1.tsv`。loop の分を含む、garuby / `--jit` / CRuby / YJIT）。負けの大きいもの:
-  - `m(...)`・`*rest, **opts, &blk` の引き渡し 10,453 / 9,709 / 1,028 / 706。空の `**` の Hash を作らない、`...` を frame の間で Array と Hash にせずに渡す（docs/keywords.md の列の仕組みに載せられるか）
   - `super` 1,315 / 1,103 / 774 / 137: inline cache が無い（`find_super` が毎回祖先を並べる）。class の本体・module が 2 度入る形・block の中の `super`・refinement の無効化が要る（docs/refinements.md）
   - Hash literal 2,915 / 2,823 / 167 / 45（YJIT では値を使わないので消えている可能性がある）、`h[:sym]` 1,226 / 1,140 / 378 / 156、`Thread.current[:x]` 1,876 / 1,566 / 667 / 162: 割り当てと探索のどこが重いかを perf で
   - block literal を渡す、省略できる引数やキーワードのある method は、機械語から native に呼ばない（`bind_site` は block の無い呼び出しだけ）。`**rest` のある method も
+  - 引き渡しの残り（docs/keywords.md 6。`f(...)` に位置引数 1 つで約 2,130 命令、CRuby 約 1,000。キーワード 1 つも渡すと約 5,700 と 1,250）: `*rest` の Array と、キーワードを Hash に集める所。`...` の間で名前のまま渡す形はまだ
   - 条件は docs/current_goals.md「特定のベンチマークだけに合わせた調整はしない」。前後の表と、別に書かれたプログラムでの効きを出す
 - [ ] `[P3][S]` 要旨: 初めて使うときに読む組み込みの表（docs/lazy-core.md）に、Rational・Complex・encoding の stub と File・Dir・Time・IO・Encoding・ENV の `method_missing` を移す。stub は alias すると stub の写しになり、`respond_to?` は file を読む。
 - [ ] `[P3][S]` 要旨: Ruby で書いた組み込みの中で上がる変換の TypeError が `<internal:…>` の行と補助の method を指す（call-1 の review 12-25、c682bec から）。`[1].each_slice("a") { }` の backtrace の先頭が actual `<internal:prelude>:299:in 'Kernel#__conv'`、expected `x.rb:1:in 'Enumerable#each_slice'`。引数の数の誤りは `Vm::leave_unentered` が呼ぶ側の行に直している。同じことを `fill_backtrace`（先頭から続く内部の frame を 1 つにまとめる）でできるか見る。
@@ -82,8 +82,7 @@
 - [ ] `[P2][S]` 要旨: `Array#flatten` が `method_missing` で答える `to_ary` を聞かない（c682bec から、12-25）。`class Q; def respond_to_missing?(m, a) = m == :to_ary; def method_missing(m, *) = m == :to_ary ? [7, 8] : super; end; p [Q.new].flatten.size` は actual 1、expected 2。array.rs の `has_to_ary`（`to_ary_defined` と `lookup` だけを見る）。`Array#join` の `to_str`・`to_ary` も同じ形の探し方なので一緒に確かめる。
 - [ ] `[P2][M]` 要旨: call-1 の review（12-25）で見つかった前からの違い。再現は trials `2026-12-22-garuby-jit-teams/handoff/rev-call/break/repro/`（CRuby と並べて流す）。
   - `N.prepend(M)` を、N が include された後でする（r7）: 後から足した module が 2 か所目に入らない
-  - `prepend` した class の `remove_method` / `undef_method` の後の message と NameError（r10）
-  - `compare_by_identity` の Hash を `f(**h)` で渡すと、`**o` の Hash に印が無い（r5。actual false / expected true。`f(**h, a: 1)` は CRuby でも false）
+  - `prepend` した class の `remove_method` で無い method を消すときの message（r10。actual `method 'm' not defined in F`、expected `... in #<F:0x…>`。CRuby が内部の class を見せている）
   - 組み込みの literal の比較（`[q].include?(3)`）の backtrace に `Array#include?` の行が余分に出る（r11。CRuby は `opt_newarray_send`）
   - 無名 module の method の backtrace の label（r12。actual `#m`）、文字列でない `inspect` の `p`（r12）、`Integer#eql?` の持ち主
   - refinement を後から足した class の `instance_variables` など、`define` と `prepend` の順（r9）

@@ -95,6 +95,28 @@ pub fn intern(name: &str) -> Sym {
 /// The Symbol of that name, if there is one.
 pub fn find_sym(name: &str) -> Option<Sym> { SYMS.lock().unwrap().ids.get(name).map(|&i| Sym(i)) }
 
+/// Which of the arguments of a send is an Array of arguments.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Splat {
+    No,
+    /// The first is an Array of all the arguments; a second one (`f(x, *a)` before `Tail`, `yield`) is the Array at the
+    /// end of it, whose last element may be keywords (docs/ruby2_keywords.md).
+    Whole,
+    /// The values of the first ones, then an Array of the others (or nil), then with `Keywords::Hash` the Hash (or nil)
+    /// of the keywords (docs/keywords.md 6).  The Hash may be one that the program has.
+    Tail,
+    /// `Tail`, the Hash made for this call.
+    TailOwn,
+}
+
+impl Splat {
+    #[inline]
+    pub fn any(self) -> bool { self != Splat::No }
+    #[inline]
+    pub fn tail(self) -> bool { matches!(self, Splat::Tail | Splat::TailOwn) }
+    fn mark(self) -> &'static str { match self { Splat::No => "", Splat::Whole => "*", Splat::Tail => "..*", Splat::TailOwn => "..*own " } }
+}
+
 /// The keyword arguments of a call (`Insn::Send`, `Insn::Super`; docs/keywords.md).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Keywords {
@@ -405,17 +427,19 @@ pub enum Insn {
     /// the source is a bare name, which could have been a local variable (a missing method is a
     /// NameError).  `fcall`: without a receiver or with `self`, the call may call a private
     /// method.  `block` is the function of a block literal.
-    /// `splat`: the argument is an Array whose elements are the arguments (`f(*a)`); a second one
-    /// (`f(x, *a)`) is the Array at the end of it, whose last element may be keywords
-    /// (docs/ruby2_keywords.md).
+    /// `splat`: which of the arguments is an Array of arguments (`Splat`).
     /// `kw`: the keyword arguments among the arguments (`Keywords`).
     /// `refined`: the method is looked up with the refinements of the lexical scope, and the
     /// inline cache is never filled (docs/refinements.md).
-    Send { dst: Value, recv: Value, mid: Sym, args: ArgList, cache: u32, vcall: bool, fcall: bool, block: BlockArg, splat: bool, kw: Keywords, refined: bool },
+    Send { dst: Value, recv: Value, mid: Sym, args: ArgList, cache: u32, vcall: bool, fcall: bool, block: BlockArg, splat: Splat, kw: Keywords, refined: bool },
     /// A new Array of the values in the list.
     NewArray(Value, ArgList),
     /// `*v` in a list: a new Array of the elements of `v` (an Array), `[]` for nil, else `[v]`.
-    SplatArray(Value, Value),
+    /// `true`: only the send of it reads it, and nothing between them can change `v`: an Array itself, not copied.
+    SplatArray(Value, Value, bool),
+    /// `**v` alone, handed on as the keywords of a send (`Splat::Tail`): a Hash or nil itself, else its `to_hash`.
+    /// `true`: what is evaluated after it may change `v`, a new Hash of its pairs.
+    SplatHash(Value, Value, bool),
     /// A new Array of the elements of two Arrays.
     ConcatArray(Value, Value, Value),
     /// The right side of a multiple assignment: `v` if it is an Array, else its `to_ary` (an Array),
@@ -508,7 +532,7 @@ pub enum Insn {
     /// `dst = super(args...) { block }`: the method of the same name after the current one's
     /// owner, on `self`.  Without a block literal it passes the method's block.  `cache` is the
     /// index of its call site, as for `Send`; `splat` and `kw` as `Send`'s.
-    Super { dst: Value, args: ArgList, cache: u32, block: BlockArg, splat: bool, kw: Keywords },
+    Super { dst: Value, args: ArgList, cache: u32, block: BlockArg, splat: Splat, kw: Keywords },
     /// The value of the constant `name` (NameError if there is none).
     /// A constant by its name alone: the lexical scopes, then the ancestors of the innermost.
     GetConstant(Value, Sym),
@@ -551,7 +575,7 @@ impl Inst for Insn {
             InvokeBlock(d, ..) | BlockGiven { dst: d, .. } | Size { dst: d, .. } | Defined { dst: d, .. } | GetLocal(d, ..) | ArgumentMissing(d, _) | Super { dst: d, .. } | CheckMatch { dst: d, .. } => Some(d),
             NewEnv(d, ..) | OuterEnv(d) | BlockProc(d) | NewLambda(d, ..) => Some(d),
             NewString(d, _) | ConcatStrings(d, ..) | ToS(d, _) | ToSRefined(d, _) | Intern(d, _) | GetInstanceVariable(d, _) | GetClassVariable(d, _) => Some(d),
-            NewArray(d, _) | SplatArray(d, _) | ConcatArray(d, ..) | ToArray(d, _) | ArrayElement(d, ..) | ArrayRest(d, ..) | ArrayPost(d, ..) | NewRange { dst: d, .. } | NewHash(d, _) => Some(d),
+            NewArray(d, _) | SplatArray(d, ..) | SplatHash(d, ..) | ConcatArray(d, ..) | ToArray(d, _) | ArrayElement(d, ..) | ArrayRest(d, ..) | ArrayPost(d, ..) | NewRange { dst: d, .. } | NewHash(d, _) => Some(d),
             Aset { .. } | DefineMethod { .. } | DefineSingletonMethod { .. } | SetMethodAlias(..) | UndefMethod(_) | SetConstant(..) | SetConstantIn(..) | SetGlobal(..) | Raise(_) | SetLocal(..) | Break(_) | NonlocalReturn(_) | SetInstanceVariable(..) | SetClassVariable(..) | CheckInts(_) => None,
         }
     }
@@ -562,7 +586,7 @@ impl Inst for Insn {
             InvokeBlock(d, ..) | BlockGiven { dst: d, .. } | Size { dst: d, .. } | Defined { dst: d, .. } | GetLocal(d, ..) | ArgumentMissing(d, _) | Super { dst: d, .. } | CheckMatch { dst: d, .. } => Some(d),
             NewEnv(d, ..) | OuterEnv(d) | BlockProc(d) | NewLambda(d, ..) => Some(d),
             NewString(d, _) | ConcatStrings(d, ..) | ToS(d, _) | ToSRefined(d, _) | Intern(d, _) | GetInstanceVariable(d, _) | GetClassVariable(d, _) => Some(d),
-            NewArray(d, _) | SplatArray(d, _) | ConcatArray(d, ..) | ToArray(d, _) | ArrayElement(d, ..) | ArrayRest(d, ..) | ArrayPost(d, ..) | NewRange { dst: d, .. } | NewHash(d, _) => Some(d),
+            NewArray(d, _) | SplatArray(d, ..) | SplatHash(d, ..) | ConcatArray(d, ..) | ToArray(d, _) | ArrayElement(d, ..) | ArrayRest(d, ..) | ArrayPost(d, ..) | NewRange { dst: d, .. } | NewHash(d, _) => Some(d),
             Aset { .. } | DefineMethod { .. } | DefineSingletonMethod { .. } | SetMethodAlias(..) | UndefMethod(_) | SetConstant(..) | SetConstantIn(..) | SetGlobal(..) | Raise(_) | SetLocal(..) | Break(_) | NonlocalReturn(_) | SetInstanceVariable(..) | SetClassVariable(..) | CheckInts(_) => None,
         }
     }
@@ -606,7 +630,7 @@ impl Inst for Insn {
             }
             Not { recv: v, .. } | BlockGiven { recv: v, .. } | Size { recv: v, .. } | Defined { recv: v, .. } | DefineSingletonMethod { obj: v, .. } | SetConstant(_, v) | SetGlobal(_, v) | Raise(v) | UndefMethod(v) => f(v),
             Break(v) | NonlocalReturn(v) | ArgumentMissing(_, v) | ToS(_, v) | ToSRefined(_, v) | Intern(_, v) | SetInstanceVariable(_, v) | SetClassVariable(_, v) => f(v),
-            SplatArray(_, v) | ToArray(_, v) | ArrayElement(_, v, _) | ArrayRest(_, v, ..) | ArrayPost(_, v, ..) => f(v),
+            SplatArray(_, v, _) | SplatHash(_, v, _) | ToArray(_, v) | ArrayElement(_, v, _) | ArrayRest(_, v, ..) | ArrayPost(_, v, ..) => f(v),
             Lit(..) | DefineMethod { .. } | SetMethodAlias(..) | GetConstant(..) | GetGlobal(..) | GetRegexp(..) | GetSpecial(..) | InvokeBlock(..) | Super { .. } | OuterEnv(_) | BlockProc(_) | CheckInts(_) => {}
             NewString(..) | ConcatStrings(..) | GetInstanceVariable(..) | GetClassVariable(..) | NewArray(..) | NewHash(..) => {}
         }
@@ -631,7 +655,7 @@ impl Inst for Insn {
             Aset { recv, idx, val, fcall, .. } => write!(f, "opt_aset {recv}, {idx}, {val}{}", if fcall { " fcall" } else { "" }),
             Not { dst, recv, fcall, .. } => write!(f, "{dst} = opt_not {recv}{}", if fcall { " fcall" } else { "" }),
             Send { dst, recv, mid, args, vcall, fcall, block, splat, kw, refined, .. } => {
-                write!(f, "{dst} = send :{}, {recv}, {}{:?}{}", mid.name(), if splat { "*" } else { "" }, args.get(pool), kw)?;
+                write!(f, "{dst} = send :{}, {recv}, {}{:?}{}", mid.name(), splat.mark(), args.get(pool), kw)?;
                 print_block(f, block)?;
                 if refined {
                     f.write_str(" refined")?;
@@ -660,7 +684,8 @@ impl Inst for Insn {
             NewString(d, i) => write!(f, "{d} = new_string string{}{}", i & !FROZEN_STRING, if i & FROZEN_STRING != 0 { " frozen" } else { "" }),
             NewArray(d, args) => write!(f, "{d} = new_array {:?}", args.get(pool)),
             NewHash(d, args) => write!(f, "{d} = new_hash {:?}", args.get(pool)),
-            SplatArray(d, v) => write!(f, "{d} = splat_array {v}"),
+            SplatArray(d, v, shared) => write!(f, "{d} = splat_array {v}{}", if shared { " (not copied)" } else { "" }),
+            SplatHash(d, v, copy) => write!(f, "{d} = splat_hash {v}{}", if copy { " (copied)" } else { "" }),
             ConcatArray(d, a, b) => write!(f, "{d} = concat_array {a}, {b}"),
             ToArray(d, v) => write!(f, "{d} = to_array {v}"),
             ArrayElement(d, v, i) => write!(f, "{d} = array_element {v}, {i}"),
@@ -683,7 +708,7 @@ impl Inst for Insn {
                 write!(f, "{dst} = define_{} :{}, {superclass}, func{}", if module { "module" } else { "class" }, name.name(), body.0)
             }
             Super { dst, args, block, splat, kw, .. } => {
-                write!(f, "{dst} = super {}{:?}{}", if splat { "*" } else { "" }, args.get(pool), kw)?;
+                write!(f, "{dst} = super {}{:?}{}", splat.mark(), args.get(pool), kw)?;
                 print_block(f, block)
             }
             GetConstant(d, name) => write!(f, "{d} = get_constant :{}", name.name()),

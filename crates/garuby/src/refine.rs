@@ -545,7 +545,7 @@ impl<'p> Vm<'p> {
         self.reserve(top + 1 + args.len())?;
         self.ec.regs[top] = recv;
         self.ec.regs[top + 1..top + 1 + args.len()].copy_from_slice(args);
-        let to = Args { at: top, argc: args.len(), blk: a.blk, kw: a.kw };
+        let to = Args { at: top, argc: args.len(), blk: a.blk, kw: a.kw, own: false };
         match d.entry {
             Method::Proc(i, owner, mid) => self.invoke_bmethod_as(i, owner, mid, to, holder),
             Method::Func(id, owner, mid, cref) => {

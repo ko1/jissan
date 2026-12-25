@@ -535,7 +535,7 @@ impl<'p> Vm<'p> {
                 self.ec.regs[top + 1 + i] = self.ec.regs[base + a.index()];
             }
             self.ec.regs[top] = r;
-            let a = Args { at: top, argc: args.len(), blk: NO_BLOCK, kw: false };
+            let a = Args { at: top, argc: args.len(), blk: NO_BLOCK, kw: false, own: false };
             #[cfg(any(debug_assertions, feature = "gc_check"))]
             self.gc_point_regs(a.at, a.top());
             let v = self.invoke_builtin(f, arity, owner, mid, a)?;
@@ -1558,7 +1558,7 @@ impl<'p> Vm<'p> {
                 // call of a builtin: `send_builtin`.
                 if c.fast == SEND_SYMBOL {
                     let s = &self.sites[site as usize];
-                    sym_sends.insert(site, (s.splat, s.args.start, s.args.len));
+                    sym_sends.insert(site, (s.splat.any(), s.args.start, s.args.len));
                 } else {
                     builtins.insert(site);
                     if let Some(l) = self.jit_leaf(site, &c) {
@@ -1674,7 +1674,7 @@ impl<'p> Vm<'p> {
         use crate::jit::kassan::{Arith, Unary};
         let st = self.sites[site as usize];
         let Method::Builtin(_, _, owner, name) = c.method else { return None };
-        if c.fast != 1 || owner != c.class || name != st.mid || !matches!(st.block, SiteBlock::None) || st.splat || st.kw.any() {
+        if c.fast != 1 || owner != c.class || name != st.mid || !matches!(st.block, SiteBlock::None) || st.splat.any() || st.kw.any() {
             return None;
         }
         let nargs = st.args.get(&code.pool).len();

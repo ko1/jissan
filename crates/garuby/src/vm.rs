@@ -30,7 +30,7 @@ use crate::compile::{CompileState, FuncInfo, Unit};
 use crate::enc::{CR_ASCII, CR_UNKNOWN, CR_VALID, Enc, Str, Tag};
 use crate::shape::{ShapeId, Shapes};
 use crate::heap::{ArrayBuf, BindingData, ClassRefs, Config as HeapConfig, ExceptionData, External, Heap, Jump, JumpKind, Kind as HeapKind, MethodData, Pending, Place, ProcData, StrBuf};
-use crate::insn::{BLOCK_GIVEN, Keywords, METHOD_ADDED, METHOD_UNDEFINED, BinaryOp, CheckMatchType, DefinedType, FuncId, NOT, Sym, intern};
+use crate::insn::{BLOCK_GIVEN, Keywords, METHOD_ADDED, METHOD_UNDEFINED, BinaryOp, CheckMatchType, DefinedType, FuncId, NOT, Splat, Sym, intern};
 use crate::value::{BUILTIN_CLASSES, BUILTIN_MODULES, ClassId, Kind, Value};
 use std::collections::HashMap;
 use std::io::Write;
@@ -367,6 +367,8 @@ pub struct Args {
     pub blk: Blk,
     /// The last argument is the Hash of keyword arguments of the call (`f(a, k: 1)`).
     pub kw: bool,
+    /// That Hash was made for this call: a method may keep it as its `**opts`.
+    pub own: bool,
 }
 
 impl Args {
@@ -1397,7 +1399,7 @@ impl<'p> Vm<'p> {
     /// Runs `f` with `x` as the argument of a call of one argument whose registers are after
     /// `a`'s: for what converts an argument, on a value from elsewhere.  A root, as any.
     pub(crate) fn with_item<R>(&mut self, a: &Args, x: Value, f: impl FnOnce(&mut Vm, &Args) -> Result<R>) -> Result<R> {
-        let item = Args { at: a.top(), argc: 1, blk: NO_BLOCK, kw: false };
+        let item = Args { at: a.top(), argc: 1, blk: NO_BLOCK, kw: false, own: false };
         self.reserve(item.top())?;
         self.ec.regs[item.at] = Value::NIL;
         self.ec.regs[item.at + 1] = x;
@@ -2847,7 +2849,7 @@ impl<'p> Vm<'p> {
     pub(crate) fn set_visibility(&mut self, c: ClassId, mid: Sym, vis: Visibility, top: usize) -> Result<()> {
         let is_module = self.classes[c.0 as usize].is_module;
         self.settle(c, mid, top)?;
-        let Some((_, old, _)) = self.lookup_from(c, mid) else {
+        let Some(old) = self.lookup_origin(c, mid) else {
             let what = if is_module { "module" } else { "class" };
             return err(ClassId::NAME_ERROR, format!("undefined method '{}' for {what} '{}'", mid.name(), self.class_label(c)));
         };
@@ -2863,6 +2865,24 @@ impl<'p> Vm<'p> {
             self.method_added(c, mid, top)?;
         }
         Ok(())
+    }
+
+    /// The visibility of the method `private :mid` in `c` is about: not one of the modules prepended to `c` (CRuby's
+    /// rb_export_method looks from the origin).
+    fn lookup_origin(&self, c: ClassId, mid: Sym) -> Option<Visibility> {
+        let k = &self.classes[c.0 as usize];
+        if k.prepends.is_empty() || self.refined_class(c).is_some() {
+            return self.lookup_from(c, mid).map(|e| e.1);
+        }
+        for &m in std::iter::once(&c).chain(&k.includes) {
+            match self.entry_at(m, mid) {
+                None => {}
+                Some(Method::Undef) => return None,
+                Some(e) => return Some(self.entry_visibility(m, mid, e)),
+            }
+        }
+        let above = if k.is_module { Some(ClassId::OBJECT) } else { k.superclass };
+        above.and_then(|s| self.lookup_entry(s, mid)).map(|e| e.1)
     }
 
     fn put_visibility(&mut self, c: ClassId, mid: Sym, vis: Visibility) {
@@ -2910,14 +2930,14 @@ impl<'p> Vm<'p> {
             Method::Lazy(_) => return m,
             Method::Func(id, ..) => {
                 let callee = &self.codes[id.0 as usize];
-                let simple = callee.simple && callee.nparams as usize == s.args.len as usize && matches!(s.block, SiteBlock::None) && !s.splat && !s.kw.any();
+                let simple = callee.simple && callee.nparams as usize == s.args.len as usize && matches!(s.block, SiteBlock::None) && !s.splat.any() && !s.kw.any();
                 if simple { u16::try_from(callee.nregs + callee.nenv).unwrap_or(0) } else { 0 }
             }
             // A builtin called plainly (not `send`): `send_op_other` calls it itself (1).
             // `send` / `__send__` without a block or keywords: `send_op_other` tries
             // `send_symbol` (2).
-            Method::Builtin(..) if self.is_send(m) => if matches!(s.block, SiteBlock::None) && !s.kw.any() { SEND_SYMBOL } else { 0 },
-            Method::Builtin(..) => (matches!(s.block, SiteBlock::None) && !s.splat && !s.kw.any()) as u16,
+            Method::Builtin(..) if self.is_send(m) => if matches!(s.block, SiteBlock::None) && !s.splat.tail() && !s.kw.any() { SEND_SYMBOL } else { 0 },
+            Method::Builtin(..) => (matches!(s.block, SiteBlock::None) && !s.splat.any() && !s.kw.any()) as u16,
             _ => 0,
         };
         let (fast, nargs) = match u16::try_from(s.args.len) {
@@ -2945,7 +2965,7 @@ impl<'p> Vm<'p> {
     /// named ones (`Code::direct`): which argument each gets.  None: the call is wrong, or passes a Hash.
     fn bind_site(&mut self, site: u32, s: SendSite, id: FuncId, args: &[bassan::Value]) -> Option<u32> {
         let code = self.code(id);
-        if !code.direct || s.splat || s.kw.get() == Keywords::Hash || !matches!(s.block, SiteBlock::None) {
+        if !code.direct || s.splat.any() || s.kw.get() == Keywords::Hash || !matches!(s.block, SiteBlock::None) {
             return None;
         }
         if let Some(&i) = self.bound_of.get(&(site, id.0)) {
@@ -4214,7 +4234,7 @@ impl<'p> Vm<'p> {
         self.reserve(top + 1 + args.len())?;
         self.ec.regs[top] = recv;
         self.ec.regs[top + 1..top + 1 + args.len()].copy_from_slice(args);
-        self.invoke(m, Args { at: top, argc: args.len(), blk, kw })
+        self.invoke(m, Args { at: top, argc: args.len(), blk, kw, own: false })
     }
 
     /// Pushes the frame of a call of the method `id` on the receiver and arguments in registers
@@ -4274,6 +4294,22 @@ impl<'p> Vm<'p> {
     fn enter_rest(&mut self, id: FuncId, at: usize, argc: usize) {
         let code = self.code(id);
         let frame = at + code.frame as usize;
+        if code.npost == 0 {
+            // (all but those of `*rest` are in their places)
+            let nfix = (code.nparams - code.nkw as u32 - code.block_param as u32) as usize - 1;
+            let fixed = argc.min(nfix);
+            let extra = self.ec.regs[at + 1 + fixed..at + 1 + argc].to_vec();
+            self.ec.regs[at + 1 + fixed..at + 1 + nfix].fill(Value::UNDEF);
+            self.ec.regs[at + 1 + nfix..frame].fill(Value::NIL);
+            if code.kw {
+                self.clear_keywords(id, at);
+            }
+            let outer = std::mem::replace(&mut self.ec.sp, frame);
+            let arr = self.new_array(extra);
+            self.ec.sp = outer;
+            self.ec.regs[at + 1 + nfix] = arr;
+            return;
+        }
         let given = self.ec.regs[at + 1..at + 1 + argc].to_vec();
         // The registers past the parameters start nil, those that held arguments too: before
         // the allocation of `*rest`, when the frame is a root.
@@ -4293,7 +4329,7 @@ impl<'p> Vm<'p> {
         let home = self.next_frame();
         self.clear_keywords(id, a.at);
         self.push_frame(Frame { func: id, base: a.at as u32, pc: 0, dst, blk: a.blk, own: NO_BLOCK, cref, flags: flags | IS_HOME, method: (owner, mid), home })?;
-        self.bind_keywords(id, a.at, keywords)
+        self.bind_keywords(id, a.at, keywords, a.own)
     }
 
     /// The registers of the keywords of a frame of `id` at `at`: none given.
@@ -4309,14 +4345,14 @@ impl<'p> Vm<'p> {
 
     /// The keywords of the frame on top, of `id` at `at` (`clear_keywords`), from the Hash
     /// `keywords` (UNDEF: none given).  Missing and unknown ones are an ArgumentError in the
-    /// callee, whose frame is dropped.
-    fn bind_keywords(&mut self, id: FuncId, at: usize, keywords: Value) -> Result<()> {
+    /// callee, whose frame is dropped.  `own`: `Args::own`.
+    fn bind_keywords(&mut self, id: FuncId, at: usize, keywords: Value, own: bool) -> Result<()> {
         let (code, info) = (self.code(id), &self.infos[id.0 as usize]);
-        if !code.kw || keywords == Value::UNDEF && info.nkwreq == 0 && !info.kwrest || info.nokey {
+        if !code.kw || keywords == Value::UNDEF && info.nkwreq == 0 && (!info.kwrest || info.kwanon) || info.nokey {
             return Ok(());
         }
         let outer = std::mem::replace(&mut self.ec.sp, at + code.frame as usize);
-        let mut r = self.bind_keyword_hash(id, at, keywords);
+        let mut r = self.bind_keyword_hash(id, at, keywords, own);
         self.ec.sp = outer;
         if let Err(e) = &mut r {
             self.leave_unentered(id, e);
@@ -4324,15 +4360,16 @@ impl<'p> Vm<'p> {
         r
     }
 
-    fn bind_keyword_hash(&mut self, id: FuncId, at: usize, keywords: Value) -> Result<()> {
+    fn bind_keyword_hash(&mut self, id: FuncId, at: usize, keywords: Value, own: bool) -> Result<()> {
         let (code, info) = (self.code(id), self.infos[id.0 as usize]);
         let names = self.kw_lists[info.kw_names as usize];
         let end = at + 1 + (code.nparams - code.block_param as u32) as usize;
         let first = end - code.nkw as usize;
-        let (mut found, mut size) = (0, 0);
+        let (mut found, mut size, mut special) = (0, 0, false);
         if keywords != Value::UNDEF {
             let h = self.heap.external::<crate::hash::RHash>(keywords).expect("the Hash of the keywords");
             size = h.len();
+            special = h.special() || self.class_of(keywords) != ClassId::HASH;
             for (i, &name) in names.iter().enumerate() {
                 if let Some(v) = h.symbol_value(name) {
                     self.ec.regs[first + i] = v;
@@ -4346,21 +4383,26 @@ impl<'p> Vm<'p> {
             return err(ClassId::ARGUMENT_ERROR, format!("missing keyword{s}: {}", missing.join(", ")));
         }
         let top = self.ec.sp;
-        if info.kwrest {
-            // The others, in a Hash of its own (the callee may change it).
-            let r = self.push_root(keywords);
-            let h = self.new_hash();
-            self.ec.regs[end - 1] = h;
-            let mut i = 0;
-            let mut done = Ok(());
-            while done.is_ok() && size > found && let Some(e) = self.hash(self.root(r)).unwrap().entry_at(i) {
-                if let Some((k, v)) = e && !matches!(k.kind(), Kind::Symbol(k) if names.contains(&k)) {
-                    done = self.hash_set(self.ec.regs[end - 1], k, v, top);
+        // (an anonymous `**` that gets nothing stays nil: only calls, `super` and eval read it)
+        if info.kwrest && (!info.kwanon || size != found || special) {
+            // The others: a copy without the named ones, with its class, its default and `compare_by_identity`, as CRuby.
+            let rest = if size == found && !special {
+                self.new_hash()
+            } else if own {
+                keywords
+            } else {
+                self.push_root(keywords);
+                let h = self.keyword_hash(keywords, false);
+                self.pop_root();
+                h
+            };
+            self.ec.regs[end - 1] = rest;
+            if found > 0 && (size != found || special) {
+                for &name in names {
+                    self.hash_delete(rest, Value::symbol(name), self.ec.sp)?;
                 }
-                i += 1;
             }
-            self.pop_root();
-            return done;
+            return Ok(());
         }
         if size == found {
             return Ok(());
@@ -4537,7 +4579,7 @@ impl<'p> Vm<'p> {
         }
         self.ec.regs[first] = self.pop_root();
         self.ec.sp = outer;
-        Args { argc: a.argc - names.len() + 1, kw: true, ..a }
+        Args { argc: a.argc - names.len() + 1, kw: true, own: true, ..a }
     }
 
     /// `C.new(k: 1)` of a class of plain objects whose `initialize` takes the keywords by name:
@@ -4780,7 +4822,7 @@ impl<'p> Vm<'p> {
 
     /// Runs `f` as a builtin that was called with nil and no arguments at `top`.
     pub(crate) fn with_no_args(&mut self, top: usize, blk: Blk, f: impl FnOnce(&mut Self, Args) -> Result) -> Result {
-        let a = Args { at: top, argc: 0, blk, kw: false };
+        let a = Args { at: top, argc: 0, blk, kw: false, own: false };
         self.reserve(a.top())?;
         self.ec.regs[top] = Value::NIL;
         let outer = std::mem::replace(&mut self.ec.sp, a.top());
@@ -4963,7 +5005,7 @@ impl<'p> Vm<'p> {
         if code.block_args_slow {
             let keywords = self.block_args(h, args, kw, blk, top)?;
             self.push_block_frame(h, self.ec.blocks[h as usize], top, dst, flags)?;
-            return self.bind_keywords(br.func, top, keywords).map(|()| None);
+            return self.bind_keywords(br.func, top, keywords, false).map(|()| None);
         }
         if br.lambda {
             if args.len() < code.nrequired as usize || args.len() > code.nparams as usize && !code.rest {
@@ -5304,7 +5346,7 @@ impl<'p> Vm<'p> {
     /// pushed (true: `run` continues in it); anything else is called here.
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
-    fn call_site(&mut self, m: Method, recv: Value, args: &[bassan::Value], block: SiteBlock, pass: Blk, base: usize, top: usize, dst: usize, splat: bool, kw: KwCode) -> Result<bool> {
+    fn call_site(&mut self, m: Method, recv: Value, args: &[bassan::Value], block: SiteBlock, pass: Blk, base: usize, top: usize, dst: usize, splat: Splat, kw: KwCode) -> Result<bool> {
         self.call_site_flags(m, recv, args, block, pass, base, top, dst, splat, kw, 0)
     }
 
@@ -5312,7 +5354,7 @@ impl<'p> Vm<'p> {
     /// it may have run to its end when this returns, `run_pushed`).
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
-    fn call_site_flags(&mut self, m: Method, mut recv: Value, args: &[bassan::Value], block: SiteBlock, pass: Blk, base: usize, top: usize, dst: usize, splat: bool, kw: KwCode, flags: u32) -> Result<bool> {
+    fn call_site_flags(&mut self, m: Method, mut recv: Value, args: &[bassan::Value], block: SiteBlock, pass: Blk, base: usize, top: usize, dst: usize, splat: Splat, kw: KwCode, flags: u32) -> Result<bool> {
         let (blk, pushed) = match block {
             SiteBlock::Literal(func, env) => {
                 let fr = self.cur();
@@ -5335,9 +5377,11 @@ impl<'p> Vm<'p> {
             SiteBlock::None => (pass, false),
         };
         // The receiver and the arguments go to the callee's frame (a builtin's `Args`).
-        let a = if splat && self.marked_hashes && !kw.any() && self.marked_splat(args, base) {
+        let a = if splat.tail() {
+            self.tail_args(m, recv, args, base, blk, kw.any(), splat == Splat::TailOwn, top)
+        } else if splat.any() && self.marked_hashes && !kw.any() && self.marked_splat(args, base) {
             self.splat_marked(m, recv, self.ec.regs[base + args[0].index()], blk, top)
-        } else if splat {
+        } else if splat.any() {
             self.splat_args(recv, self.ec.regs[base + args[0].index()], blk, kw.any(), top)
         } else {
             self.reserve(top + 1 + args.len()).map(|()| {
@@ -5345,7 +5389,7 @@ impl<'p> Vm<'p> {
                     self.ec.regs[top + 1 + i] = self.ec.regs[base + a.index()];
                 }
                 self.ec.regs[top] = recv;
-                Args { at: top, argc: args.len(), blk, kw: kw == KwCode::HASH }
+                Args { at: top, argc: args.len(), blk, kw: kw == KwCode::HASH, own: false }
             })
         };
         // Out of registers (SystemStackError): the block pushed above goes, as below.
@@ -5383,12 +5427,11 @@ impl<'p> Vm<'p> {
 
     /// A call of the builtin `send` / `__send__` with a Symbol naming a method: that method, its
     /// arguments shifted down over the name (as CRuby's vm_call_opt_send, no frame of `send`).
-    /// Else (no method: `method_missing`; a String; keywords) the builtin does it.
+    /// Else (no method: `method_missing`; a String) the builtin does it.
     #[inline(always)]
     fn through_send(&mut self, m: Method, a: Args) -> (Method, Args) {
         if self.is_send(m)
             && a.argc > 0
-            && !a.kw
         {
             return self.through_send_slow(m, a);
         }
@@ -5493,7 +5536,7 @@ impl<'p> Vm<'p> {
     fn send_symbol(&mut self, code: &Code, base: usize, top: usize, d: u32, r: Value, s: SendSite) -> bool {
         let mut argv = [Value::NIL; SMALL_FRAME];
         let args = s.args.get(&code.pool);
-        let n = if s.splat {
+        let n = if s.splat.any() {
             let arr = self.ec.regs[base + args[0].index()];
             let Some(v) = self.heap.array(arr) else { return false };
             if self.marked_hashes && v.last().is_some_and(|&h| self.is_marked(h)) {
@@ -5595,7 +5638,47 @@ impl<'p> Vm<'p> {
         let elems = self.heap.array(arr).expect("not an Array");
         self.ec.regs[top + 1..top + 1 + n].copy_from_slice(&elems[..n]);
         self.ec.regs[top] = recv;
-        Ok(Args { at: top, argc: n, blk, kw })
+        Ok(Args { at: top, argc: n, blk, kw, own: false })
+    }
+
+    /// The arguments of `Splat::Tail` (`args`, registers of the frame at `base`) at `top`: the values, the elements of the
+    /// Array, and the Hash (`kw`) if it has any.  A Hash that is not `own` is copied, but for a method that takes keywords:
+    /// it only reads them (docs/keywords.md 6).
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn tail_args(&mut self, m: Method, recv: Value, args: &[bassan::Value], base: usize, blk: Blk, kw: bool, own: bool, top: usize) -> Result<Args> {
+        let (args, h) = match args {
+            [args @ .., h] if kw => (args, self.ec.regs[base + h.index()]),
+            _ => (args, Value::NIL),
+        };
+        let [lead @ .., rest] = args else { unreachable!("a splat without its Array") };
+        let rest = self.ec.regs[base + rest.index()];
+        let takes = matches!(m, Method::Func(id, ..) if self.codes[id.0 as usize].kw);
+        // (an empty one with a default, too: `**opts` is a copy of it)
+        let given = h != Value::NIL && { let h = self.hash(h).expect("the keywords are a Hash"); !h.is_empty() || takes && h.special() };
+        let n = lead.len() + self.array(rest).map_or(0, |a| a.len());
+        self.reserve(top + 2 + n)?;
+        for (i, a) in lead.iter().enumerate() {
+            self.ec.regs[top + 1 + i] = self.ec.regs[base + a.index()];
+        }
+        // (straight from the heap: `reserve` does not collect)
+        if let Some(elems) = self.heap.array(rest) {
+            self.ec.regs[top + 1 + lead.len()..top + 1 + n].copy_from_slice(elems);
+        }
+        self.ec.regs[top] = recv;
+        let a = Args { at: top, argc: n, blk, kw: false, own: false };
+        if !given {
+            let marked = !kw && self.marked_hashes && n > lead.len() && self.is_marked(self.ec.regs[top + n]);
+            return Ok(if marked { self.marked_args(m, a) } else { a });
+        }
+        self.ec.regs[top + 1 + n] = h;
+        let a = Args { argc: n + 1, kw: true, own, ..a };
+        if !own && !takes {
+            let outer = std::mem::replace(&mut self.ec.sp, a.top());
+            self.ec.regs[top + 1 + n] = self.keyword_hash(h, false);
+            self.ec.sp = outer;
+        }
+        Ok(a)
     }
 
     /// `splat_args` of an Array whose last element is a marked Hash: a copy of it is the keywords
@@ -5603,28 +5686,32 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     fn splat_marked(&mut self, m: Method, recv: Value, arr: Value, blk: Blk, top: usize) -> Result<Args> {
-        let mut elems = self.array(arr).expect("a splat that is not an Array").to_vec();
-        let n = elems.len();
-        self.reserve(top + 1 + n)?;
+        let a = self.splat_args(recv, arr, blk, false, top)?;
+        Ok(self.marked_args(m, a))
+    }
+
+    /// The arguments `a`, laid out, whose last is a marked Hash (`splat_marked`).
+    #[cold]
+    #[inline(never)]
+    fn marked_args(&mut self, m: Method, a: Args) -> Args {
         // The arguments are roots while the copy is made.
-        self.ec.regs[top] = recv;
-        self.ec.regs[top + 1..top + 1 + n].copy_from_slice(&elems);
-        let outer = std::mem::replace(&mut self.ec.sp, top + 1 + n);
-        let h = elems.pop().unwrap();
+        let outer = std::mem::replace(&mut self.ec.sp, a.top());
+        let last = a.top() - 1;
+        let h = self.ec.regs[last];
         if self.hash(h).is_some_and(|h| h.is_empty()) {
             self.ec.sp = outer;
-            return Ok(Args { at: top, argc: n - 1, blk, kw: false });
+            return Args { argc: a.argc - 1, kw: false, ..a };
         }
-        let to = match (m, elems.first().map(|v| v.kind())) {
-            (m, Some(Kind::Symbol(name))) if self.is_send(m) => self.send_target(self.class_of(recv), name),
+        let to = match (m, self.ec.regs[a.at + 1].kind()) {
+            (m, Kind::Symbol(name)) if a.argc > 1 && self.is_send(m) => self.send_target(self.class_of(self.ec.regs[a.at]), name),
             _ => Some(m),
         };
         let h = if matches!(to, Some(Method::Func(id, ..)) if self.r2k_funcs.contains(&id.0)) { h } else { self.keyword_hash(h, false) };
         self.ec.sp = outer;
-        self.ec.regs[top + n] = h;
+        self.ec.regs[last] = h;
         // (CRuby: to a method with `**nil` it stays a positional Hash, but with `*rest` it is the error of keywords)
         let nokey = matches!(to, Some(Method::Func(id, ..)) if self.infos[id.0 as usize].nokey && !self.codes[id.0 as usize].rest);
-        Ok(Args { at: top, argc: n, blk, kw: !nokey })
+        Args { kw: !nokey, ..a }
     }
 
     /// The last element of the splat `args` (`Insn::Send`), registers of the frame at `base`, is a
@@ -6424,7 +6511,7 @@ impl<'p> Vm<'p> {
             self.ec.regs[top + 1 + i] = self.ec.regs[base + a.index()];
         }
         self.ec.regs[top] = r;
-        let a = Args { at: top, argc: n, blk: NO_BLOCK, kw: false };
+        let a = Args { at: top, argc: n, blk: NO_BLOCK, kw: false, own: false };
         #[cfg(any(debug_assertions, feature = "gc_check"))]
         self.gc_point_regs(a.at, a.top());
         let v = self.invoke_builtin(f, arity, owner, mid, a)?;
@@ -6449,7 +6536,7 @@ impl<'p> Vm<'p> {
             }
         }
         // `attr_reader` / `attr_writer` called plainly: `invoke`'s, without `call_site`'s setup.
-        if matches!(s.block, SiteBlock::None) && !s.splat && !s.kw.any() {
+        if matches!(s.block, SiteBlock::None) && !s.splat.any() && !s.kw.any() {
             match (m, s.args.len) {
                 (Method::AttrReader(name), 0) => {
                     self.fill_attr_cache(site, class, r, name);
@@ -7050,6 +7137,11 @@ impl<'p> Vm<'p> {
                 result?;
                 (d, h)
             }
+            Op::SplatArray(d, v, mode @ 2..) => {
+                let x = reg!(v);
+                let h = if x == Value::NIL || self.hash(x).is_some() { x } else { self.splat_to_hash(base + v as usize, top)? };
+                (d, if mode == 3 && h != Value::NIL { self.plain_hash(h, top)? } else { h })
+            }
             // The lone `*x` argument of a send: an Array is only read (CRuby's `splatarray false`).
             Op::SplatArray(d, v, 1) if self.array(reg!(v)).is_some() => (d, reg!(v)),
             Op::SplatArray(d, v, _) => {
@@ -7168,6 +7260,43 @@ impl<'p> Vm<'p> {
         }
     }
 
+    /// A new Hash of the pairs of `h`: `{**h}`.
+    #[cold]
+    #[inline(never)]
+    fn plain_hash(&mut self, h: Value, top: usize) -> Result {
+        let from = self.push_root(h);
+        let to = self.new_hash();
+        self.push_root(to);
+        let mut i = 0;
+        let mut done = Ok(());
+        while done.is_ok() && let Some(e) = self.hash(self.root(from)).unwrap().entry_at(i) {
+            if let Some((k, v)) = e {
+                done = self.hash_set(self.root(from + 1), k, v, top);
+            }
+            i += 1;
+        }
+        let to = self.pop_root();
+        self.pop_root();
+        done.map(|()| to)
+    }
+
+    /// `**x` of the value in register `r`, neither a Hash nor nil: its `to_hash`.
+    #[cold]
+    #[inline(never)]
+    fn splat_to_hash(&mut self, r: usize, top: usize) -> Result {
+        let h = crate::builtins::check_funcall(self, |vm| vm.ec.regs[r], "to_hash", |_| [], top)?;
+        let from = crate::builtins::operand_name(self, self.ec.regs[r]);
+        match h {
+            Some(h) if self.hash(h).is_some() => Ok(h),
+            None => err(ClassId::TYPE_ERROR, format!("no implicit conversion of {from} into Hash")),
+            Some(h) if h == Value::NIL => err(ClassId::TYPE_ERROR, format!("no implicit conversion of {from} into Hash")),
+            Some(h) => {
+                let got = crate::builtins::operand_name(self, h);
+                err(ClassId::TYPE_ERROR, format!("can't convert {from} into Hash ({from}#to_hash gives {got})"))
+            }
+        }
+    }
+
     /// The one argument `v` (not an Array) given to a block that spreads an Array: the elements
     /// of its `to_ary`, else itself (CRuby's vm_callee_setup_block_arg_arg0_check).
     #[cold]
@@ -7247,7 +7376,7 @@ impl<'p> Vm<'p> {
         }
         let m = self.site_method(r, site, base);
         let args = [bassan::Value(arg.unwrap_or(0))];
-        self.call_site(m, r, &args[..arg.is_some() as usize], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, KwCode::NONE)
+        self.call_site(m, r, &args[..arg.is_some() as usize], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, Splat::No, KwCode::NONE)
     }
 
     /// The send of `code.ops[pc - 1]`, an opt op whose own cases did not apply (`opt_aref`'s
@@ -7279,7 +7408,7 @@ impl<'p> Vm<'p> {
         self.set_pc(pc);
         let m = self.site_method(r, s.get(), base);
         let scratch = base + code.nregs as usize - 1;
-        self.call_site(m, r, &[bassan::Value(i), bassan::Value(v)], SiteBlock::None, NO_BLOCK, base, top, scratch, false, KwCode::NONE)
+        self.call_site(m, r, &[bassan::Value(i), bassan::Value(v)], SiteBlock::None, NO_BLOCK, base, top, scratch, Splat::No, KwCode::NONE)
     }
 
     /// `r === x` (`opt_eqq`) where the builtin answers and no Ruby code runs; None: the send at
@@ -7348,7 +7477,7 @@ impl<'p> Vm<'p> {
             self.ec.regs[base + d as usize] = Value::bool(!r.truthy());
             return Ok(false);
         }
-        self.call_site(m, r, &[], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, KwCode::NONE)
+        self.call_site(m, r, &[], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, Splat::No, KwCode::NONE)
     }
 
     /// `opt_size` / `opt_length`: the length of an Array, a String or a Hash (exactly of the
@@ -7380,13 +7509,13 @@ impl<'p> Vm<'p> {
         if let Method::Builtin(f, arity, owner, mid) = m {
             self.reserve(top + 1)?;
             self.ec.regs[top] = r;
-            let a = Args { at: top, argc: 0, blk: NO_BLOCK, kw: false };
+            let a = Args { at: top, argc: 0, blk: NO_BLOCK, kw: false, own: false };
             #[cfg(any(debug_assertions, feature = "gc_check"))]
             self.gc_point_regs(a.at, a.top());
             self.ec.regs[base + d as usize] = self.invoke_builtin(f, arity, owner, mid, a)?;
             return Ok(false);
         }
-        self.call_site(m, r, &[], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, KwCode::NONE)
+        self.call_site(m, r, &[], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, Splat::No, KwCode::NONE)
     }
 
     /// `x.to_s` for a Fixnum, flonum, Symbol, nil, true or false whose class's builtin `to_s`
@@ -7435,7 +7564,7 @@ impl<'p> Vm<'p> {
             self.ec.regs[base + d as usize] = Value::bool(self.cur().blk != NO_BLOCK);
             return Ok(false);
         }
-        self.call_site(m, r, &[], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, false, KwCode::NONE)
+        self.call_site(m, r, &[], SiteBlock::None, NO_BLOCK, base, top, base + d as usize, Splat::No, KwCode::NONE)
     }
 
     /// For the backtrace of what an op calls, and the call's return.

@@ -5,7 +5,7 @@ module JitFuzz
   # shape of parameters (docs/keywords.md): required, optional, `*rest`, required after it, keywords with and
   # without a default, `**rest`, `**nil`, `&b`; defaults that are code (other parameters, `binding`, `raise`);
   # calls that are wrong in one or more ways; one site for several classes; `new`, `super` in both forms,
-  # `send`, `define_method`, lambdas, blocks; methods redefined with other parameters while the site is hot.
+  # `send`, `define_method`, lambdas, blocks; layers that hand their arguments on (`m(...)`, `*r, **o, &b`); methods redefined with other parameters while the site is hot.
   class KwMix
     KEYS = %w[k l m n].freeze
 
@@ -89,11 +89,31 @@ module JitFuzz
 
     BLOCKS = ['', '', '', '', '', ' { 6 }', ' { |x| x }', '(&nil)'].freeze
 
+    LAYERS = [
+      ['...', '%s(...)'], ['...', '%s(...)'], ['x, ...', '%s(...)'], ['x, ...', '%s(x, ...)'], ['x, ...', '%s(1, ...)'],
+      ['*r, **o, &b', '%s(*r, **o, &b)'], ['*r, **o, &b', '%s(*r, **o, &b)'], ['*, **, &', '%s(*, **, &)'], ['*, **', '%s(*, **)'],
+      ['*r', '%s(*r)'], ['*r', '%s(0, *r)'], ['*r', '%s(*r, 1)'], ['*', '%s(1, *)'], ['**o', '%s(**o)'], ['**o', '%s(1, **o)'], ['**', '%s(**)'], ['**', '%s(2, **, **)'],
+      ['*r, k: 3, **o', '%s(*r, k: k, **o)'], ['*r, k: 3, **', '%s(*r, k:, **)'], ['*r, **o', '%s(*r, l: 1, **o)'], ['*r, **o', '%s(*r, **o, l: 1)'],
+      ['*r, **o', '(x = %s(*r, **o); [x, r, o])'], ['*r, **o', '(o[:l] = 4; r << 1; x = %s(*r, **o); [x, r, o])'], ['*r, **o', '%s(*r, k: r.size, **o, &nil)'],
+      ['*r, **o, &b', '[1].map { %s(*r, **o, &b) }'], ['...', '[1].map { %s(...) }'], ['*r, **o', 'send(:%s, *r, **o)'], ['...', 'public_send(:%s, ...)'],
+      ['*r, **o', 'eval("%s(*r, **o)")'], ['h = {}, *r', '%s(*r, **h)'], ['*r, **o', '%s(*r, **o, &(r << 9; o[:n] = 1; nil))']
+    ].freeze
+
+    # The methods f0 .. f3 of a module: each hands its arguments to m0 .. m3, some through another.
+    def layers
+      ms = Array.new(4) do |j|
+        ps, body = pk(*LAYERS)
+        "#{pct(15) && ps.start_with?('*r') && !ps.include?('**') ? 'ruby2_keywords ' : ''}def f#{j}(#{ps}) = #{format(body, pct(20) && j > 0 ? "f#{@r.rand(j)}" : "m#{@r.rand(4)}")}"
+      end
+      "module Fw; #{ms.join('; ')}; end"
+    end
+
     def call
       a = args
       b = pk(*BLOCKS)
       b = '' if b == '(&nil)'
       m = "m#{@r.rand(4)}"
+      return "o.f#{@r.rand(4)}(#{a})#{b}" if pct(30)
       case @r.rand(16)
       when 0 then "o.send(#{[":#{m}", a].reject(&:empty?).join(', ')})#{b}"
       when 1 then "o.method(:#{m}).call(#{a})#{b}"
@@ -182,13 +202,48 @@ module JitFuzz
       "#{o.flatten.join("\n")}\n"
     end
 
+    # `hand`: what a call hands on, through layers and `super`, to methods that take almost anything; the Array and the
+    # Hash are the caller's variables, shown after each call: a layer or a method that changes its own must not change them.
+    TAKES = ['*a, k: 0, **kr', '*a, **kr', '*a, **kr', 'a = 0, *r, k: 1, l: 2, **kr', '*a, **', '*a', 'a = 1, b = 2, *', '*a, k: 1, l: 2, m: 3, n: 4, z: 5, zz: 6', '**kr', 'a = nil, **kr', '*a, **nil', '*a, z, **kr'].freeze
+    PASSED = ['*v', 'i, *v', '*v, i', '**h', 'i, **h', '*v, **h', '*v, **h', '*v, k: i', '*v, **h, z: i', 'k: i, **h', 'i, k: i, z: 2', 'i', '', 'h', '*v, **nil', '*v, **e', '**e', '*v, &bl', '*v, **h, &bl', '*v, **h, &(v << 8; nil)', '*v, **h, &(h[:late] = i; nil)',
+              '*v, k: (v << 7; i)', '*v, **(v.pop; h)', '*v, *v, **h', 'i, *nil, **h', '*c, **c, &c'].freeze
+
+    def hand
+      o = ["# jitfuzz seed=#{@seed} family=kw_mix hand", '$VERBOSE = nil; $log = []; $i = 0', layers]
+      take = lambda do |j|
+        ps = pk(*TAKES)
+        seen = ps.scan(/(?<![\w])(?:\*{0,2})([a-z]+)/).flatten - ['nil']
+        change = [('kr[:zz] = 1' if seen.include?('kr')), ('a << 5' if ps.start_with?('*a')), ('kr.delete(:k)' if seen.include?('kr'))].compact
+        all = "[:t#{j}, #{(seen + (seen.include?('kr') ? ['kr.compare_by_identity?', 'kr[:no]'] : [])).join(', ')}]"
+        "def m#{j}(#{ps}) = #{pct(60) && !change.empty? ? "(#{pk(*change)}; #{all})" : all}"
+      end
+      o << 'class A' << 'include Fw' << 4.times.map { |j| take.(j) } << 'end'
+      o << 'class B < A' << 4.times.map { |j| pct(60) ? "def m#{j}(#{pk('*r, **o', '*r, **o, &b', '*, **', '*, **, &', '...', '*r, k: 9, **o', 'x = 1, *r, **', '*r', '**o', '**')}) = #{pk('super', 'super', '[:b, super]')}".sub(/\.\.\.\) = .*/, '...) = super(...)') : '' } << 'end'
+      o << 'class Cv; def to_a = ($log << :a; [1, 2]); def to_hash = ($log << :h; { z: 3 }); def to_proc = ($log << :p; -> { 4 }); end'
+      o << 'def show(x) = x.inspect.gsub(/0x\h+/, "0x")'
+      o << "def try\nyield\nrescue ArgumentError, NameError, TypeError => x\n[x.class, x.message.lines.first.to_s.gsub(/0x\\h+/, '0x')[0, 110], (x.backtrace_locations || []).reject { it.label =~ /#(send|public_send)\\z/ }.first(2).map { [it.lineno, it.label] }]\nend"
+      ks = @r.rand(3..5).times.map do |k|
+        o << "def w#{k}(o, i, v, h, e, bl, c) = o.#{pk('f', 'f', 'm')}#{@r.rand(4)}(#{pk(*PASSED)})"
+        k
+      end
+      o << "h0 = #{pk('{ k: 5 }', '{ k: 5, z: 1 }', '{ y: 1 }', '{ k: 5, z: 1 }.compare_by_identity', 'Hash.new(3).merge(k: 1)', '{ "s" => 1, k: 2 }')}"
+      o << "os = #{pk('[A.new]', '[B.new]', '[A.new, B.new]')}; last = {}; bl = -> { 6 }; c = Cv.new; e = #{pk('{}', 'Hash.new(8)', '{}.compare_by_identity')}" << 'i = 0' << "while i < #{pk(40, 60, 80)}" << '$i = i'
+      ks.each do |k|
+        o << 'v = [1, i]; h = h0.dup'
+        o << "r = show([try { w#{k}(os[i % os.size], i, v, h, e, bl, c) }, v, h, e]); (puts \"#{k} \#{i} \#{r}\"; last[#{k}] = r) if i < 4 || i % 10 == 9 || last[#{k}] && last[#{k}].size != r.size"
+      end
+      o << "GC.start if i == #{pk(20, 33)}" << 'i += 1' << 'end' << 'puts show([$log.size, $log.first(9)])'
+      "#{o.flatten.join("\n")}\n"
+    end
+
     def generate
       return small if @seed / 25 % 2 == 1
+      return hand if @seed / 25 % 4 == 0
       o = ["# jitfuzz seed=#{@seed} family=kw_mix", '$VERBOSE = nil; $log = []; $i = 0; zz = 0']
-      o << 'class A' << 4.times.map { |j| sig("m#{j}") } << 'def gone_(*) = 0' << pk('def method_missing(n, *a, **k) = [n, a, k]', 'def method_missing(n, *a, k: 0) = [n, a, k]', '') << 'end'
+      o << layers << 'class A' << 'include Fw' << 4.times.map { |j| sig("m#{j}") } << 'def gone_(*) = 0' << pk('def method_missing(n, *a, **k) = [n, a, k]', 'def method_missing(n, *a, k: 0) = [n, a, k]', '') << 'end'
       o << 'class B < A' << 4.times.map { |j| sub_method("m#{j}") } << 'end'
       ps, seen, = params
-      o << "class C; #{4.times.map { |j| pct(20) ? "define_method(:m#{j}) { |#{(x = params(block: true))[0]}| #{body(x[1], "dm#{j}")} }" : sig("m#{j}") }.join('; ')}; end"
+      o << "class C; include Fw; #{4.times.map { |j| pct(20) ? "define_method(:m#{j}) { |#{(x = params(block: true))[0]}| #{body(x[1], "dm#{j}")} }" : sig("m#{j}") }.join('; ')}; end"
       o << "class P0; attr_reader :v; def initialize(#{ps}) = @v = #{body(seen, 'p0')}; end"
       o << "class P1 < P0; #{pk('', "def initialize(#{(x = params)[0]}) = super", "def initialize(#{(x = params)[0]}) = super(#{args.gsub('**h', '**{ k: 1 }').gsub(/\bi\b/, '$i')})")}; end"
       o << "class P2; attr_reader :v; def initialize(k:, l: 2) = (@v = [k, l]); #{pk('', '', 'def self.new(...) = super')}; end"

@@ -1,0 +1,308 @@
+fwd none: [[], {}, nil]
+fwd pos: [[1], {}, nil]
+fwd pos3: [[1, 2, 3], {}, nil]
+fwd kw: [[], {k: 1}, nil]
+fwd pos kw: [[1], {k: 2, x: 3}, nil]
+fwd str: [[], {"s" => 1, k: 2}, nil]
+fwd hash: [[{k: 1}], {}, nil]
+fwd empty: [[], {}, nil]
+fwd empty hash: [[{}], {}, nil]
+fwd blk: [[1], {}, :blk]
+fwdpos none: []
+fwdpos pos: [1]
+fwdpos pos3: [1, 2, 3]
+fwdpos kw: [{k: 1}]
+fwdpos pos kw: [1, {k: 2, x: 3}]
+fwdpos str: [{"s" => 1, k: 2}]
+fwdpos hash: [{k: 1}]
+fwdpos empty: []
+fwdpos empty hash: [{}]
+fwdpos blk: [1]
+fwdkw none: [:none, 0, {}]
+fwdkw pos: [1, 0, {}]
+fwdkw pos3: ArgumentError: wrong number of arguments (given 3, expected 0..1)
+  :5:in 'Object#kws' :12:in 'Object#fwdkw' :34:in 'block (2 levels) in <main>'
+fwdkw kw: [:none, 1, {}]
+fwdkw pos kw: [1, 2, {x: 3}]
+fwdkw str: [:none, 2, {"s" => 1}]
+fwdkw hash: [{k: 1}, 0, {}]
+fwdkw empty: [:none, 0, {}]
+fwdkw empty hash: [{}, 0, {}]
+fwdkw blk: [1, 0, {}]
+fwdplain none: ArgumentError: wrong number of arguments (given 0, expected 1..2)
+  :7:in 'Object#plain' :13:in 'Object#fwdplain' :32:in 'block (2 levels) in <main>'
+fwdplain pos: [1, 2]
+fwdplain pos3: ArgumentError: wrong number of arguments (given 3, expected 1..2)
+  :7:in 'Object#plain' :13:in 'Object#fwdplain' :34:in 'block (2 levels) in <main>'
+fwdplain kw: [{k: 1}, 2]
+fwdplain pos kw: [1, {k: 2, x: 3}]
+fwdplain str: [{"s" => 1, k: 2}, 2]
+fwdplain hash: [{k: 1}, 2]
+fwdplain empty: ArgumentError: wrong number of arguments (given 0, expected 1..2)
+  :7:in 'Object#plain' :13:in 'Object#fwdplain' :39:in 'block (2 levels) in <main>'
+fwdplain empty hash: [{}, 2]
+fwdplain blk: [1, 2]
+named none: [[], {}, nil]
+named pos: [[1], {}, nil]
+named pos3: [[1, 2, 3], {}, nil]
+named kw: [[], {k: 1}, nil]
+named pos kw: [[1], {k: 2, x: 3}, nil]
+named str: [[], {"s" => 1, k: 2}, nil]
+named hash: [[{k: 1}], {}, nil]
+named empty: [[], {}, nil]
+named empty hash: [[{}], {}, nil]
+named blk: [[1], {}, :blk]
+anon none: [[], {}, nil]
+anon pos: [[1], {}, nil]
+anon pos3: [[1, 2, 3], {}, nil]
+anon kw: [[], {k: 1}, nil]
+anon pos kw: [[1], {k: 2, x: 3}, nil]
+anon str: [[], {"s" => 1, k: 2}, nil]
+anon hash: [[{k: 1}], {}, nil]
+anon empty: [[], {}, nil]
+anon empty hash: [[{}], {}, nil]
+anon blk: [[1], {}, :blk]
+anon2 none: [[1], {k: 5}, nil]
+anon2 pos: [[1, 1], {k: 5}, nil]
+anon2 pos3: [[1, 1, 2, 3], {k: 5}, nil]
+anon2 kw: [[1], {k: 1}, nil]
+anon2 pos kw: [[1, 1], {k: 2, x: 3}, nil]
+anon2 str: [[1], {k: 2, "s" => 1}, nil]
+anon2 hash: [[1, {k: 1}], {k: 5}, nil]
+anon2 empty: [[1], {k: 5}, nil]
+anon2 empty hash: [[1, {}], {k: 5}, nil]
+anon2 blk: [[1, 1], {k: 5}, nil]
+twice none: [[], {}, nil]
+twice pos: ArgumentError: wrong number of arguments (given 1, expected 0)
+  :18:in 'Object#twice' :33:in 'block (2 levels) in <main>' :24:in 'Object#try'
+twice pos3: ArgumentError: wrong number of arguments (given 3, expected 0)
+  :18:in 'Object#twice' :34:in 'block (2 levels) in <main>' :24:in 'Object#try'
+twice kw: [[], {k: 1}, nil]
+twice pos kw: ArgumentError: wrong number of arguments (given 1, expected 0)
+  :18:in 'Object#twice' :36:in 'block (2 levels) in <main>' :24:in 'Object#try'
+twice str: [[], {"s" => 1, k: 2}, nil]
+twice hash: ArgumentError: wrong number of arguments (given 1, expected 0)
+  :18:in 'Object#twice' :38:in 'block (2 levels) in <main>' :24:in 'Object#try'
+twice empty: [[], {}, nil]
+twice empty hash: ArgumentError: wrong number of arguments (given 1, expected 0)
+  :18:in 'Object#twice' :40:in 'block (2 levels) in <main>' :24:in 'Object#try'
+twice blk: ArgumentError: wrong number of arguments (given 1, expected 0)
+  :18:in 'Object#twice' :41:in 'block (2 levels) in <main>' :24:in 'Object#try'
+twice2 none: [[], {z: 1}, nil]
+twice2 pos: ArgumentError: wrong number of arguments (given 1, expected 0)
+  :19:in 'Object#twice2' :33:in 'block (2 levels) in <main>' :24:in 'Object#try'
+twice2 pos3: ArgumentError: wrong number of arguments (given 3, expected 0)
+  :19:in 'Object#twice2' :34:in 'block (2 levels) in <main>' :24:in 'Object#try'
+twice2 kw: [[], {k: 1, z: 1}, nil]
+twice2 pos kw: ArgumentError: wrong number of arguments (given 1, expected 0)
+  :19:in 'Object#twice2' :36:in 'block (2 levels) in <main>' :24:in 'Object#try'
+twice2 str: [[], {"s" => 1, k: 2, z: 1}, nil]
+twice2 hash: ArgumentError: wrong number of arguments (given 1, expected 0)
+  :19:in 'Object#twice2' :38:in 'block (2 levels) in <main>' :24:in 'Object#try'
+twice2 empty: [[], {z: 1}, nil]
+twice2 empty hash: ArgumentError: wrong number of arguments (given 1, expected 0)
+  :19:in 'Object#twice2' :40:in 'block (2 levels) in <main>' :24:in 'Object#try'
+twice2 blk: ArgumentError: wrong number of arguments (given 1, expected 0)
+  :19:in 'Object#twice2' :41:in 'block (2 levels) in <main>' :24:in 'Object#try'
+both none: [[], {}, nil]
+both pos: [[1, 1], {}, nil]
+both pos3: [[1, 2, 3, 1, 2, 3], {}, nil]
+both kw: [[{k: 1}, {k: 1}], {}, nil]
+both pos kw: [[1, {k: 2, x: 3}, 1, {k: 2, x: 3}], {}, nil]
+both str: [[{"s" => 1, k: 2}, {"s" => 1, k: 2}], {}, nil]
+both hash: [[{k: 1}, {k: 1}], {}, nil]
+both empty: [[], {}, nil]
+both empty hash: [[{}, {}], {}, nil]
+both blk: [[1, 1], {}, nil]
+after none: [[1], {}, nil]
+after pos: [[1, 1], {}, nil]
+after pos3: [[1, 2, 3, 1], {}, nil]
+after kw: [[{k: 1}, 1], {}, nil]
+after pos kw: [[1, {k: 2, x: 3}, 1], {}, nil]
+after str: [[{"s" => 1, k: 2}, 1], {}, nil]
+after hash: [[{k: 1}, 1], {}, nil]
+after empty: [[1], {}, nil]
+after empty hash: [[{}, 1], {}, nil]
+after blk: [[1, 1], {}, nil]
+fwd1: [[1, 9, 2], {k: 3}, 4]
+fwd1: ArgumentError: wrong number of arguments (given 0, expected 1+)
+  :10:in 'Object#fwd1' :44:in 'block in <main>' :24:in 'Object#try'
+lead: [[1, 0, 2], {k: 3}, 4]
+{a: 1, new: 1}
+{a: 1, new: 1}
+{a: 1}
+[1, {a: 1, b: 2}]
+{a: 1}
+[{a: 1, new: 1}, {a: 1, new: 1}, [[1], {a: 1}, nil]]
+[{a: 1, new: 1}, {a: 1}, {a: 1, new: 1}, {a: 1}, false]
+[{new: 1}, {}, nil, {}, false]
+false
+{a: 1, new: 1}
+false
+[{"a" => 1}, Hash, true, true, nil]
+[{"a" => 1}, Hash, true, true, nil]
+[{"a" => 1}, Hash, true, true, nil]
+[{"a" => 1}, Hash, true, true, nil]
+[[{"a" => 1}, Hash, true, true, nil], [{"a" => 1}, Hash, true, true, nil], [{"a" => 1}, Hash, true, true, nil], [{"a" => 1, z: 1}, Hash, false, true, nil]]
+[[{"a" => 1}, Hash, true, true, nil], [{"a" => 1}, Hash, true, true, nil]]
+[{q: 1}, Hash, false, false, nil]
+[{q: 1}, Hash, false, false, nil]
+[{q: 1}, Hash, false, false, nil]
+[{q: 1}, Hash, false, false, nil]
+[[{q: 1}, Hash, false, false, nil], [{q: 1}, Hash, false, false, nil], [{q: 1}, Hash, false, false, nil], [{q: 1, z: 1}, Hash, false, true, nil]]
+[[{q: 1}, Hash, false, false, nil], [{q: 1}, Hash, false, false, nil]]
+[{w: 1}, Sub, false, true, nil]
+[{w: 1}, Sub, false, true, nil]
+[{w: 1}, Sub, false, true, nil]
+[{w: 1}, Sub, false, true, nil]
+[[{w: 1}, Sub, false, true, nil], [{w: 1}, Sub, false, true, nil], [{w: 1}, Sub, false, true, nil], [{w: 1, z: 1}, Hash, false, true, nil]]
+[[{w: 1}, Sub, false, true, nil], [{w: 1}, Sub, false, true, nil]]
+[{}, Hash, false, true, 7]
+[{}, Hash, false, true, nil]
+[{}, Hash, false, true, 7]
+[{}, Hash, false, true, nil]
+[[{}, Hash, false, true, 7], [{}, Hash, false, true, nil], [{}, Hash, false, true, 7], [{z: 1}, Hash, false, true, nil]]
+[[{}, Hash, false, true, 7], [{}, Hash, false, true, nil]]
+[[7], {c: 1}, :proc]
+[:to_a, :to_hash, :to_proc]
+[[], {}, nil]
+[]
+[1, 2]
+**1: TypeError: no implicit conversion of Integer into Hash
+  :89:in 'block in <main>' :24:in 'Object#try' :89:in '<main>'
+**1 lone: TypeError: no implicit conversion of Integer into Hash
+  :90:in 'block in <main>' :24:in 'Object#try' :90:in '<main>'
+**1 pos: TypeError: no implicit conversion of Integer into Hash
+  :91:in 'block in <main>' :24:in 'Object#try' :91:in '<main>'
+&1: TypeError: no implicit conversion of Integer into Proc
+  :92:in 'block in <main>' :24:in 'Object#try' :92:in '<main>'
+bad **: TypeError: can't convert Bad into Hash (Bad#to_hash gives Integer)
+  :94:in 'block in <main>' :24:in 'Object#try' :94:in '<main>'
+bad *: TypeError: can't convert Bad into Array (Bad#to_a gives Integer)
+  :95:in 'block in <main>' :24:in 'Object#try' :95:in '<main>'
+[[1, 2], {k: 3, z: 4}, nil]
+[1, [2], 3, {z: 4}, 5]
+[[1, 2], {k: []}, nil]
+[]
+[[0, 1, 2], {}, nil]
+[]
+[[1, 2], {}, nil]
+[1, 2, 3]
+[[0, 1, 2], {}, nil]
+[1, 2, 3]
+[[1, 2], {k: 2}, nil]
+2
+[[], {k: 1}, nil]
+[[1], {k: 1}, 1]
+[0, 1, {k: 1}]
+one: ArgumentError: unknown keyword: :z
+  :6:in 'Object#one' :120:in 'block in <main>' :24:in 'Object#try'
+one pos: ArgumentError: wrong number of arguments (given 1, expected 0)
+  :6:in 'Object#one' :121:in 'block in <main>' :24:in 'Object#try'
+nokey: ArgumentError: no keywords accepted
+  :122:in 'block in <main>' :24:in 'Object#try' :122:in '<main>'
+nokey empty: [1]
+plain: ArgumentError: wrong number of arguments (given 3, expected 1..2)
+  :7:in 'Object#plain' :124:in 'block in <main>' :24:in 'Object#try'
+deep: ArgumentError: wrong number of arguments (given 0, expected 1..2)
+  :7:in 'Object#plain' :13:in 'Object#fwdplain' :125:in 'Object#deep'
+deep: ArgumentError: wrong number of arguments (given 3, expected 1..2)
+  :7:in 'Object#plain' :13:in 'Object#fwdplain' :125:in 'Object#deep'
+missing: NoMethodError: undefined method 'zork' for an instance of Object
+  :128:in 'block in <main>' :24:in 'Object#try' :128:in '<main>'
+[:foo, [], {}, nil]
+[:foo, [1], {}, nil]
+[:foo, [1], {k: 2}, 3]
+[1, 5, [], 3, {z: 4}]
+[1, 3]
+[[1], {k: 3}, nil]
+[[1], {k: 3}, 2]
+[[1], {k: 2}]
+[1, 2]
+{k: 1}
+[]
+[[], 0, {}]
+[[1], 2, {z: 3}]
+#<struct S a=1, b=2>
+#<struct K a=1, b=2>
+#<struct S a=1, b=nil>
+"1 2"
+"1"
+[[1], {k: 2}, nil]
+[:none, 2, {}]
+1
+2
+{a: 1}
+[:A, [], 0, {}, nil]
+[:A, [1], 0, {}, nil]
+[:A, [1], 2, {z: 3}, 4]
+[:A, [{q: 1}], 0, {}, nil]
+[:A, [], 0, {}, nil]
+[:A, [1], 0, {}, nil]
+[:A, [1], 2, {z: 3}, 4]
+[:A, [{q: 1}], 0, {}, nil]
+[:A, [1], 5, {}, nil]
+[:A, [1], 5, {}, nil]
+[:A, [1], 2, {z: 3}, 4]
+[:A, [{q: 1}], 5, {}, nil]
+[:A, [0], 0, {}, nil]
+[:A, [0, 1], 0, {}, nil]
+[:A, [0, 1], 2, {z: 3}, 4]
+[:A, [0, {q: 1}], 0, {}, nil]
+[[[1], {}, nil], [[2], {}, nil]]
+[[[1, :a], {k: 1}, nil], [[2, :a], {k: 1}, nil]]
+[[[], {}, nil], [[], {}, nil]]
+[[[1], {z: 1}, nil], [[], {z: 1}, nil]]
+[[], {}, nil]
+[[1], {k: 2}, nil]
+[[], false]
+[[:rest, :*], [:keyrest, :**], [:block, :&]]
+[[:rest, :*], [:keyrest, :**], [:block, :&]]
+[1, {k: 2}]
+true
+[{k: 1}]
+[]
+[[1], {k: 2}]
+[[1], {}]
+[[{k: 1}], {}]
+[[0, 1, {k: 2}], {}]
+[[1], {k: 2}, nil]
+[[1], {k: 2}, nil]
+[[0], {k: 2}, nil]
+[1, {k: 2}]
+45150
+45150
+[1, 2]
+:again
+:again
+:again
+[{}, Hash, true, nil, true]
+[{z: 2}, Hash, true, nil, true]
+[{z: 2}, Hash, true, nil, true]
+[{z: 2}, Hash, true, nil, true]
+[{}, Sub, false, 7, true]
+[{z: 2}, Sub, false, 7, true]
+[{z: 2}, Sub, false, 7, true]
+[{z: 2}, Sub, false, 7, true]
+[{}, Hash, false, nil, false]
+[{z: 2}, Hash, false, nil, false]
+[{z: 2}, Hash, false, nil, false]
+[{z: 2}, Hash, false, nil, false]
+[{}, Hash, false, 7, true]
+[{}, Hash, true, nil, true]
+[{}, Sub, false, nil, true]
+0
+[:p, 1]
+[:m]
+0
+[NameError, "undefined method 'm' for class 'PB'"]
+[NameError, "undefined method 'zz' for class 'PB'"]
+0
+[{z: 1}, Hash, true, true, nil]
+[{z: 1}, Hash, false, true, nil]
+[{z: 1}, Hash, false, true, nil]
+{z: 1, y: 2}
+:again
+[{z: 1, y: 2}, Hash, true, true, nil]
+[1, 1]
+:again

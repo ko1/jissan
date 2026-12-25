@@ -134,7 +134,11 @@ about in a `begin` whose `rescue` / `else` / `ensure` / `retry` reads locals tha
   one site for several classes, `new`, both forms of `super`, blocks, lambdas, and methods redefined with other
   parameters (docs/keywords.md).  Its first 100 programs found, in the first version of that: the registers of
   the keywords not set before `*rest` is allocated (GC stress, 12 programs), and the order of the checks.
-  `L.call(*[1], k: 1)` with a wrong number of arguments differs from CRuby (docs/keywords.md 6).
+  `L.call(*[1], k: 1)` with a wrong number of arguments differs from CRuby (docs/keywords.md 7).
+  Its layers (`def f(...) = m(...)`, `*r, **o, &b`) were not enough: two deliberate faults, a Hash or an Array of the
+  caller handed on without a copy, passed 160 programs.  The `hand` form (`seed / 25 % 4 == 0`) hands on variables that
+  the callee, the block argument or a later argument changes, and shows them after each call: it finds both, and found
+  the marked Hash to `*rest, **nil`.  Known differences it still shows: docs/keywords.md 7 (`send` and an empty Hash).
 * `imm_mix` (alone, `seed % 25 == 5`, imm_mix.rb), 2026-12-25: small methods that call builtins of Integers, Floats,
   Symbols, nil and true, always or on a branch, in line in hot callers; the builtins are redefined, prepended,
   private or undefined at a turn.

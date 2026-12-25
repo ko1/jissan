@@ -728,9 +728,9 @@
 1 vm.rs bind_keyword_hash: `found` new_hash
 1 vm.rs bind_keyword_hash: `keywords` new_hash
 1 vm.rs bind_keyword_hash: `names` new_hash
-1 vm.rs bind_keyword_hash: `r` new_hash
 1 vm.rs bind_keyword_hash: `r` send
 1 vm.rs bind_keyword_hash: `size` new_hash
+1 vm.rs bind_keyword_hash: `special` new_hash
 1 vm.rs bind_keyword_hash: `top` new_hash
 1 vm.rs bind_keywords: `outer` bind_keyword_hash
 1 vm.rs block_arg0: `r` check_array_type
@@ -746,7 +746,7 @@
 1 vm.rs call_site_flags: `args` push_to_proc
 1 vm.rs call_site_flags: `h` push_to_proc
 1 vm.rs call_site_flags: `m` through_missing
-1 vm.rs call_site_flags: `recv` splat_marked
+1 vm.rs call_site_flags: `recv` tail_args
 1 vm.rs catch_tag: `r` taken
 1 vm.rs check_match: `e` call
 1 vm.rs check_match: `x` call
@@ -774,6 +774,9 @@
 1 vm.rs enter_func: `end` enter_rest
 1 vm.rs enter_func: `keywords` enter_rest
 1 vm.rs enter_func: `r` enter_rest
+1 vm.rs enter_rest: `code` new_array
+1 vm.rs enter_rest: `nfix` new_array
+1 vm.rs enter_rest: `outer` new_array
 1 vm.rs eqq: `r` equal
 1 vm.rs eqq: `redefined` equal
 1 vm.rs eqq: `x` equal
@@ -789,6 +792,7 @@
 1 vm.rs lay_out_params: `p` new_array
 1 vm.rs make_lazy_classes: `names` time_stub
 1 vm.rs make_lazy_classes: `own` time_stub
+1 vm.rs marked_args: `h` keyword_hash
 1 vm.rs method_missing: `recv` call_kw
 1 vm.rs missing_error_named: `cv` call
 1 vm.rs missing_error_named: `inspect` call
@@ -820,6 +824,7 @@
 1 vm.rs other_op: `re` check_range_ends
 2 vm.rs other_op: `since` call
 1 vm.rs other_op: `v` opt_float
+1 vm.rs plain_hash: `from` new_hash
 1 vm.rs push_to_proc: `p` call
 1 vm.rs push_to_proc: `v` call
 1 vm.rs run_interp: `outer` run_body
@@ -838,9 +843,9 @@
 1 vm.rs set_global_checked: `t` exc_set_backtrace
 1 vm.rs set_global_checked: `tn` exc_set_backtrace
 1 vm.rs set_global_checked: `v` check_special_global
-1 vm.rs splat_marked: `h` keyword_hash
-1 vm.rs splat_marked: `outer` keyword_hash
 1 vm.rs splat_to_a: `r` check_conversion
+1 vm.rs tail_args: `n` marked_args
+1 vm.rs tail_args: `takes` marked_args
 1 vm.rs to_s_fast: `b` to_s
 1 vm.rs to_s_fast: `redefined` to_s
 1 vm.rs to_s_fast: `x` to_s

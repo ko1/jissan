@@ -350,7 +350,7 @@ impl Vm<'_> {
         let st = self.sites[site as usize];
         let SiteBlock::Literal(func, env) = st.block else { return None };
         let o = &self.jit.opts;
-        if !(o.opt && o.inline && o.heap) || st.splat || st.kw.any() {
+        if !(o.opt && o.inline && o.heap) || st.splat.any() || st.kw.any() {
             return None;
         }
         if let Method::Builtin(_, _, owner, mid) = c.method {
@@ -385,7 +385,7 @@ impl Vm<'_> {
     /// the register of its argument, and its variable in line.
     pub(super) fn jit_attr_site(&self, site: u32, c: &Cache, code: &Code) -> Option<(bool, u32, Option<AttrSite>)> {
         let st = self.sites[site as usize];
-        if !matches!(st.block, SiteBlock::None) || st.splat || st.kw.any() {
+        if !matches!(st.block, SiteBlock::None) || st.splat.any() || st.kw.any() {
             return None;
         }
         let (writer, arg) = match (c.method, st.args.get(&code.pool)) {
@@ -506,7 +506,7 @@ impl Vm<'_> {
         self.jit.iterated += 1;
         let (regs, blk) = (self.ec.frames[at].base as usize, self.ec.frames[at].blk);
         // (the registers of the turn and of the Array are arguments: roots)
-        let a = Args { at: regs, argc: ITER_FRAME as usize - 1, blk, kw: false };
+        let a = Args { at: regs, argc: ITER_FRAME as usize - 1, blk, kw: false, own: false };
         // (what `run` puts back: a signal's handler may run, and collect, once the block returned)
         self.ec.sp = a.top();
         let r = if self.ec.frames.len() > at + 1 {

@@ -13,7 +13,7 @@
 
 use crate::enc::{Enc, Tag};
 use crate::code::{SendSite, SiteBlock, SiteForm, Tables, UnitCode, lower, unit_code};
-use crate::insn::{ASET, BLOCK_GIVEN, BinaryOp, BlockArg, CheckMatchType, DefinedType, FuncId, Insn, Keywords, LENGTH, NOT, SIZE, Sym, intern};
+use crate::insn::{ASET, BLOCK_GIVEN, BinaryOp, BlockArg, CheckMatchType, DefinedType, FuncId, Insn, Keywords, Splat, LENGTH, NOT, SIZE, Sym, intern};
 use crate::prism::{Cst, ParseResult};
 use crate::prism_ast::{self as pa, Kind, Node};
 use crate::value::{ClassId, Value as V};
@@ -43,6 +43,8 @@ pub struct FuncInfo {
     pub kw_names: u32,
     pub nkwreq: u32,
     pub kwrest: bool,
+    /// It is an anonymous one: nil if nothing comes to it.
+    pub kwanon: bool,
     /// `**nil`.
     pub nokey: bool,
     /// A block's `&b`: the last parameter, the Proc of the block given to the block (or nil).
@@ -308,7 +310,7 @@ fn refine_func(f: &mut Func<Insn>) {
     let mut send = |dst, recv, mid, args: &[Value], cache, fcall| {
         let start = pool.len() as u32;
         pool.extend_from_slice(args);
-        Insn::Send { dst, recv, mid, args: ArgList { start, len: args.len() as u32 }, cache, vcall: false, fcall, block: BlockArg::None, splat: false, kw: Keywords::None, refined: true }
+        Insn::Send { dst, recv, mid, args: ArgList { start, len: args.len() as u32 }, cache, vcall: false, fcall, block: BlockArg::None, splat: Splat::No, kw: Keywords::None, refined: true }
     };
     let insts = blocks.iter_mut().flat_map(|b| {
         let last = match &mut b.term {
@@ -417,7 +419,7 @@ pub fn refined_copy(st: &mut CompileState, u: &Unit, id: FuncId, file: u32) -> U
     st.nsites = ncaches;
     st.nclass_defs += tables.class_defs.len() as u32;
     st.nivcs += tables.nivcs;
-    let unused = SendSite { mid: Sym(0), args: Default::default(), form: SiteForm::Call, fcall: false, block: SiteBlock::None, splat: false, kw: crate::code::KwCode::NONE };
+    let unused = SendSite { mid: Sym(0), args: Default::default(), form: SiteForm::Call, fcall: false, block: SiteBlock::None, splat: Splat::No, kw: crate::code::KwCode::NONE };
     let sites = tables.sites.into_iter().map(|s| s.unwrap_or(unused)).collect();
     let refined = olds.iter().map(|&o| (new_id(o).unwrap(), u.refined.contains(&(o, true)))).collect();
     let main = FuncId(first_func);
@@ -583,7 +585,7 @@ impl<'a> Compiler<'a> {
         st.nivcs += tables.nivcs;
         st.nkw_lists += c.kw_lists.len() as u32;
         // A send in code that nothing reaches was dropped by the builder: its site stays unused.
-        let unused = SendSite { mid: Sym(0), args: Default::default(), form: SiteForm::Call, fcall: false, block: SiteBlock::None, splat: false, kw: crate::code::KwCode::NONE };
+        let unused = SendSite { mid: Sym(0), args: Default::default(), form: SiteForm::Call, fcall: false, block: SiteBlock::None, splat: Splat::No, kw: crate::code::KwCode::NONE };
         let sites = tables.sites.into_iter().map(|s| s.unwrap_or(unused)).collect();
         Unit { file, path: path.to_string(), main, first_func, funcs, maps, infos, codes, first_site, sites, first_class_def: tables.first_class_def, class_defs: tables.class_defs, first_ivc: tables.first_ivc, nivcs: tables.nivcs, first_string, strings: c.new_strings, kw_lists: c.kw_lists, once: c.once || !c.regexps.is_empty(), regexps: c.regexps, warnings: c.warnings, sigs: c.sigs, scopes, refined: c.refined_funcs }
     }
@@ -954,6 +956,7 @@ impl<'a> Compiler<'a> {
         let kws = params.iter().find(|p| p.kind == ParamKind::Keywords);
         let (nkw, nkwreq) = kws.map_or((0, 0), |p| (p.width() as u32, p.keywords.iter().filter(|k| k.1.is_none()).count() as u32));
         let (nokey, kwrest) = kws.map_or((false, false), |p| (p.keyword_rest == Some(None), matches!(p.keyword_rest, Some(Some(_)))));
+        let kwanon = kws.is_some_and(|p| p.keyword_rest == Some(Some(ANON_KWREST)));
         let kw_names = match kws {
             Some(p) => {
                 let names = p.keyword_order().map(|k| intern(self.name(k.0))).collect();
@@ -969,7 +972,7 @@ impl<'a> Compiler<'a> {
         let (pack, values) = (matches!(pack, Some("__pv" | "__mv")), pack == Some("__mv"));
         // A block in it would take `VALUES_BLOCK` as its outer block (`Vm::real_blk` reads only one level).
         assert!(!values || !body.is_some_and(has_block), "a block in a |__mv| block");
-        Ok((f, FuncInfo { nenv, block: scope == Scope::Block, nrequired, npost, block_level, rest, kw: kws.is_some(), nokey, nkw, nkwreq, kwrest, kw_names, block_param, pack, values, class_body: definee == Definee::SelfClass && scope == Scope::Method, file: self.file }))
+        Ok((f, FuncInfo { nenv, block: scope == Scope::Block, nrequired, npost, block_level, rest, kw: kws.is_some(), nokey, nkw, nkwreq, kwrest, kwanon, kw_names, block_param, pack, values, class_body: definee == Definee::SelfClass && scope == Scope::Method, file: self.file }))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1622,24 +1625,77 @@ impl<'a> Compiler<'a> {
         }
     }
 
-    /// The arguments of a call: the values, or (`true`) an Array of them if one is `*x` (`Insn::Send`); and
-    /// the keywords among them.  `named`: they may be `Keywords::Names`.
-    fn call_args(&mut self, cx: &mut Cx<'a>, a: Option<&'a Node>, named: bool) -> Result<(Vec<Value>, bool, Keywords)> {
+    /// `**kw` of the elements of keyword arguments, for `Splat::Tail`.  `quiet`: what comes after changes nothing.
+    fn tail_hash(&mut self, cx: &mut Cx<'a>, elements: &'a [Node], quiet: bool) -> Result<(Value, Splat)> {
+        let [Node { kind: Kind::AssocSplatNode { value }, .. }] = elements else { return Ok((self.hash_of(cx, elements)?, Splat::TailOwn)) };
+        let v = match value.as_deref() {
+            Some(v) => self.expr(cx, v)?,
+            // (a Hash or nil, and nothing the program can reach)
+            None => return Ok((self.anonymous(cx, &elements[0], ANON_KWREST)?, Splat::Tail)),
+        };
+        Ok((cx.ins(|d| Insn::SplatHash(d, v, !quiet)), if quiet { Splat::Tail } else { Splat::TailOwn }))
+    }
+
+    /// The arguments of a call: the values, or some of them in an Array (`Splat`), if one is `*x`; and the keywords among
+    /// them.  `named`: a call of a method, not `yield`: they may be `Keywords::Names` and `Splat::Tail`.  `block`: is
+    /// evaluated after them.
+    fn call_args(&mut self, cx: &mut Cx<'a>, a: Option<&'a Node>, named: bool, block: Option<&'a Node>) -> Result<(Vec<Value>, Splat, Keywords)> {
         if let Some(n @ Node { kind: Kind::ArgumentsNode { arguments }, .. }) = a {
             // `g(a, ...)`: `g(a, *, **, &)`.
-            if let Some((Node { kind: Kind::ForwardingArgumentsNode, .. }, lead)) = arguments.split_last() {
-                let mut arr = self.array_of(cx, lead)?;
+            if let Some((Node { kind: Kind::ForwardingArgumentsNode, .. }, lead)) = arguments.split_last()
+                && !lead.iter().any(|x| matches!(x.kind, Kind::SplatNode { .. }))
+            {
+                let mut args = Vec::with_capacity(lead.len() + 2);
+                for x in lead {
+                    args.push(self.expr(cx, x)?);
+                }
                 let rest = self.anonymous(cx, n, ANON_REST)?;
-                let rest = cx.ins(|d| Insn::SplatArray(d, rest));
-                arr = cx.ins(|d| Insn::ConcatArray(d, arr, rest));
+                args.push(cx.ins(|d| Insn::SplatArray(d, rest, true)));
+                args.push(self.anonymous(cx, n, ANON_KWREST)?);
+                return Ok((args, Splat::Tail, Keywords::Hash));
+            }
+            if named
+                && !matches!(arguments.last(), Some(Node { kind: Kind::ForwardingArgumentsNode, .. }))
+                && let Some((lead, rest, kws)) = tail_form(arguments)
+            {
+                let mut args = Vec::with_capacity(lead.len() + 2);
+                for x in lead {
+                    args.push(self.expr(cx, x)?);
+                }
+                let quiet = block.is_none_or(changes_nothing);
+                args.push(match rest {
+                    Some(Node { kind: Kind::SplatNode { expression }, .. }) => {
+                        let v = match expression {
+                            Some(x) => self.expr(cx, x)?,
+                            None => self.anonymous(cx, n, ANON_REST)?,
+                        };
+                        let shared = quiet && kws.is_none_or(|k| k.iter().all(changes_nothing));
+                        cx.ins(|d| Insn::SplatArray(d, v, shared))
+                    }
+                    _ => cx.nil(),
+                });
+                let Some(kws) = kws else { return Ok((args, Splat::Tail, Keywords::None)) };
+                let (h, splat) = self.tail_hash(cx, kws, quiet)?;
+                args.push(h);
+                return Ok((args, splat, Keywords::Hash));
+            }
+            // `g(*a, *b, **h)`
+            if named
+                && let Some((Node { kind: Kind::KeywordHashNode { elements }, .. }, lead)) = arguments.split_last()
+                && lead.iter().any(|x| matches!(x.kind, Kind::SplatNode { .. }))
+            {
+                let arr = self.array_of(cx, lead)?;
+                let (h, splat) = self.tail_hash(cx, elements, block.is_none_or(changes_nothing))?;
+                return Ok((vec![arr, h], splat, Keywords::Hash));
+            }
+            // `g(*a, ...)`
+            if let Some((Node { kind: Kind::ForwardingArgumentsNode, .. }, lead)) = arguments.split_last() {
+                let arr = self.array_of(cx, lead)?;
+                let rest = self.anonymous(cx, n, ANON_REST)?;
+                let rest = cx.ins(|d| Insn::SplatArray(d, rest, true));
+                let arr = cx.ins(|d| Insn::ConcatArray(d, arr, rest));
                 let kwrest = self.anonymous(cx, n, ANON_KWREST)?;
-                let none = cx.b.list(&[]);
-                let h = cx.ins(|d| Insn::NewHash(d, none));
-                self.send(cx, h, intern("update"), &[kwrest], false, false, BlockArg::None);
-                let list = cx.b.list(&[h]);
-                let h = cx.ins(|d| Insn::NewArray(d, list));
-                arr = cx.ins(|d| Insn::ConcatArray(d, arr, h));
-                return Ok((vec![arr], true, Keywords::Hash));
+                return Ok((vec![arr, kwrest], Splat::Tail, Keywords::Hash));
             }
             let kw = arguments.last().is_some_and(|x| matches!(x.kind, Kind::KeywordHashNode { .. }));
             // `f(**h)` passes nothing if `h` is empty: as `f(*[**h])`, whose empty Hash `invoke_splat` drops.
@@ -1656,11 +1712,11 @@ impl<'a> Compiler<'a> {
                         Some(x) => self.expr(cx, x)?,
                         None => self.anonymous(cx, n, ANON_REST)?,
                     };
-                    let rest = cx.ins(|d| Insn::SplatArray(d, rest));
+                    let rest = cx.ins(|d| Insn::SplatArray(d, rest, false));
                     let all = cx.ins(|d| Insn::ConcatArray(d, lead, rest));
-                    return Ok((vec![all, rest], true, Keywords::None));
+                    return Ok((vec![all, rest], Splat::Whole, Keywords::None));
                 }
-                return Ok((vec![self.array_of(cx, arguments)?], true, if kw { Keywords::Hash } else { Keywords::None }));
+                return Ok((vec![self.array_of(cx, arguments)?], Splat::Whole, if kw { Keywords::Hash } else { Keywords::None }));
             }
             if named
                 && let Some((Node { kind: Kind::KeywordHashNode { elements }, .. }, lead)) = arguments.split_last()
@@ -1683,16 +1739,16 @@ impl<'a> Compiler<'a> {
                     }
                 }
                 if self.opt {
-                    return Ok((args, false, Keywords::Names(self.kw_list(names.into_iter().flatten().collect()))));
+                    return Ok((args, Splat::No, Keywords::Names(self.kw_list(names.into_iter().flatten().collect()))));
                 }
                 // `GARUBY_NO_OPT=1`: every call passes a Hash.
                 let list = cx.b.list(&hash);
                 args.push(cx.ins(|d| Insn::NewHash(d, list)));
-                return Ok((args, false, Keywords::Hash));
+                return Ok((args, Splat::No, Keywords::Hash));
             }
-            return Ok((self.args(cx, a)?, false, if kw { Keywords::Hash } else { Keywords::None }));
+            return Ok((self.args(cx, a)?, Splat::No, if kw { Keywords::Hash } else { Keywords::None }));
         }
-        Ok((Vec::new(), false, Keywords::None))
+        Ok((Vec::new(), Splat::No, Keywords::None))
     }
 
     /// `h.update(v)` for `**v`: nothing if `v` is nil.
@@ -1742,7 +1798,7 @@ impl<'a> Compiler<'a> {
                         Some(v) => self.expr(cx, v)?,
                         None => self.anonymous(cx, e, ANON_KWREST)?,
                     };
-                    if self.internal {
+                    if self.internal && value.is_some() {
                         // (never nil there, and the test costs every startup)
                         self.send(cx, h, intern("update"), &[v], false, false, BlockArg::None);
                     } else {
@@ -1775,7 +1831,7 @@ impl<'a> Compiler<'a> {
                         Some(x) => self.expr(cx, x)?,
                         None => self.anonymous(cx, e, ANON_REST)?,
                     };
-                    let s = cx.ins(|d| Insn::SplatArray(d, v));
+                    let s = cx.ins(|d| Insn::SplatArray(d, v, false));
                     acc = Some(concat(cx, acc, s));
                 }
                 Kind::KeywordHashNode { elements } => chunk.push(self.hash_of(cx, elements)?),
@@ -1929,7 +1985,7 @@ impl<'a> Compiler<'a> {
 
     /// `r[args]` (`splat`: `args` is one Array).
     fn aref_i(&mut self, cx: &mut Cx, r: Value, args: &[Value], splat: bool, fc: bool) -> Value {
-        if splat { self.send_full(cx, r, BinaryOp::Aref.sym(), args, false, false, BlockArg::None, true, Keywords::None, fc) } else { self.aref(cx, r, args, fc) }
+        if splat { self.send_full(cx, r, BinaryOp::Aref.sym(), args, false, false, BlockArg::None, Splat::Whole, Keywords::None, fc) } else { self.aref(cx, r, args, fc) }
     }
 
     /// `r[args] = v`.
@@ -1938,7 +1994,7 @@ impl<'a> Compiler<'a> {
             let list = cx.b.list(&[v]);
             let last = cx.ins(|d| Insn::NewArray(d, list));
             let all = cx.ins(|d| Insn::ConcatArray(d, args[0], last));
-            self.send_full(cx, r, intern("[]="), &[all], false, false, BlockArg::None, true, Keywords::None, fc);
+            self.send_full(cx, r, intern("[]="), &[all], false, false, BlockArg::None, Splat::Whole, Keywords::None, fc);
         } else {
             let mut w = args.to_vec();
             w.push(v);
@@ -2315,7 +2371,7 @@ impl<'a> Compiler<'a> {
                 cx.push(Insn::SetGlobal(flag, t));
                 let env = cx.env;
                 let slf = cx.self_v;
-                self.send_full(cx, slf, intern("at_exit"), &[], false, false, BlockArg::Literal(id, env), false, Keywords::None, true);
+                self.send_full(cx, slf, intern("at_exit"), &[], false, false, BlockArg::Literal(id, env), Splat::No, Keywords::None, true);
                 cx.b.jump(join);
                 cx.b.seal(join);
                 cx.b.switch_to(join);
@@ -2634,7 +2690,7 @@ impl<'a> Compiler<'a> {
                 self.class_exits(cx, n, exits, v)
             }
             Kind::SuperNode { arguments, block } => {
-                let (args, splat, kw) = self.call_args(cx, arguments.as_deref(), true)?;
+                let (args, splat, kw) = self.call_args(cx, arguments.as_deref(), true, block.as_deref())?;
                 // `super(...)`: the method's block goes on, as without a block literal.
                 self.super_(cx, &args, block.as_deref(), splat, kw)
             }
@@ -2645,14 +2701,15 @@ impl<'a> Compiler<'a> {
                 if self.method_params.is_empty() || cx.definee != Definee::Unknown {
                     // A RuntimeError when it runs (vm.rs, as CRuby's): no method's parameters to pass.
                     let s = cx.self_v;
-                    return Ok(self.send_full(cx, s, intern("__zsuper_outside"), &[], false, false, BlockArg::None, false, Keywords::None, true));
+                    return Ok(self.send_full(cx, s, intern("__zsuper_outside"), &[], false, false, BlockArg::None, Splat::No, Keywords::None, true));
                 }
                 // The current values of the method's parameters, `*rest` spread and the keywords
                 // as keywords.
                 let params = self.method_params.last().unwrap().clone();
-                let (mut args, mut arr, mut kw) = (Vec::new(), None, false);
-                // (`*rest`, while it is the last)
-                let mut rest = None;
+                let (mut args, mut arr, mut kw, mut own) = (Vec::new(), None, false, false);
+                // (`*rest` is the last but for keywords)
+                let mut tail = false;
+                let quiet = block.as_deref().is_none_or(changes_nothing);
                 let concat = |cx: &mut Cx<'a>, arr: Option<Value>, x: Value| match arr {
                     None => x,
                     Some(a) => cx.ins(|d| Insn::ConcatArray(d, a, x)),
@@ -2669,7 +2726,7 @@ impl<'a> Compiler<'a> {
                         }
                         let names = names.iter().map(|&n| intern(self.name(n))).collect();
                         let list = self.kw_list(names);
-                        return self.super_(cx, &args, block.as_deref(), false, Keywords::Names(list));
+                        return self.super_(cx, &args, block.as_deref(), Splat::No, Keywords::Names(list));
                     }
                     let v = match (p.kind, p.name) {
                         // The second `_` of `def m(_, _)` is not the variable `_`: as it was given.
@@ -2678,6 +2735,15 @@ impl<'a> Compiler<'a> {
                             if p.default.is_none() { v } else { self.given_or_nil(cx, v) }
                         }
                         (ParamKind::Keywords, _) => {
+                            kw = true;
+                            if p.keywords.is_empty() && let Some(Some(rest)) = p.keyword_rest && !params.iter().any(|q| q.kind == ParamKind::Post) {
+                                let loc = self.zsuper_loc(cx, rest)?;
+                                let r = self.read(cx, loc);
+                                args.push(if rest == ANON_KWREST { r } else { cx.ins(|d| Insn::SplatHash(d, r, !quiet)) });
+                                own = rest != ANON_KWREST && !quiet;
+                                continue;
+                            }
+                            own = true;
                             let mut pairs = Vec::new();
                             for (name, _) in p.keyword_order() {
                                 pairs.push(cx.lit(V::symbol(intern(self.name(name)))));
@@ -2690,9 +2756,16 @@ impl<'a> Compiler<'a> {
                                 // CRuby's order: the `**rest` ones first.
                                 let loc = self.zsuper_loc(cx, rest)?;
                                 let r = self.read(cx, loc);
-                                h = self.send(cx, r, intern("merge"), &[h], false, false, BlockArg::None);
+                                h = if rest == ANON_KWREST {
+                                    // (nil if nothing came to it)
+                                    let none = cx.b.list(&[]);
+                                    let all = cx.ins(|d| Insn::NewHash(d, none));
+                                    self.update_unless_nil(cx, all, r);
+                                    self.send(cx, all, intern("update"), &[h], false, false, BlockArg::None)
+                                } else {
+                                    self.send(cx, r, intern("merge"), &[h], false, false, BlockArg::None)
+                                };
                             }
-                            kw = true;
                             h
                         }
                         (_, None) => return self.unsupported(n, "super without arguments with `it` or a destructured parameter"),
@@ -2701,30 +2774,34 @@ impl<'a> Compiler<'a> {
                             self.read(cx, loc)
                         }
                     };
-                    if p.kind == ParamKind::Rest {
+                    if p.kind == ParamKind::Rest && params[i + 1..].iter().all(|q| q.kind == ParamKind::Keywords) {
+                        // As `f(x, *a, **k)` (`call_args`).
+                        tail = true;
+                        args.push(cx.ins(|d| Insn::SplatArray(d, v, quiet)));
+                    } else if p.kind == ParamKind::Rest {
                         let list = cx.b.list(&std::mem::take(&mut args));
                         let lead = cx.ins(|d| Insn::NewArray(d, list));
                         let a = concat(cx, arr, lead);
-                        let s = cx.ins(|d| Insn::SplatArray(d, v));
+                        let s = cx.ins(|d| Insn::SplatArray(d, v, false));
                         arr = Some(concat(cx, Some(a), s));
-                        rest = Some(s);
                     } else {
-                        rest = None;
                         args.push(v);
                     }
                 }
-                if arr.is_none() && !kw {
-                    return self.super_(cx, &args, block.as_deref(), false, Keywords::None);
-                }
-                if let (Some(a), Some(s)) = (arr, rest) {
-                    // As `f(x, *a)` (`call_args`).
-                    return self.super_(cx, &[a, s], block.as_deref(), true, Keywords::None);
+                let keywords = if kw { Keywords::Hash } else { Keywords::None };
+                if arr.is_none() {
+                    if kw && !tail {
+                        let none = cx.nil();
+                        args.insert(args.len() - 1, none);
+                    }
+                    let splat = if own { Splat::TailOwn } else if tail || kw { Splat::Tail } else { Splat::No };
+                    return self.super_(cx, &args, block.as_deref(), splat, keywords);
                 }
                 // As one Array, so that an empty Hash of keywords passes nothing.
                 let list = cx.b.list(&args);
                 let tail = cx.ins(|d| Insn::NewArray(d, list));
                 let a = concat(cx, arr, tail);
-                self.super_(cx, &[a], block.as_deref(), true, if kw { Keywords::Hash } else { Keywords::None })
+                self.super_(cx, &[a], block.as_deref(), Splat::Whole, keywords)
             }
             Kind::LocalVariableReadNode { name, depth } => {
                 let loc = self.var(cx, n, *name, *depth)?;
@@ -2842,9 +2919,9 @@ impl<'a> Compiler<'a> {
                 if cx.definee != Definee::Unknown || self.method_params.is_empty() && self.eval_zsuper.is_none() {
                     return Err(CompileError { too_deep: false, syntax: true, line: self.pr.line_of(n.loc.start), msg: "Invalid yield".into() });
                 }
-                let (args, splat, kw) = self.call_args(cx, arguments.as_deref(), false)?;
+                let (args, splat, kw) = self.call_args(cx, arguments.as_deref(), false, None)?;
                 let args = cx.b.list(&args);
-                Ok(cx.ins(|d| Insn::InvokeBlock(d, args, kw.any(), splat)))
+                Ok(cx.ins(|d| Insn::InvokeBlock(d, args, kw.any(), splat.any())))
             }
             Kind::DefNode { name, receiver, parameters, body, locals } => {
                 let params = match parameters.as_deref() {
@@ -2883,7 +2960,7 @@ impl<'a> Compiler<'a> {
     /// The call `n` (a `CallNode`) on `recv`, which is already evaluated.
     fn call(&mut self, cx: &mut Cx<'a>, n: &'a Node, recv: Value) -> Result<Value> {
         let Kind::CallNode { receiver, name, arguments, block, .. } = &n.kind else { unreachable!() };
-        let (args, splat, kw) = self.call_args(cx, arguments.as_deref(), true)?;
+        let (args, splat, kw) = self.call_args(cx, arguments.as_deref(), true, block.as_deref())?;
         let block = match block.as_deref() {
             // The block of `refine` sees the refinements of its module.
             Some(b) if self.name(*name) == "refine" && one_arg_of_self(receiver, arguments) => {
@@ -2904,9 +2981,10 @@ impl<'a> Compiler<'a> {
         };
         let name = self.name(*name);
         let fc = fcall(n, receiver.as_deref());
-        if splat || kw.any() {
+        if splat.any() || kw.any() {
             let r = self.send_full(cx, recv, intern(name), &args, false, false, block, splat, kw, fc);
-            if splat && n.flags & pa::CALL_NODE_FLAGS_ATTRIBUTE_WRITE != 0 {
+            if splat.any() && n.flags & pa::CALL_NODE_FLAGS_ATTRIBUTE_WRITE != 0 {
+                assert!(splat == Splat::Whole, "the value of an assignment is after the splat");
                 // `a[*i] = v`: the last element of the arguments.
                 let post = cx.ins(|d| Insn::ArrayPost(d, args[0], 0, 1));
                 return Ok(cx.ins(|d| Insn::ArrayElement(d, post, 0)));
@@ -2933,7 +3011,7 @@ impl<'a> Compiler<'a> {
             return Ok(args[1]);
         }
         let vcall = n.flags & pa::CALL_NODE_FLAGS_VARIABLE_CALL != 0;
-        let r = self.send_full(cx, recv, intern(name), &args, receiver.is_some(), vcall, block, false, Keywords::None, fc);
+        let r = self.send_full(cx, recv, intern(name), &args, receiver.is_some(), vcall, block, Splat::No, Keywords::None, fc);
         // `a.x = v` and `a[i] = v` are `v`, whatever the setter returns.
         Ok(if n.flags & pa::CALL_NODE_FLAGS_ATTRIBUTE_WRITE != 0 { *args.last().unwrap_or(&r) } else { r })
     }
@@ -3249,11 +3327,11 @@ impl<'a> Compiler<'a> {
     /// `recv.mid(args) { block }`; `binop`: an operator with its own instruction may use it.
     #[allow(clippy::too_many_arguments)]
     fn send(&mut self, cx: &mut Cx, recv: Value, mid: Sym, args: &[Value], binop: bool, vcall: bool, block: BlockArg) -> Value {
-        self.send_full(cx, recv, mid, args, binop, vcall, block, false, Keywords::None, false)
+        self.send_full(cx, recv, mid, args, binop, vcall, block, Splat::No, Keywords::None, false)
     }
 
     /// A send without a block; `fcall`: as `Insn::Send`'s.
-    fn send_fc(&mut self, cx: &mut Cx, recv: Value, mid: Sym, args: &[Value], fcall: bool) -> Value { self.send_full(cx, recv, mid, args, false, false, BlockArg::None, false, Keywords::None, fcall) }
+    fn send_fc(&mut self, cx: &mut Cx, recv: Value, mid: Sym, args: &[Value], fcall: bool) -> Value { self.send_full(cx, recv, mid, args, false, false, BlockArg::None, Splat::No, Keywords::None, fcall) }
 
     /// An Integer literal: a `lit` if it is a Fixnum, else `__bignum(neg, words...)` (docs/bignum.md).
     fn int_lit(&mut self, cx: &mut Cx, value: &crate::prism::PInt) -> Value {
@@ -3266,10 +3344,10 @@ impl<'a> Compiler<'a> {
         self.send_fc(cx, s, intern("__bignum"), &args, true)
     }
 
-    /// `send`; `splat`: `args` is one Array whose elements are the arguments; `kw`, `fcall`: as `Insn::Send`'s.
+    /// `send`; `splat`, `kw`, `fcall`: as `Insn::Send`'s.
     #[allow(clippy::too_many_arguments)]
-    fn send_full(&mut self, cx: &mut Cx, recv: Value, mid: Sym, args: &[Value], binop: bool, vcall: bool, block: BlockArg, splat: bool, kw: Keywords, fcall: bool) -> Value {
-        if binop && block == BlockArg::None && !splat && !kw.any() && args.len() == 1 && let Some(op) = BinaryOp::from_sym(mid) {
+    fn send_full(&mut self, cx: &mut Cx, recv: Value, mid: Sym, args: &[Value], binop: bool, vcall: bool, block: BlockArg, splat: Splat, kw: Keywords, fcall: bool) -> Value {
+        if binop && block == BlockArg::None && !splat.any() && !kw.any() && args.len() == 1 && let Some(op) = BinaryOp::from_sym(mid) {
             return self.binop(cx, op, recv, args[0], fcall);
         }
         let args = cx.b.list(args);
@@ -3281,7 +3359,7 @@ impl<'a> Compiler<'a> {
     /// `recv <op> arg`.
     fn binop(&mut self, cx: &mut Cx, op: BinaryOp, recv: Value, arg: Value, fcall: bool) -> Value {
         if !self.opt {
-            return self.send_full(cx, recv, op.sym(), &[arg], false, false, BlockArg::None, false, Keywords::None, fcall);
+            return self.send_full(cx, recv, op.sym(), &[arg], false, false, BlockArg::None, Splat::No, Keywords::None, fcall);
         }
         let cache = self.new_cache();
         cx.ins(|dst| Insn::Binary { op, dst, recv, arg, cache, fcall })
@@ -3298,7 +3376,7 @@ impl<'a> Compiler<'a> {
     }
 
     /// `recv[args]`: `opt_aref` for one index.
-    fn aref(&mut self, cx: &mut Cx, recv: Value, args: &[Value], fcall: bool) -> Value { self.send_full(cx, recv, BinaryOp::Aref.sym(), args, true, false, BlockArg::None, false, Keywords::None, fcall) }
+    fn aref(&mut self, cx: &mut Cx, recv: Value, args: &[Value], fcall: bool) -> Value { self.send_full(cx, recv, BinaryOp::Aref.sym(), args, true, false, BlockArg::None, Splat::No, Keywords::None, fcall) }
 
     /// The index of a new send site (and its inline cache).
     fn new_cache(&mut self) -> u32 {
@@ -3441,7 +3519,7 @@ impl<'a> Compiler<'a> {
         Ok(cx.b.use_var(tmp))
     }
 
-    fn super_(&mut self, cx: &mut Cx<'a>, args: &[Value], block: Option<&'a Node>, splat: bool, kw: Keywords) -> Result<Value> {
+    fn super_(&mut self, cx: &mut Cx<'a>, args: &[Value], block: Option<&'a Node>, splat: Splat, kw: Keywords) -> Result<Value> {
         let block = match block {
             Some(b) => self.block_arg(cx, b)?,
             None => BlockArg::None,
@@ -3455,7 +3533,7 @@ impl<'a> Compiler<'a> {
     fn check_match(&mut self, cx: &mut Cx<'a>, splat: &'a Node, target: Value, kind: CheckMatchType) -> Result<Value> {
         let Kind::SplatNode { expression: Some(x) } = &splat.kind else { return self.unsupported(splat, "an anonymous *") };
         let v = self.expr(cx, x)?;
-        let pattern = cx.ins(|d| Insn::SplatArray(d, v));
+        let pattern = cx.ins(|d| Insn::SplatArray(d, v, false));
         Ok(cx.ins(|dst| Insn::CheckMatch { dst, target, pattern, kind }))
     }
 
@@ -3584,7 +3662,7 @@ impl<'a> Compiler<'a> {
                 let pairs = cx.b.list(&[k0, matchee, k1, key]);
                 let kw = cx.ins(|d| Insn::NewHash(d, pairs));
                 let class = cx.lit(V::class(ClassId::NO_MATCHING_PATTERN_KEY_ERROR));
-                let exc = self.send_full(cx, class, intern("new"), &[msg, kw], false, false, BlockArg::None, false, Keywords::Hash, false);
+                let exc = self.send_full(cx, class, intern("new"), &[msg, kw], false, false, BlockArg::None, Splat::No, Keywords::Hash, false);
                 cx.reraise(exc);
             }
         }
@@ -4391,6 +4469,36 @@ fn captured(params: &[Param], body: Option<&Node>, zsuper: &[Cst]) -> Vec<Cst> {
 /// Whether the arguments (an ArgumentsNode) have a `*x`.
 fn has_splat(a: Option<&Node>) -> bool {
     matches!(a, Some(Node { kind: Kind::ArgumentsNode { arguments }, .. }) if arguments.iter().any(|x| matches!(x.kind, Kind::SplatNode { .. })))
+}
+
+/// `f(x, *a, k: 1)`: the values, the one `*a` (or nothing) and the elements of the keywords, if that is the form of the
+/// arguments and it is no plain call (`Splat::Tail`).  Not `f(*a)`: its Array is all of them.
+type TailForm<'a> = (&'a [Node], Option<&'a Node>, Option<&'a [Node]>);
+fn tail_form(arguments: &[Node]) -> Option<TailForm<'_>> {
+    let (kws, args) = match arguments.split_last()? {
+        (Node { kind: Kind::KeywordHashNode { elements }, .. }, lead) => (Some(&elements[..]), lead),
+        _ => (None, arguments),
+    };
+    let splat = |x: &Node| matches!(x.kind, Kind::SplatNode { .. });
+    let (rest, lead) = match args.split_last() {
+        Some((r, lead)) if splat(r) => (Some(r), lead),
+        _ => (None, args),
+    };
+    let spread = kws.is_some_and(|k| k.iter().any(|e| matches!(e.kind, Kind::AssocSplatNode { .. })));
+    let whole = rest.is_some() && lead.is_empty() && kws.is_none();
+    ((rest.is_some() || spread) && !whole && !lead.iter().any(splat)).then_some((lead, rest, kws))
+}
+
+/// Evaluating `n`, after the arguments of the same call before it, cannot change them: a variable or a literal.
+fn changes_nothing(n: &Node) -> bool {
+    match &n.kind {
+        Kind::BlockNode { .. } | Kind::LocalVariableReadNode { .. } | Kind::InstanceVariableReadNode { .. } | Kind::SelfNode | Kind::NilNode | Kind::TrueNode | Kind::FalseNode
+        | Kind::IntegerNode { .. } | Kind::FloatNode { .. } | Kind::SymbolNode { .. } | Kind::StringNode { .. } => true,
+        Kind::BlockArgumentNode { expression } => expression.as_deref().is_none_or(changes_nothing),
+        Kind::AssocNode { key, value } => matches!(key.kind, Kind::SymbolNode { .. }) && changes_nothing(value),
+        Kind::AssocSplatNode { value } => value.as_deref().is_none_or(changes_nothing),
+        _ => false,
+    }
 }
 
 /// A part of an interpolation that is a literal text: `a` or `#{"a"}`.

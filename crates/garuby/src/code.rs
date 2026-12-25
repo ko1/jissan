@@ -10,7 +10,7 @@
 //!   the instruction raises.
 
 use crate::compile::FuncInfo;
-use crate::insn::{ASET, BLOCK_GIVEN, BinaryOp, BlockArg, CheckMatchType, DefinedType, FuncId, Insn, Keywords, LENGTH, NOT, SIZE, Sym};
+use crate::insn::{ASET, BLOCK_GIVEN, BinaryOp, BlockArg, CheckMatchType, DefinedType, FuncId, Insn, Keywords, LENGTH, NOT, SIZE, Splat, Sym};
 use crate::value::Value as V;
 use bassan::{ArgList, Edge, Func, Inst, Term};
 use std::fmt;
@@ -123,6 +123,7 @@ pub enum Op {
     NewArray(u32, u32, u32),
     /// (destination, value, 1 if its only use is the lone `*x` argument of a send: an Array is
     /// then passed as it is, not copied, as CRuby's `splatarray false`)
+    /// 2, 3: `Insn::SplatHash`, 3 the copied one (not a variant of its own: gcd +0.6 %, `run`'s code).
     SplatArray(u32, u32, u32),
     /// (destination, start and length of the keys and values in the pool)
     NewHash(u32, u32, u32),
@@ -226,7 +227,7 @@ pub struct SendSite {
     /// The call may call a private method (`Insn::Send`'s `fcall`).
     pub fcall: bool,
     pub block: SiteBlock,
-    pub splat: bool,
+    pub splat: Splat,
     pub kw: KwCode,
 }
 
@@ -547,7 +548,7 @@ fn fuse_branches(ops: &mut [Op]) {
 
 impl SendSite {
     /// The site of an `opt_*` op: `argc` arguments in its registers, no block.
-    fn opt(mid: Sym, argc: u32, fcall: bool) -> Self { SendSite { mid, args: ArgList { start: 0, len: argc }, form: SiteForm::Opt, fcall, block: SiteBlock::None, splat: false, kw: KwCode::NONE } }
+    fn opt(mid: Sym, argc: u32, fcall: bool) -> Self { SendSite { mid, args: ArgList { start: 0, len: argc }, form: SiteForm::Opt, fcall, block: SiteBlock::None, splat: Splat::No, kw: KwCode::NONE } }
 }
 
 impl Code {
@@ -702,7 +703,7 @@ pub fn lower(f: &Func<Insn>, info: &FuncInfo, sites: &mut Tables, jit: bool) -> 
             }
             l.line = b.lines.get(i).copied().unwrap_or(0);
             let op = match op_of(&l.rename(inst), sites, imm_arg(inst, &imm)) {
-                Op::SplatArray(d, v, _) if let Insn::SplatArray(x, _) = inst && lone[x.index()] => Op::SplatArray(d, v, 1),
+                Op::SplatArray(d, v, _) if let Insn::SplatArray(x, ..) = inst && lone[x.index()] => Op::SplatArray(d, v, 1),
                 op => op,
             };
             l.push(op);
@@ -1308,7 +1309,7 @@ fn lone_splats(f: &Func<Insn>) -> Vec<bool> {
         for inst in insts {
             f.inst_uses(inst, &mut count);
             // Not with `&b`: its `to_proc` runs before the call and may change the Array.
-            if let Insn::Send { args, splat: true, kw: Keywords::None, block, .. } = inst
+            if let Insn::Send { args, splat: Splat::Whole, kw: Keywords::None, block, .. } = inst
                 && !matches!(block, BlockArg::Pass(_) | BlockArg::Forward(_))
                 && let [a] = args.get(&f.pool)
             {
@@ -1325,7 +1326,7 @@ fn lone_splats(f: &Func<Insn>) -> Vec<bool> {
     }
     for b in &f.blocks {
         for inst in &b.insts {
-            if let Insn::SplatArray(d, _) = inst {
+            if let Insn::SplatArray(d, ..) = inst {
                 lone[d.0 as usize] &= uses[d.0 as usize] == 1;
             }
         }
@@ -1334,7 +1335,7 @@ fn lone_splats(f: &Func<Insn>) -> Vec<bool> {
     let mut out = vec![false; f.num_values as usize];
     for b in &f.blocks {
         for inst in &b.insts {
-            if let Insn::SplatArray(d, _) = inst {
+            if let Insn::SplatArray(d, ..) = inst {
                 out[d.0 as usize] = lone[d.0 as usize];
             }
         }
@@ -1687,7 +1688,8 @@ fn op_of(inst: &Insn, tables: &mut Tables, imm: Option<i32>) -> Op {
         Insn::ArgumentMissing(d, v) => Op::ArgumentMissing(d.0, v.0),
         Insn::NewString(d, i) => Op::NewString(d.0, i),
         Insn::NewArray(d, args) => Op::NewArray(d.0, args.start, args.len),
-        Insn::SplatArray(d, v) => Op::SplatArray(d.0, v.0, 0),
+        Insn::SplatArray(d, v, shared) => Op::SplatArray(d.0, v.0, shared as u32),
+        Insn::SplatHash(d, v, copy) => Op::SplatArray(d.0, v.0, 2 + copy as u32),
         Insn::NewHash(d, args) => Op::NewHash(d.0, args.start, args.len),
         Insn::ConcatArray(d, a, b) => Op::ConcatArray(d.0, a.0, b.0),
         Insn::ToArray(d, v) => Op::ToArray(d.0, v.0),
@@ -1766,6 +1768,7 @@ impl fmt::Display for Code {
                 Op::ArgumentMissing(d, v) => write!(f, "v{d} = argument_missing v{v}")?,
                 Op::NewString(d, i) => write!(f, "v{d} = new_string string{}{}", i & !crate::insn::FROZEN_STRING, if i & crate::insn::FROZEN_STRING != 0 { " frozen" } else { "" })?,
                 Op::NewArray(d, start, len) => write!(f, "v{d} = new_array pool[{start}..{}]", start + len)?,
+                Op::SplatArray(d, v, m @ 2..) => write!(f, "v{d} = splat_hash v{v}{}", if m == 3 { " (copied)" } else { "" })?,
                 Op::SplatArray(d, v, 0) => write!(f, "v{d} = splat_array v{v}")?,
                 Op::SplatArray(d, v, _) => write!(f, "v{d} = splat_array v{v} (not copied)")?,
                 Op::NewHash(d, start, len) => write!(f, "v{d} = new_hash pool[{start}..{}]", start + len)?,
