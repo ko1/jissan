@@ -275,7 +275,7 @@ fn find_file(vm: &Vm, file: &str, base: &Option<PathBuf>, features: &[String], e
     let real = std::fs::canonicalize(&c).unwrap_or(c).to_string_lossy().into_owned();
     Some(if loaded(features, &real) {
         Found::Loaded
-    } else if vm.loading.contains(&real) {
+    } else if vm.loading.iter().any(|l| l.0 == real) {
         Found::Loading(real)
     } else {
         Found::File(real)
@@ -347,7 +347,12 @@ fn expand(p: &Path) -> String {
 /// (or is being loaded: a circular require).  The feature is added after the file ran without
 /// an exception.  `top` is the first free register.
 pub(crate) fn require(vm: &mut Vm, name: &str, base: Option<PathBuf>, top: usize) -> Result {
-    let path = match find(vm, name, base)? {
+    let path = match find(vm, name, base.clone())? {
+        // Another Thread loads it: this one waits for that, and looks again (it may have failed).
+        Found::Loading(p) if vm.loading.iter().any(|l| l.0 == p && vm.fibers.thread_of(l.1) != vm.threads.current()) => {
+            vm.wait_for_load(top)?;
+            return require(vm, name, base, top);
+        }
         Found::Loaded | Found::Loading(_) => return Ok(Value::FALSE),
         Found::File(p) => p,
         Found::Embedded(src, feature) => {
@@ -360,11 +365,17 @@ pub(crate) fn require(vm: &mut Vm, name: &str, base: Option<PathBuf>, top: usize
             return Ok(Value::TRUE);
         }
     };
-    vm.loading.push(path.clone());
+    let loader = (path.clone(), vm.fibers.current());
+    vm.loading.push(loader.clone());
     let r = if path.ends_with(crate::cext::EXT) { crate::cext::load(vm, &path, top) } else { load_file(vm, &path, top) };
-    vm.loading.pop();
+    if let Some(i) = vm.loading.iter().rposition(|l| *l == loader) {
+        vm.loading.remove(i);
+    }
+    if r.is_ok() {
+        push_feature(vm, path);
+    }
+    vm.load_ended();
     r?;
-    push_feature(vm, path);
     Ok(Value::TRUE)
 }
 

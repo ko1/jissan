@@ -22,6 +22,9 @@ static COUNT: [AtomicU32; NSIG] = [const { AtomicU32::new(0) }; NSIG];
 /// Signals wait (`hold`): a handler of the program runs (as in CRuby), nothing is armed.
 static HELD: AtomicBool = AtomicBool::new(false);
 
+/// The timer of the Threads fired (thread.rs): `Vm::check_ints` may switch.
+static TICK: AtomicBool = AtomicBool::new(false);
+
 /// `Vm::send_op` makes the frame itself of a method whose frame has at most this many registers:
 /// `SMALL_FRAME`, or 0 (armed; no frame is so small).
 pub static SMALL: Shared<u16, 1> = Shared::new([SMALL_FRAME as u16]);
@@ -63,6 +66,35 @@ pub fn arrived(signo: usize) {
     }
 }
 
+/// The timer fired: called by its C handler.  A handler of the program that runs does not hold it back.
+pub fn tick() {
+    TICK.store(true, Relaxed);
+    compiler_fence(SeqCst);
+    poke();
+}
+/// Did it fire since the last time?  (After `disarm`.)
+pub fn take_tick() -> bool { TICK.swap(false, Relaxed) }
+
+/// The next check has something to do: the VM's own word to itself.
+pub fn poke() {
+    set_came(true);
+    compiler_fence(SeqCst);
+    arm();
+}
+
+/// A signal waits to be dealt with.
+pub fn signals() -> bool { COUNT.iter().any(|c| c.load(Relaxed) > 0) }
+
+/// Every check asks from now on (before anything is compiled): `GARUBY_THREAD_STRESS`.
+pub fn ask_always() {
+    ASK.store(true, Relaxed);
+    QUIET.store(STRESS, Relaxed);
+    set_came(came());
+    SMALL.set(0, 0);
+}
+static ASK: AtomicBool = AtomicBool::new(false);
+fn asks_always() -> bool { stress_every() != 0 || ASK.load(Relaxed) }
+
 /// Makes the tests fail.
 fn arm() {
     SMALL.set(0, 0);
@@ -78,7 +110,7 @@ fn arm() {
 pub fn disarm(words: &Words, redefined: &[u16; NBOPS]) {
     set_came(false);
     compiler_fence(SeqCst);
-    if stress_every() == 0 {
+    if !asks_always() {
         SMALL.set(0, SMALL_FRAME as u16);
     }
     show_ops(redefined);
@@ -126,7 +158,7 @@ pub fn set_ops(redefined: &[u16; NBOPS]) {
 /// (Under stress the interpreter's words stay armed: every place that may take a signal asks, and any
 /// of them may be where one comes.)
 fn show_ops(redefined: &[u16; NBOPS]) {
-    let armed = stress_every() != 0;
+    let armed = asks_always();
     redefined.iter().enumerate().for_each(|(i, r)| OPS.set(i, if armed { !0 } else { crate::vm::ops_word(*r) }));
 }
 
@@ -142,7 +174,7 @@ pub fn take() -> Option<usize> {
 pub fn hold(on: bool) {
     HELD.store(on, Relaxed);
     compiler_fence(SeqCst);
-    if !on && COUNT.iter().any(|c| c.load(Relaxed) > 0) {
+    if !on && signals() {
         set_came(true);
         compiler_fence(SeqCst);
         arm();

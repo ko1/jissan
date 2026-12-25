@@ -1,0 +1,12 @@
+ArgumentError
+"ASCII incompatible encoding (UTF-32BE)"
+true
+TypeError
+:fine
+:ens
+:ok
+:ok
+#<RuntimeError: RuntimeError>
+#<RuntimeError: will raise in sleep>
+"raise from ensure"
+:ok

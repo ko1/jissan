@@ -1,0 +1,125 @@
+true
+["boom", "boom", "boom"]
+true
+nil
+RuntimeError: early
+:no
+:outer
+false
+true
+[:in, :still]
+["blk"]
+ArgumentError: unknown mask signature
+TypeError: no implicit conversion of Integer into Hash
+ArgumentError: block is needed.
+"self"
+"self"
+200000
+3
+nil
+"hi\n"
+nil
+Process::Waiter
+true
+3
+true
+fatal: No live threads left. Deadlock?
+ThreadError: deadlock; recursive locking
+ThreadError: deadlock; lock already owned by another fiber belonging to the same thread
+ThreadError: Attempt to unlock a mutex which is locked by another thread/fiber
+true
+false
+false
+false
+ThreadError: Attempt to unlock a mutex which is locked by another thread/fiber
+ThreadError: Attempt to unlock a mutex which is not locked
+ThreadError: must be called with a block
+ThreadError: Attempt to unlock a mutex which is not locked
+false
+true
+false
+:u
+false
+ArgumentError: time interval must not be negative
+TypeError: can't convert String into time interval
+ThreadError: Attempt to unlock a mutex which is not locked
+nil
+0
+true
+true
+false
+ThreadError: current fiber not owner
+false
+true
+:mon
+false
+FiberError: fiber called across threads
+[1, nil]
+5
+true
+[:y, :z]
+7
+[:v]
+false
+1
+1
+"b"
+1
+2
+nil
+ThreadError: must be called with a block
+ArgumentError: tried to create Proc object without a block
+ThreadError: uninitialized thread - check 'Th2#initialize'
+8
+ThreadError: already initialized thread - thread_edges.rb:120
+LocalJumpError: break from proc-closure
+LocalJumpError: unexpected return
+UncaughtThrowError: uncaught throw :x
+nil
+3
+ThreadError: stopping only thread
+ThreadError: killed thread
+nil
+true
+nil
+true
+1
+nil
+Thread
+TypeError: no implicit conversion of String into Float
+ArgumentError: can't trap reserved signal: SIGVTALRM
+ThreadError: can't be called from trap context
+true
+2
+1
+false
+true
+2
+nil
+ClosedQueueError: queue closed
+TypeError: can't convert Integer into Array
+ThreadError: queue empty
+ArgumentError: can't set a timeout if non_block is enabled
+NoMethodError: undefined method 'initialize_copy' for an instance of Thread::Queue
+ThreadError: queue full
+nil
+1
+2
+ArgumentError: queue size must be positive
+ArgumentError: queue size must be positive
+NoMethodError: undefined method 'initialize_copy' for an instance of Thread::ConditionVariable
+"nm"
+ArgumentError: string contains null byte
+0
+3
+true
+true
+ThreadError: can't move to the enclosed thread group
+"#<Thread:X run>"
+"#<Thread:X thread_edges.rb:148 run>"
+false
+false
+KeyError: key not found: :nokey
+1
+:nokey
+SystemExit: SystemExit

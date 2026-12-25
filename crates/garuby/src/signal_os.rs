@@ -23,6 +23,9 @@ unsafe extern "C" {
     fn sigaction(signo: c_int, new: *const SigAction, old: *mut SigAction) -> c_int;
     fn pthread_sigmask(how: c_int, set: *const [u64; 16], old: *mut [u64; 16]) -> c_int;
     fn kill(pid: c_int, signo: c_int) -> c_int;
+    fn timer_create(clock: c_int, event: *const SigEvent, timer: *mut usize) -> c_int;
+    fn timer_settime(timer: usize, flags: c_int, new: *const [TimeSpec; 2], old: *mut [TimeSpec; 2]) -> c_int;
+    fn gettid() -> c_int;
     fn ppoll(fds: *mut PollFd, n: u64, timeout: *const TimeSpec, mask: *const [u64; 16]) -> c_int;
 }
 
@@ -208,8 +211,54 @@ pub fn poll(fds: &mut [PollFd], time: Option<std::time::Duration>, probe: bool) 
     n.max(0) as usize
 }
 
-/// What ends the system call of a worker (blop.rs): CRuby keeps this signal for the same.
-pub const KICK: c_int = 26;
+/// `struct sigevent`.
+#[repr(C)]
+struct SigEvent {
+    value: usize,
+    signo: c_int,
+    notify: c_int,
+    tid: c_int,
+    rest: [c_int; 11],
+}
+
+/// The signal of the timer: CRuby keeps it for its own use too (`trap` refuses it).
+const VTALRM: c_int = 26;
+const SA_RESTART: c_int = 0x1000_0000;
+const SIGEV_THREAD_ID: c_int = 4;
+const MONOTONIC: c_int = 1;
+
+extern "C" fn on_timer(_: c_int) { crate::interrupt::tick(); }
+
+/// The timer of the Threads (docs/threads.md 4).
+pub struct Timer(usize);
+
+impl Timer {
+    /// One that calls `interrupt::tick` on the thread that makes it.  The system calls of a C library go on after it
+    /// (`SA_RESTART`).  A child process gets neither the timer nor the handler.
+    pub fn new() -> Option<Timer> {
+        let new = SigAction { handler: on_timer as *const () as usize, mask: [!0; 16], flags: SA_ONSTACK | SA_RESTART, restorer: 0 };
+        // S3: as in `set`; the handler is async-signal-safe.
+        if unsafe { sigaction(VTALRM, &new, std::ptr::null_mut()) } != 0 {
+            return None;
+        }
+        // S10: no argument.
+        let tid = unsafe { gettid() };
+        let event = SigEvent { value: 0, signo: VTALRM, notify: SIGEV_THREAD_ID, tid, rest: [0; 11] };
+        let mut id = 0;
+        // S11: structs of libc's layout; the id is written when it is 0.
+        if unsafe { timer_create(MONOTONIC, &event, &mut id) } != 0 { None } else { Some(Timer(id)) }
+    }
+
+    /// Once, after `time` (zero: never).
+    pub fn set(&self, time: std::time::Duration) {
+        let new = [TimeSpec { sec: 0, nsec: 0 }, TimeSpec { sec: time.as_secs() as i64, nsec: time.subsec_nanos() as i64 }];
+        // S12: a timer that `new` made and nothing deletes.
+        unsafe { timer_settime(self.0, 0, &new, std::ptr::null_mut()) };
+    }
+}
+
+/// What ends the system call of a worker (blop.rs): the last real-time signal.  (Not the timer's: that one restarts calls.)
+pub const KICK: c_int = 64;
 
 extern "C" fn on_kick(_: c_int) {}
 

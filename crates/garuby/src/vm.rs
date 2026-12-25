@@ -51,6 +51,8 @@ mod jit_consts;
 pub(crate) mod jit_clone;
 #[path = "signals.rs"]
 pub(crate) mod signals;
+#[path = "thread.rs"]
+pub(crate) mod thread;
 
 thread_local! {
     /// `missing_error_named` is calling a `name` / `inspect` (one that fails the same way would recurse).
@@ -97,7 +99,7 @@ impl ConstTable {
         self.forget(*name);
         Some(v)
     }
-    fn forget(&mut self, name: Sym) {
+    pub(crate) fn forget(&mut self, name: Sym) {
         self.order.retain(|n| *n != name);
         self.deprecated.retain(|n| *n != name);
         self.private.retain(|n| *n != name);
@@ -188,6 +190,7 @@ fn jump<T>(kind: JumpKind, tag: usize, value: Value) -> Result<T> {
         JumpKind::Break => "break from proc-closure",
         JumpKind::Return => "unexpected return",
         JumpKind::Throw => "throw",
+        JumpKind::Kill => "kill",
     };
     Err(Box::new(RubyError { class: ClassId::JUMP, msg: msg.into(), obj: None, extra: None, cause: Value::NIL, jump: Some(Jump { kind, tag, value }), backtrace: Vec::new() }))
 }
@@ -754,6 +757,10 @@ pub(crate) struct Ctx {
 }
 
 impl Ctx {
+    /// Where the registers and the frames are.
+    #[cfg(any(debug_assertions, feature = "gc_check"))]
+    pub(crate) fn stacks(&self) -> (*const Value, *const Frame) { (self.regs_base, self.frames_base) }
+
     /// The only way a block gets on `blocks`: the buffer may move.
     #[inline(always)]
     fn push_block(&mut self, b: BlockRef) {
@@ -816,12 +823,15 @@ pub struct Vm<'p> {
     /// The exception (or `break` / `return`) on its way out of machine code that returned
     /// `EXC` (docs/jit.md 3.4).
     pub(crate) jit_err: Option<Box<RubyError>>,
-    /// The features being loaded (their paths), innermost last: a `require` of one is circular.
-    pub(crate) loading: Vec<String>,
+    /// The features being loaded (their paths), innermost last, and the fiber that loads each: its `require` of one is
+    /// circular, that of another Thread waits.
+    pub(crate) loading: Vec<(String, usize)>,
     /// The context running.
     pub(crate) ec: Ctx,
     /// The fibers: the contexts that do not run (fiber.rs).
     pub(crate) fibers: crate::fiber::Fibers<'p>,
+    /// The Threads (thread.rs); until the program makes one, the main one.
+    pub(crate) threads: thread::Threads,
     pub(crate) heap: Heap,
     pub(crate) classes: Vec<Class>,
     /// The lexical scopes: (the class or module, the scope around it).  0 is Object's.
@@ -998,6 +1008,7 @@ impl<'p> Vm<'p> {
             loading: Vec::new(),
             ec: Ctx::main(),
             fibers: crate::fiber::Fibers::new(),
+            threads: thread::Threads::new(),
             heap: Heap::new(heap),
             classes: Vec::new(),
             crefs: vec![(ClassId::OBJECT, 0)],
@@ -1213,6 +1224,7 @@ impl<'p> Vm<'p> {
                 crate::builtins::file_stub(self);
                 // (until here they wait: no handler and no exception could run in half a prelude)
                 self.signals_start();
+                self.threads_start();
                 self.track_defs = true;
                 r = self.run_requires();
                 if r.is_err() {
@@ -1225,6 +1237,7 @@ impl<'p> Vm<'p> {
             }
         }
         let mut end = self.finish(r);
+        self.threads_end();
         // As CRuby: the exception is told of, and then the IOs write what they have.
         if let Err(e) = &mut end
             && std::mem::take(&mut e.reported)
@@ -1580,6 +1593,7 @@ impl<'p> Vm<'p> {
         }
         c.forward(&mut self.main);
         self.autoloads.values_mut().for_each(|v| c.forward(v));
+        self.threads.trace(&mut c);
         if self.cext.used() {
             self.cext.trace(&mut c);
             self.ec.cext.trace(&mut c, None);
@@ -2179,11 +2193,11 @@ impl<'p> Vm<'p> {
         }
     }
 
-    /// Math (math.rs) is made and the Mutex family (sync.rb) loaded at the first reference to one of their names.
+    /// Math (math.rs) and Thread with the Mutex family (thread.rs) are made at the first reference to one of their names.
     #[cold]
     #[inline(never)]
     fn lazy_lib_const(&mut self, name: Sym, top: usize) -> Option<Result<()>> {
-        let (path, src): (&str, &[u8]) = match name.name().as_str() {
+        match name.name().as_str() {
             "Math" => {
                 if self.classes[ClassId::OBJECT.0 as usize].constants.contains_key(&name) {
                     return None;
@@ -2192,13 +2206,9 @@ impl<'p> Vm<'p> {
                 return Some(Ok(()));
             }
             "SystemExit" | "SignalException" | "Interrupt" | "Signal" if !self.ext_loaded => return Some(self.load_ext(top)),
-            "Mutex" | "ConditionVariable" | "Queue" | "SizedQueue" | "ClosedQueueError" | "ThreadError" => ("<internal:sync>", include_bytes!("sync.rb")),
+            n if thread::NAMES.contains(&n) && !self.threads.made() => return Some(thread::make(self, top)),
             _ => return None,
-        };
-        if self.classes[ClassId::OBJECT.0 as usize].constants.contains_key(&intern("Mutex")) {
-            return None;
         }
-        Some(crate::require::load_source(self, path, src, top).map(|_| ()))
     }
 
     /// File::Constants (fileconst.rb) is loaded at the first reference to it or one of its names, in a File / IO scope.
@@ -2221,6 +2231,10 @@ impl<'p> Vm<'p> {
         if self.class_name(c) == "Errno" {
             let n = name.name();
             return Ok(crate::builtins::errno_class_named(self, &n).map(Value::class));
+        }
+        if self.class_name(c) == "Process" && name.name() == "Waiter" && !self.threads.made() {
+            thread::make(self, top)?;
+            return Ok(self.const_from(c, name));
         }
         if self.class_name(c) == "IO" && IO_RB_CONSTS.contains(&name.name().as_str()) || self.class_name(c) == "Process" && PROCESS_CONSTS.contains(&name.name().as_str()) {
             crate::stdio::load_io(self, top)?;
@@ -2282,12 +2296,12 @@ impl<'p> Vm<'p> {
         Ok(true)
     }
 
-    /// `c::name` is a constant that its first reference makes: Object's, Thread's (sync.rb) and File's / IO's.
+    /// `c::name` is a constant that its first reference makes: Object's and File's / IO's.
     #[cold]
     fn lazy_pending_in(&self, c: ClassId, name: Sym) -> bool {
         match self.class_name(c) {
             _ if c == ClassId::OBJECT => self.lazy_pending(name),
-            "Thread" => matches!(name.name().as_str(), "Mutex" | "ConditionVariable" | "Queue" | "SizedQueue") && self.lazy_pending(name),
+            "Process" if name.name() == "Waiter" => !self.threads.made(),
             "Process" if PROCESS_CONSTS.contains(&name.name().as_str()) => !crate::stdio::io_rb_loaded(self),
             "Process" => name.name().starts_with("CLOCK_") && name.name() != "CLOCK_MONOTONIC" && !self.classes[c.0 as usize].constants.contains_key(&name),
             "IO" if IO_RB_CONSTS.contains(&name.name().as_str()) => !crate::stdio::io_rb_loaded(self),
@@ -2305,7 +2319,7 @@ impl<'p> Vm<'p> {
         match name.name().as_str() {
             "Math" | "ObjectSpace" | "FileTest" | "ARGF" | "RbConfig" | "TOPLEVEL_BINDING" => !made(name),
             "SystemExit" | "SignalException" | "Interrupt" | "Signal" => !self.ext_loaded,
-            "Mutex" | "ConditionVariable" | "Queue" | "SizedQueue" | "ClosedQueueError" | "ThreadError" => !made(intern("Mutex")),
+            n if thread::NAMES.contains(&n) => !self.threads.made(),
             _ => false,
         }
     }
@@ -4024,9 +4038,11 @@ impl<'p> Vm<'p> {
             // (its block: the caller of the method, not what yields to the block)
             i = frames[..=at].iter().rposition(|h| h.flags & (IS_HOME | BUILTIN) == IS_HOME && h.home == f.home).unwrap_or(at);
         };
-        let home = self.outer_home(self.frame_match_home(f));
-        if home == self.ec.root_home && self.ec.root_match != 0 { self.ec.root_match } else { home }
+        self.own_home(self.outer_home(self.frame_match_home(f)))
     }
+
+    /// The block of a fiber or a Thread has a `$~` and a `$_` of its own, not those of the method it was made in.
+    fn own_home(&self, home: u64) -> u64 { if home == self.ec.root_home && self.ec.root_match != 0 { self.ec.root_match } else { home } }
 
     fn outer_home(&self, mut home: u64) -> u64 {
         let frames = &self.ec.frames;
@@ -4055,7 +4071,7 @@ impl<'p> Vm<'p> {
 
     fn line_home(&self) -> u64 {
         let f = self.ec.frames.iter().rev().find(|f| f.flags & BUILTIN == 0 && !self.files[self.codes[f.func.0 as usize].file as usize].starts_with("<internal:") && !self.embedded.contains(&self.codes[f.func.0 as usize].file));
-        f.map_or(0, |f| self.outer_home(self.frame_match_home(f)))
+        f.map_or(0, |f| self.own_home(self.outer_home(self.frame_match_home(f))))
     }
 
     fn frame_match_home(&self, f: &Frame) -> u64 {
@@ -6703,8 +6719,6 @@ impl<'p> Vm<'p> {
                         Ok(v) => (d, v),
                     },
                     None if self.lazy_file_const(c, name, top)?.is_some() => (d, self.const_from(c, name).unwrap()),
-                    // Thread::Mutex and friends (sync.rb defines them in Thread).
-                    None if self.class_name(c) == "Thread" && self.lazy_lib_const(name, top).transpose()?.is_some() && self.const_from(c, name).is_some() => (d, self.const_from(c, name).unwrap()),
                     None => match err_named(ClassId::NAME_ERROR, format!("uninitialized constant {}::{}", self.class_display(c), name.name()), name, Value::class(c)) {
                         Err(e) => (d, self.const_missing(c, name, e, top)?),
                         Ok(v) => (d, v),
@@ -7457,5 +7471,5 @@ mod tests {
 /// Constants of IO that io.rb makes (the first reference loads it).
 const IO_RB_CONSTS: &[&str] = &["TimeoutError", "WaitReadable", "WaitWritable", "EAGAINWaitReadable", "EAGAINWaitWritable", "EWOULDBLOCKWaitReadable", "EWOULDBLOCKWaitWritable", "EINPROGRESSWaitReadable", "EINPROGRESSWaitWritable"];
 /// Those of process.rb, which is loaded with io.rb.
-const PROCESS_CONSTS: &[&str] = &["Status", "WNOHANG", "WUNTRACED", "Waiter"];
+const PROCESS_CONSTS: &[&str] = &["Status", "WNOHANG", "WUNTRACED"];
 const FILE_CONSTS: &[&str] = &["READABLE", "WRITABLE", "PRIORITY", "Constants", "RDONLY", "WRONLY", "RDWR", "APPEND", "CREAT", "EXCL", "NONBLOCK", "TRUNC", "NOCTTY", "BINARY", "SHARE_DELETE", "SYNC", "DSYNC", "NOFOLLOW", "DIRECTORY", "TMPFILE", "NOATIME", "LOCK_SH", "LOCK_EX", "LOCK_NB", "LOCK_UN", "NULL", "FNM_SYSCASE", "FNM_NOESCAPE", "FNM_PATHNAME", "FNM_DOTMATCH", "FNM_CASEFOLD", "FNM_EXTGLOB", "FNM_SHORTNAME", "SEEK_SET", "SEEK_CUR", "SEEK_END", "SEEK_DATA", "SEEK_HOLE"];

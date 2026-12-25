@@ -293,6 +293,10 @@ pub(crate) fn print(vm: &mut Vm, io: At, a: &Args) -> Result<()> {
 
 /// `puts` to the IO at `io`, as rb_io_puts.
 pub(crate) fn puts(vm: &mut Vm, io: At, a: &Args) -> Result<()> {
+    // (CRuby waits there, or could: what `handle_interrupt` holds until then comes before anything is written)
+    if vm.int_waits() {
+        vm.check_ints_blocking(a.top())?;
+    }
     if a.argc == 0 {
         return vm.io_write(io, b"\n", a.top());
     }

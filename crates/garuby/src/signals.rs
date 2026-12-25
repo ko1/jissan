@@ -52,27 +52,35 @@ impl Vm<'_> {
     pub(crate) fn check_ints(&mut self) -> Result<()> { self.check_ints_at(self.ec.sp) }
 
     /// `check_ints` in a builtin, whose registers in use end at `top`.
-    pub(crate) fn check_ints_at(&mut self, top: usize) -> Result<()> {
+    pub(crate) fn check_ints_at(&mut self, top: usize) -> Result<()> { self.ints_at(top, false) }
+
+    /// `check_ints_at` where the program waits (`handle_interrupt`'s `:on_blocking`).
+    pub(crate) fn check_ints_blocking(&mut self, top: usize) -> Result<()> { self.ints_at(top, true) }
+
+    fn ints_at(&mut self, top: usize, blocking: bool) -> Result<()> {
         if self.int_stress != 0 {
             self.int_stress_tick();
         }
-        if !interrupt::came() {
+        if !interrupt::came() && !(blocking && self.int_waits()) && !self.threads.stressed() {
             return Ok(());
         }
         interrupt::disarm(&self.ints, &self.redefined);
-        if interrupt::held() {
-            return Ok(());
-        }
         let top = top.max(self.ec.sp);
-        self.int_served += 1;
-        while let Some(n) = interrupt::take() {
-            interrupt::hold(true);
-            let r = self.signal_exec(n, top);
-            interrupt::hold(false);
-            r?;
+        // The main Thread runs the handlers.
+        if !interrupt::held() && self.threads.current() == 0 {
+            self.int_served += 1;
+            while let Some(n) = interrupt::take() {
+                interrupt::hold(true);
+                let r = self.signal_exec(n, top);
+                interrupt::hold(false);
+                if r.is_err() {
+                    self.int_again();
+                }
+                r?;
+            }
         }
         // (`hold(false)` armed for those that the loop took since)
-        Ok(())
+        if self.threads.quiet() { Ok(()) } else { self.thread_ints(blocking) }
     }
 
     /// `run` while an interrupt is pending: the frame on top returns, and then the handlers run, as after
@@ -139,14 +147,16 @@ impl Vm<'_> {
                 return Ok(());
             }
             let (class, msg) = if n == INT { ("Interrupt", String::new()) } else { ("SignalException", format!("SIG{}", signame(n as i64).expect("one of `CAUGHT`"))) };
-            return Err(self.ext_exception(class, msg, "@signo", n, top)?);
+            let e = self.ext_exception(class, msg, "@signo", n, top)?;
+            return self.thread_masked(e);
         }
         // (CRuby runs no immediate: `trap(sig, 3)`)
         if !cmd.is_object() {
             return Ok(());
         }
         if self.string_bytes(cmd).is_some_and(|b| b == b"EXIT") {
-            return Err(self.ext_exception("SystemExit", "exit".to_string(), "@status", 0, top)?);
+            let e = self.ext_exception("SystemExit", "exit".to_string(), "@status", 0, top)?;
+            return self.thread_masked(e);
         }
         self.trap_call(cmd, n, top)
     }
@@ -155,7 +165,7 @@ impl Vm<'_> {
 
     /// An object of one of ext.rb's classes, as its `initialize` would make it.  No method is called: the
     /// program may have its own `Hash#key` or `Array#each`.
-    fn ext_exception(&mut self, class: &str, msg: String, ivar: &str, n: usize, top: usize) -> Result<Box<RubyError>> {
+    pub(crate) fn ext_exception(&mut self, class: &str, msg: String, ivar: &str, n: usize, top: usize) -> Result<Box<RubyError>> {
         if !self.ext_loaded {
             self.load_ext(top)?;
         }
@@ -383,7 +393,7 @@ fn kill(vm: &mut Vm, a: Args) -> Result {
         }
     }
     if interrupt::came() {
-        vm.check_ints_at(a.top())?;
+        vm.check_ints_blocking(a.top())?;
     }
     Ok(Value::fixnum(a.argc as i64 - 1).expect("a count"))
 }
@@ -457,7 +467,7 @@ pub(crate) fn define(vm: &mut Vm) {
             return err(ClassId::RANGE_ERROR, format!("{shown} out of Time range"));
         }
         let t = std::time::Instant::now();
-        vm.blop_sleep(secs.map(|s| std::time::Duration::from_secs_f64(s.clamp(0.0, 1e9))), a.top())?;
+        vm.thread_sleep(secs.map(|s| std::time::Duration::from_secs_f64(s.clamp(0.0, 1e9))), a.top())?;
         Ok(Value::fixnum(t.elapsed().as_secs_f64().round() as i64).unwrap())
     });
 }

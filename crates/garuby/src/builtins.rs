@@ -292,8 +292,9 @@ fn kernel(vm: &mut Vm) {
         }
         // (as CRuby's: what `p` prints is out when it returns)
         if a.argc > 0 && let Some(at) = plain_stdout(vm) {
-            let r = vm.io_flush(crate::io::At::Root(at), a.top());
-            vm.ec.roots.truncate(at);
+            let at = crate::io::At::Root(at);
+            let r = if vm.threads.quiet() { vm.io_flush(at, a.top()) } else { vm.uninterrupted(|vm| vm.io_flush(at, a.top())) };
+            vm.ec.roots.truncate(vm.ec.roots.len() - 1);
             r?;
         }
         match a.argc {
@@ -2307,13 +2308,7 @@ pub(crate) fn exc_backtrace_locations(vm: &mut Vm, exc: Value) -> Value {
 
 /// An Array of `Thread::Backtrace::Location` for (file, line, label).
 fn new_locations(vm: &mut Vm, parts: Vec<(String, u32, String)>) -> Value {
-    let find = |vm: &Vm, under: ClassId, n: &str| match vm.classes[under.0 as usize].constants.get(&intern(n)).map(|v| v.kind()) {
-        Some(Kind::Class(c)) => Some(c),
-        _ => None,
-    };
-    let Some(class) = find(vm, ClassId::OBJECT, "Thread").and_then(|t| find(vm, t, "Backtrace")).and_then(|b| find(vm, b, "Location")) else {
-        return Value::NIL;
-    };
+    let class = vm.threads.location;
     let [path_s, lineno_s, label_s] = loc_syms();
     let arr = vm.new_array(Vec::with_capacity(parts.len()));
     let ra = vm.push_root(arr);
@@ -2386,6 +2381,11 @@ fn caller_range(vm: &Vm, a: &Args, n: usize) -> std::result::Result<Option<(usiz
 /// `caller` / `caller_locations`: the frames of the calling code, `locations` or Strings.
 fn caller(vm: &mut Vm, a: &Args, locations: bool) -> Result {
     let places = vm.frame_places(true);
+    places_value(vm, a, places, locations)
+}
+
+/// Those of `places` that the arguments choose, as `caller` gives them.
+pub(crate) fn places_value(vm: &mut Vm, a: &Args, places: Vec<crate::heap::Place>, locations: bool) -> Result {
     match caller_range(vm, a, places.len()) {
         Err(m) => err(ClassId::ARGUMENT_ERROR, m),
         Ok(None) => Ok(Value::NIL),
@@ -2430,60 +2430,14 @@ fn base_label(label: &str) -> &str {
     }
 }
 
-thread_local! { static REPORT_ON_EXCEPTION: std::cell::Cell<bool> = const { std::cell::Cell::new(true) }; }
-
 /// `Thread::Backtrace::Location`: made only by `backtrace_locations`.
 fn backtrace_location(vm: &mut Vm) {
     let thread = vm.new_class(ClassId::OBJECT, intern("Thread"), Some(ClassId::OBJECT), false);
-    // No threads here: only the setting is kept (a user-visible flag, as the default of new threads).
-    let tsc = vm.classes[thread.0 as usize].meta.expect("Thread's singleton class");
-    vm.def(tsc, "report_on_exception", 0, |_vm, _a| Ok(Value::bool(REPORT_ON_EXCEPTION.with(|c| c.get()))));
-    vm.def(tsc, "report_on_exception=", 1, |vm, a| {
-        let v = vm.arg(&a, 0);
-        REPORT_ON_EXCEPTION.with(|c| c.set(v.truthy()));
-        Ok(v)
-    });
-    for name in ["new", "start", "fork"] {
-        vm.def(tsc, name, -1, |vm, a| {
-            if a.blk == NO_BLOCK {
-                let class = Value::class(const_class(vm, ClassId::OBJECT, "ThreadError").unwrap_or(ClassId::STANDARD_ERROR));
-                let msg = vm.new_string(b"must be called with a block".to_vec());
-                let e = vm.send(class, intern("new"), &[msg], a.top())?;
-                return Err(vm.error_from(e));
-            }
-            err(ClassId::NOT_IMPLEMENTED_ERROR, "threads are not supported")
-        });
-    }
-    // `Thread.current[:k]`: fiber-local storage of the one (main) thread, in a Hash kept in a global.
-    vm.def(tsc, "current", 0, |vm, a| {
-        let Kind::Class(thread) = vm.recv(&a).kind() else { unreachable!() };
-        let cur = intern("$__thread_current");
-        let t = vm.global(cur);
-        if t != Value::NIL {
-            return Ok(t);
-        }
-        let t = vm.new_object(thread);
-        // Rooted (as a global) before the Hash is allocated.
-        vm.set_global(cur, t);
-        // The collector moves objects: `t` is read again from the global after the allocation.
-        let h = vm.new_hash();
-        let t = vm.global(cur);
-        vm.set_ivar(t, intern("@__locals"), h)?;
-        Ok(t)
-    });
-    vm.def(thread, "[]", 1, |vm, a| {
-        let k = Value::symbol(vm.name_arg(&a, 0)?);
-        let h = vm.get_ivar(vm.recv(&a), intern("@__locals"));
-        Ok(vm.hash_get(h, k, a.top())?.unwrap_or(Value::NIL))
-    });
-    vm.def(thread, "[]=", 2, |vm, a| {
-        let k = Value::symbol(vm.name_arg(&a, 0)?);
-        let (v, h) = (vm.arg(&a, 1), vm.get_ivar(vm.recv(&a), intern("@__locals")));
-        vm.hash_set(h, k, v, a.top())?;
-        Ok(vm.arg(&a, 1))
-    });
+    // The constant and the methods come at the first reference (thread.rs `make`).
+    vm.classes[ClassId::OBJECT.0 as usize].constants.remove(&intern("Thread"));
     let bt = vm.new_class(thread, intern("Backtrace"), Some(ClassId::OBJECT), false);
     let loc = vm.new_class(bt, intern("Location"), Some(ClassId::OBJECT), false);
+    (vm.threads.class, vm.threads.location) = (thread, loc);
     let meta = vm.classes[loc.0 as usize].meta.expect("Location's singleton class");
     vm.set_method(meta, intern("new"), Method::Undef, Visibility::Public);
     vm.def_private(ClassId::KERNEL, "caller", -1, |vm, a| caller(vm, &a, false));
@@ -4565,7 +4519,7 @@ fn lazy_const_in(vm: &mut Vm, c: ClassId, name: Sym, inherit: bool, first: bool,
     if let Some(v) = vm.lazy_file_const(c, name, top)? {
         return Ok(Some(v));
     }
-    let made = (c == ClassId::OBJECT || inherit && first || vm.class_name(c) == "Thread") && vm.lazy_object_const(name, top)?;
+    let made = (c == ClassId::OBJECT || inherit && first ) && vm.lazy_object_const(name, top)?;
     Ok(if made { const_lookup(vm, c, name, inherit, first) } else { None })
 }
 

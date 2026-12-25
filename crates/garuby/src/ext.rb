@@ -1614,13 +1614,6 @@ class Hash
   end
 end
 
-class Thread
-  def self.each_caller_location
-    caller_locations(2).each { |l| yield l }
-    nil
-  end
-end
-
 class Fiber
   # Fiber storage: a Hash of the fiber (Fiber.new copies its parent's: fiber.rs).
   def self.[](key)
