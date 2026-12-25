@@ -247,7 +247,6 @@ impl Vm<'_> {
             interrupt::ask_always();
             interrupt::set_ops(&self.redefined);
         }
-        crate::watch::start();
     }
 
     /// The watchdog: what the scheduler can see itself, after `drain_woken`.
@@ -1211,6 +1210,7 @@ fn arity(n: usize, min: usize, max: usize) -> Result<()> {
 #[cold]
 #[inline(never)]
 pub(super) fn make(vm: &mut Vm, top: usize) -> Result<()> {
+    crate::watch::start();
     let thread = vm.threads.class;
     vm.threads.names = Some(Names {
         index: intern("__thread"),

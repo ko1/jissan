@@ -45,7 +45,8 @@ def pipeline
     q#{i} = #{q}
     got#{i} = Array.new(#{co}) { [] }
     p#{i} = #{pr}.times.map { |w| Thread.new { #{k}.times { |j| #{work}; q#{i} #{pick("<<", ".push")} [w, j] } } }
-    r#{i} = #{co}.times.map { |w| Thread.new { while (x = q#{i}.pop#{pick("", "(timeout: 20)")}) && x != :end; got#{i}[w] << x; #{work}; end } }
+    # (longer than any run: a consumer that gives up leaves the producer alone)
+    r#{i} = #{co}.times.map { |w| Thread.new { while (x = q#{i}.pop#{pick("", "(timeout: 2000)")}) && x != :end; got#{i}[w] << x; #{work}; end } }
     checks << -> {
       p#{i}.each(&:join)
       #{stop == :close ? "q#{i}.close" : "#{co}.times { q#{i} << :end }"}
