@@ -3,6 +3,15 @@
 garuby is a Ruby implementation in Rust: an interpreter (OBVM) on a register bytecode made from an SSA form, a
 JIT compiler to x86-64 with a backend of its own, and a precise moving GC.
 
+Where it is (2026-12-26; in full: [docs/status.md](docs/status.md), Japanese):
+
+* It runs most of the Ruby language, Threads and Fibers, CRuby's C extensions from their unchanged sources, and
+  Optcarrot unmodified.  An unmodified railsbench runs in a branch, not in master yet.
+* With `--jit` it is faster than YJIT and ZJIT on the programs it was tuned on.  On 42 other programs it is faster than
+  YJIT on 24 and slower on 17, some of them by far (see Speed).
+* It starts in 2 ms (CRuby: 21 ms).  It takes about twice CRuby's memory where many objects are live.
+* It is an experiment, for Linux x86-64 only, developed against CRuby master.
+
 ```
 Ruby -> prism AST -> BASSAN (SSA) -> OBASSAN (bytecode)        OBVM, the interpreter
                           |
@@ -19,9 +28,10 @@ Ruby -> prism AST -> BASSAN (SSA) -> OBASSAN (bytecode)        OBVM, the interpr
 | `crates/jissan` | The JIT's backend: TOSSAN, its verifier, the linear-scan register allocator, the x86-64 assembler, code memory and patching.  Knows nothing of Ruby. |
 | `crates/garuby` | Ruby: prism (C, vendored) -> AST -> BASSAN, the interpreter, the heap and collector, the builtins, and the JIT's front half (`src/jit/`: BASSAN -> KASSAN, the passes, the lowering to TOSSAN). |
 
-`unsafe` is kept to a minimum: it is confined to five modules (the prism FFI, the Fibers'
-machine stacks, the heap, the JIT's entry points, code memory), each use is catalogued in
-[docs/unsafe.md](docs/unsafe.md), and every other module is `#![deny(unsafe_code)]`.
+`unsafe` is kept to a minimum: it is confined to a few modules (the prism FFI, the Fibers' machine
+stacks, signals and timers, file descriptors, the heap, the JIT's entry points, code memory, the C API),
+each use is catalogued in [docs/unsafe.md](docs/unsafe.md), and it is denied everywhere else.  There are no crates
+of others in what is built (`cc` is used by the build).
 
 ## Use
 
@@ -38,6 +48,17 @@ GARUBY_JIT_STATS=1 target/release/garuby --jit prog.rb             # what it com
 
 `garuby --help` lists the other options.  Linux x86-64 only: the JIT's emitter and the Fibers'
 stack switch are x86-64 (arm64 is planned, docs/jit.md 6).
+
+The standard library is the one of an installed CRuby, which the build looks for: `GARUBY_REF_RUBY=/path/to/ruby cargo build
+--release` (default: `~/ruby/install/master/bin/ruby`).  Without it garuby runs, with no standard library.  The parts of it that are C extensions (`json`, `date`, which
+`yaml` needs, `openssl`, `socket`, ...) must be built for garuby first, from CRuby's sources:
+
+```sh
+export CRUBY_SRC=~/ruby/src/master                                     # a source tree of CRuby; for gems: GEMS=<dir of installed gems>
+crates/garuby/cext/build-ext.sh /path/to/ext json date psych digest    # what it knows: racc json digest date psych escape
+                                                                       # openssl bigdecimal sqlite3 etc zlib socket nokogiri
+GARUBY_EXTDIR=/path/to/ext target/release/garuby -e 'require "json"; puts JSON.generate([1])'
+```
 
 ## Speed
 
@@ -103,8 +124,8 @@ registers, so the collector looks at one place and needs no stack maps.  [docs/g
 
 ## What runs
 
-Checked by [rubyharness](docs/coverage.md) (differential tests against CRuby master): 700,776
-output lines match and 262,242 do not (2026-12-25, 3,636 files, no crash).  A file
+Checked by [rubyharness](docs/coverage.md) (differential tests against CRuby master): 706,660
+output lines match and 256,816 do not (2026-12-26, 3,636 files, no crash).  A file
 that stops at something missing loses all its later lines, so the second number is mostly what
 is listed below.
 
@@ -113,11 +134,13 @@ is listed below.
   singleton classes, refinements, `autoload`, `at_exit` / `END`, backtraces as CRuby prints them
 * Integer (with Bignum), Float, Rational, Complex, `Math`, String, Symbol, Array, Hash, Range,
   Set, Struct, Data, Comparable, Enumerable, Enumerator (external and lazy), Fiber, Random,
-  Time (part), IO (files, pipes, `popen`, `select`, non-blocking reads: docs/io.md), File and Dir (`File::Stat`, `FileTest`, `Dir.glob`, `fnmatch`), backquotes, `pack` / `unpack`
-* `require` of files, and pure-Ruby parts of the standard library (`stringio`, `tmpdir`,
-  `optparse`, ...)
-* CRuby's C extensions, built from their own sources ([docs/cext.md](docs/cext.md)): `json`, `racc`, `digest`, `date`,
-  `psych`, `openssl`, `bigdecimal`, `sqlite3`, `nokogiri`, `socket`, ...
+  Time, IO (files, pipes, `popen`, `select`, non-blocking reads: docs/io.md), File and Dir (`File::Stat`, `FileTest`, `Dir.glob`, `fnmatch`), backquotes, `pack` / `unpack`
+* Thread, Mutex, Monitor, ConditionVariable, Queue, `Timeout` ([docs/threads.md](docs/threads.md)): one runs at a time, on
+  Fibers, switched by time as well; finalizers and weak maps
+* `require` of files, and the pure-Ruby parts of the standard library (`stringio`, `tmpdir`,
+  `optparse`, `erb`, `fileutils`, ...)
+* CRuby's C extensions, built from their unchanged sources (Use, above; [docs/cext.md](docs/cext.md)), and with them
+  `yaml`, `net/http`, TLS, ...
 * [Optcarrot](https://github.com/mame/optcarrot) unmodified (checksum 59662)
 
 Strings have an encoding ([docs/encoding.md](docs/encoding.md)): all of CRuby's by name, conversion
@@ -125,28 +148,30 @@ between UTF-8/16/32, US-ASCII, BINARY, ISO-8859-1 and Windows-1252 only.
 
 Regular expressions are all of Onigmo's Ruby syntax, by an engine of our own ([docs/regexp.md](docs/regexp.md)).
 
-Not there: Marshal, rubygems and bundler (all in branches, on their way in),
-Ractor, `TracePoint`, `fork`, `Encoding::Converter` and the other conversions (EUC-JP, Shift_JIS, ...), `DATA`.
-With those branches an unmodified railsbench runs with CRuby's responses; master does not run it yet.
+Not there: Marshal, rubygems and bundler (in a branch, on their way in; an unmodified railsbench runs there with
+CRuby's responses), Ractor (but the main one), `TracePoint`, `fork`, `Encoding::Converter` and the other
+conversions (EUC-JP, Shift_JIS, ...), `DATA`.
 What is known to be missing or different is in [docs/todo.md](docs/todo.md).
 
 ## Tests
 
 ```sh
 cargo test                  # unit tests, and crates/garuby/tests/rb/*.rb in every mode: plain, without
-                            # opt_*, GC stress, a small heap, JIT, JIT with GC stress / exit stress
+                            # opt_*, GC stress, a small heap, interrupts, JIT, JIT with GC stress / exit stress
 make test                   # rubyharness against CRuby master (CAT=array narrows; JIT=1, STRESS=1)
 ruby tools/jitfuzz/run.rb   # random programs: CRuby, the interpreter and the JIT's modes must agree
 ruby tools/gc_audit.rb --check   # places where a heap value may be held across a collection
 ```
 
-tools/gate.sh runs these in stages (quick, jit, gc, full), against an older binary if one is given;
-tools/upstream/run.rb runs ruby/spec and CRuby's bootstraptest, which are not part of the gates yet.
+tools/gate.sh runs these in stages (quick, jit, gc, lang, full), against an older binary if one is given; the larger
+levels also run ruby/spec and CRuby's bootstraptest (tools/upstream/run.rb), the C extensions, and random programs with
+Threads and with regular expressions.
 What each test guards, what to run for which change, and what nothing guards: [docs/tests.md](docs/tests.md).
 
 Switches that make rare paths common: `GARUBY_GC_STRESS=1` (collect at every allocation),
 `GARUBY_JIT_THRESHOLD=1`, `GARUBY_JIT_EXIT_STRESS=N` (take every N-th side exit),
-`GARUBY_NO_OPT=1`.  The rest: docs/gc.md, docs/jit.md 4.7, tools/jitfuzz/README.md.
+`GARUBY_INT_STRESS=N` (an interrupt at every N-th check), `GARUBY_THREAD_STRESS=SEED` (switch Threads
+at random checks), `GARUBY_NO_OPT=1`.  The rest: docs/gc.md, docs/jit.md 4.7, tools/jitfuzz/README.md.
 
 ## Documents
 
@@ -161,11 +186,12 @@ Switches that make rare paths common: `GARUBY_GC_STRESS=1` (collect at every all
 | [jit.md](docs/jit.md), [jit-opt.md](docs/jit-opt.md), [jit-inline.md](docs/jit-inline.md) | the JIT: design and as built; the optimizer; the design of inlining |
 | [optimizations.md](docs/optimizations.md) | the JIT's optimizations by level, with their effect, and the candidates (Japanese) |
 | [jit-survey.md](docs/jit-survey.md) | other JITs, and what to take from them |
+| [koruby-lessons.md](docs/koruby-lessons.md), [survey-gc-points.md](docs/survey-gc-points.md), [optcarrot.md](docs/optcarrot.md) | read before starting: what koruby learned, where others collect; the way to Optcarrot (Japanese) |
 | [unsafe.md](docs/unsafe.md) | every `unsafe`, why, and the alternative |
 | [tests.md](docs/tests.md), [bug-ledger.md](docs/bug-ledger.md) | the tests: what each guards, what to run when, what is not guarded; the bugs found and by what (Japanese) |
 | [coverage.md](docs/coverage.md) | how far rubyharness runs |
 | [cext.md](docs/cext.md), [rails-plan.md](docs/rails-plan.md) | C extensions; the way to railsbench (Japanese) |
-| [encoding.md](docs/encoding.md), [regexp.md](docs/regexp.md), [io.md](docs/io.md), [interrupts.md](docs/interrupts.md), [hash.md](docs/hash.md), [autoload.md](docs/autoload.md), [refinements.md](docs/refinements.md), [super.md](docs/super.md), [keywords.md](docs/keywords.md), [lazy-core.md](docs/lazy-core.md) | the runtime, by topic |
+| [threads.md](docs/threads.md), [encoding.md](docs/encoding.md), [regexp.md](docs/regexp.md), [io.md](docs/io.md), [interrupts.md](docs/interrupts.md), [hash.md](docs/hash.md), [autoload.md](docs/autoload.md), [refinements.md](docs/refinements.md), [super.md](docs/super.md), [keywords.md](docs/keywords.md), [ruby2_keywords.md](docs/ruby2_keywords.md), [lazy-core.md](docs/lazy-core.md) | the runtime, by topic |
 | [float.md](docs/float.md), [bignum.md](docs/bignum.md), [frozen.md](docs/frozen.md), [enumerator.md](docs/enumerator.md) | single topics |
 
 ## Names
