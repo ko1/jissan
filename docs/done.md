@@ -1,5 +1,11 @@
 # 済みの記録
 
+## 2026-12-25 thr-1（Thread、docs/threads.md）
+
+- [x] rails 束 6: Thread・Mutex・ConditionVariable・Queue・SizedQueue・Monitor・ThreadGroup・thread variable・`Process.detach` の Thread、finalizer と WeakMap / WeakKeyMap（docs/gc.md「Weak references」）。標準ライブラリの Timeout・Open3 と concurrent-ruby がそのまま動く。shimgate は Thread の当て木なし（`explore/shim-1abcd-re-thr.rb`）で ok。残りは todo の「Thread の残り」「lock の速さ」「Thread の小さい違い」。計測は trials `2026-12-25-garuby-threads/`。
+- [x] `[P3][L]` Thread を入れるか（user 2026-12-24）。入れた。
+- [x] `[P3][S]` 起こすものが無い待ちが終わらない（lock した `Mutex#sleep(nil)`）。`fatal` になる。`Kernel#sleep` は CRuby と同じく眠る。
+
 ## 2026-12-25 path-1（Pathname）
 
 - [x] rails 束 5: Pathname（`pathname_builtin.rb` は CRuby の file そのまま + C の部分を `pathname.rb`（Ruby）で。`require "pathname"` で CRuby の `lib/pathname.rb` の前に読む。`Pathname` の裸の参照でも作る）。`Ractor`（main の 1 つだけ）、`GC.stat`、`ObjectSpace.each_object(Class / Module)` も。残りは todo「path-1 の残り」。tests/rb `pathname_random`（`PATHNAME_N=20000` まで CRuby と同じ）・`pathname_fs`・`ractor_main`・`gc_stat_objspace`。

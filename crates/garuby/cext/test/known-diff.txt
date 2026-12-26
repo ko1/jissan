@@ -117,13 +117,6 @@ zlib again_32_big: the words name UTF-32BE (docs/cext.md 7)
 zlib again_16_replace: UTF-16 without a mark raises, also with invalid: :replace (docs/cext.md 7)
 # stage 3b (socket)
 addr ai_marshal: no Marshal
-conn sock_tcp_opts: Socket.tcp to a name makes a Thread for each address family (docs/todo.md)
-conn sock_tcp_refused: as above
-block thread_recv: no Thread yet (docs/todo.md)
-block thread_recvmsg: no Thread yet (docs/todo.md)
-block thread_accept: no Thread yet (docs/todo.md)
-block thread_send: no Thread yet (docs/todo.md)
-block thread_close: no Thread yet (docs/todo.md)
 # own: a method of garuby's core that is written in Ruby calls another by its name, which the program may have replaced
 own time_new: Rational
 own time_nano: Rational

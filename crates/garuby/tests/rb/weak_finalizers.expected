@@ -1,0 +1,32 @@
+true
+true
+true
+[:t, :u]
+FrozenError
+"cannot define finalizer for Integer"
+"wrong type argument Integer (should be callable)"
+true
+true
+true
+false
+"k0"
+2
+true
+nil
+2
+nil
+6
+[7]
+true
+false
+:new
+true
+:new
+nil
+false
+0
+["k1", "k1", "k1"]
+[0, 1, 2, 3]
+at_exit
+end a
+end b

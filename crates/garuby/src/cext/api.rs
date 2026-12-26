@@ -36,13 +36,16 @@ fn args(vm: &Vm) -> Args { vm.ec.cext.frames.last().expect("a frame of an extens
 fn may_raise(f: impl FnOnce(&mut Vm<'static>, &Args) -> Result) -> Word {
     let vm = ffi::vm();
     let a = args(vm);
-    match f(vm, &a) {
+    crate::signal_os::leave_c();
+    let r = match f(vm, &a) {
         Ok(v) => word(vm, v),
         Err(e) => {
             vm.cext.pending = Some(e);
             RAISED
         }
-    }
+    };
+    crate::signal_os::enter_c();
+    r
 }
 
 fn sym(id: Word) -> Sym {
@@ -750,10 +753,11 @@ api! {
             JumpKind::Return => 1,
             JumpKind::Break => 2,
             JumpKind::Throw => 7,
+            JumpKind::Kill => 8,
         })
     }
     // Runs the handlers of the signals that came (`Vm::taken`: where an exception was stopped, too).
-    fn check_ints() -> Word { may_raise(|vm, a| vm.check_ints_at(a.top()).map(|()| Value::NIL)) }
+    fn check_ints() -> Word { may_raise(|vm, a| vm.check_ints_blocking(a.top()).map(|()| Value::NIL)) }
     // "file:line: " of the Ruby code running, or nil.
     fn place() -> Word { may_raise(|vm, _| Ok(match vm.user_place(0) { Some(p) => vm.new_string(p.into_bytes()), None => Value::NIL })) }
     // What C handles; `$!` for the Ruby code called from here is that only if no `rescue`

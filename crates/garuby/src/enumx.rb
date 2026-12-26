@@ -26,7 +26,7 @@ class Enumerator
         begin
           v = @fiber.resume
         rescue Exception
-          @fiber = nil # CRuby starts over after an exception out of the each
+          @fiber = nil unless @fiber.alive? # CRuby starts over after an exception out of the each (not one of `resume`: another Thread's)
           raise
         end
       end

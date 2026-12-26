@@ -81,7 +81,8 @@ Then the spaces trade places.  **Every reference changes at every collection**: 
   call of an extension; the rule for Rust code does not change;
 * the `self` and the environment of each block on the context's `blocks`;
 * constants, global variables, the instance variables of classes, the top-level `self`;
-* the context's `roots` (`Vm::push_root`), where builtins keep values across calls.
+* the context's `roots` (`Vm::push_root`), where builtins keep values across calls;
+* each Thread that lives (docs/threads.md 6): its object, the fiber it goes on in and its first one, what was sent to it, its masks.
 
 A frame's registers start nil (`Vm::invoke`, `Vm::invoke_block`, `run_main`; design.md 7.2),
 before anything in the frame's setup allocates (the Array of `*rest`): a register the frame has
@@ -153,6 +154,19 @@ suspended fiber, the resumer chain, `Fiber.current`, an ended fiber's object, a 
 transfer), and `abandoned_fibers_are_collected` in tests/run.rs (live objects under stress after
 2,000 abandoned `Enumerator#next` below 500).  With step 2 removed, `fiber_gc.rb` panics under
 stress ("a fiber without a native stack").
+
+## Weak references (thr-1, 2026-12-25)
+
+`src/weak.rs`: finalizers, `ObjectSpace::WeakMap`, `WeakKeyMap`.  Their tables are in the `Vm` (`Vm::weak`, None until objspace.rb
+is loaded), not in the heap; a map's object has its index there.
+
+1. Roots: what a finalizer calls.  Nothing else of the tables.
+2. In the loop that traces the fibers whose objects were reached: a map whose object was reached holds the values of a WeakKeyMap
+   (as CRuby's), and what is no reference.  (A value that refers to its key keeps the entry for ever, as in CRuby.)
+3. After that loop nothing more is reached: an entry whose key (or, in a WeakMap, whose value) was not is dropped, a map whose object was not
+   goes, and the finalizers of an object that was not are **due**.
+4. Due finalizers run at the next check of interrupts (`interrupt::poke`), where a handler of a signal may; `GC.start` runs them before it
+   returns; those left run at the end of the program, after the `at_exit` blocks and the other Threads.  One does not run in another.
 
 ## Singleton classes (sclass-gc-1, 2026-12-16)
 

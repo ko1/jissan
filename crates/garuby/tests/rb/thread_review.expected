@@ -1,0 +1,22 @@
+10
+false
+false
+200
+:closed
+"stream closed in another thread"
+true
+:closed
+"stream closed in another thread"
+true
+true
+Timeout::Error
+"sig"
+true
+true
+"fiber called across threads"
+false
+[]
+"undefined method 'foo' for an instance of Bee"
+"undefined method 'foo' for an instance of Slow"
+"x"
+got 64

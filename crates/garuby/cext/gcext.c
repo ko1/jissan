@@ -2249,13 +2249,36 @@ API void *rb_thread_call_with_gvl(void *(*f)(void *), void *p) { return f(p); }
 API int ruby_thread_has_gvl_p(void) { return 1; }
 API void rb_thread_check_ints(void) { ck(api->check_ints()); }
 API VALUE rb_thread_current(void) { return OWN0(rb_cThread, "current"); }
+API void rb_thread_wait_for(struct timeval t) { OWN1(rb_mKernel, "sleep", rb_float_new((double)t.tv_sec + (double)t.tv_usec / 1e6)); }
+struct thread_start { VALUE (*f)(void *); void *arg; };
+static VALUE
+thread_run(RB_BLOCK_CALL_FUNC_ARGLIST(yielded, data))
+{
+    struct thread_start *const p = (struct thread_start *)(data & ~(VALUE)1), s = *p;
+    (void)yielded; (void)argc; (void)argv; (void)blockarg;
+    ruby_xfree(p);
+    return s.f(s.arg);
+}
+/* (the block's data is a VALUE: the address with the mark of a Fixnum) */
+API VALUE
+rb_thread_create(VALUE (*f)(void *), void *arg)
+{
+    struct thread_start *const p = ruby_xmalloc(sizeof *p);
+    *p = (struct thread_start){ f, arg };
+    return rb_block_call(rb_cThread, rb_intern("new"), 0, NULL, thread_run, (VALUE)p | 1);
+}
 API void rb_thread_schedule(void) { OWN0(rb_cThread, "pass"); }
 API VALUE rb_thread_local_aref(VALUE th, ID id) { return CORE1(rb_cThread, th, "[]", rb_id2sym(id)); }
 API VALUE rb_thread_local_aset(VALUE th, ID id, VALUE v) { return CORE2(rb_cThread, th, "[]=", rb_id2sym(id), v); }
 
-API VALUE rb_mutex_new(void) { return SEND0(rb_path2class("Thread::Mutex"), "new"); }
-static VALUE mutex_unlock(VALUE m) { return SEND0(m, "unlock"); }
-API VALUE rb_mutex_synchronize(VALUE m, VALUE (*f)(VALUE), VALUE arg) { SEND0(m, "lock"); return rb_ensure(f, arg, mutex_unlock, m); }
+static VALUE mutex_class(void) { static VALUE c; return c ? c : (c = rb_path2class("Thread::Mutex")); }
+API VALUE rb_mutex_new(void) { return OWN0(mutex_class(), "new"); }
+API VALUE rb_mutex_lock(VALUE m) { return CORE0(mutex_class(), m, "lock"); }
+API VALUE rb_mutex_unlock(VALUE m) { return CORE0(mutex_class(), m, "unlock"); }
+API VALUE rb_mutex_trylock(VALUE m) { return CORE0(mutex_class(), m, "try_lock"); }
+API VALUE rb_mutex_locked_p(VALUE m) { return CORE0(mutex_class(), m, "locked?"); }
+API VALUE rb_mutex_sleep(VALUE m, VALUE timeout) { return CORE1(mutex_class(), m, "sleep", timeout); }
+API VALUE rb_mutex_synchronize(VALUE m, VALUE (*f)(VALUE), VALUE arg) { rb_mutex_lock(m); return rb_ensure(f, arg, rb_mutex_unlock, m); }
 
 /* one ractor: a key is its slot */
 struct rb_ractor_local_key_struct { void *ptr; VALUE val; };

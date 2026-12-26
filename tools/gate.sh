@@ -34,13 +34,13 @@ case $LEVEL in
   quick) STAGES="static build cargo checksum cext mt-plain mt-jit30 fuzz";;
   jit)   STAGES="static build cargo checksum cext rbcheck mt-plain mt-jit1 mt-jit30 mt-exit mt-jitnoopt fuzz";;
   gc)    STAGES="static build cargo checksum gcbuild gcmodes cext mt-plain mt-stress mt-jitstress fuzz";;
-  full)  STAGES="static build cargo checksum rbcheck gcbuild gcmodes cext mt-plain mt-jit1 mt-jit30 mt-exit mt-jitnoopt mt-noopt mt-stress mt-jitstress spec btest spec-jit rbexp refuzz fuzz";;
+  full)  STAGES="static build cargo checksum rbcheck gcbuild gcmodes cext mt-plain mt-jit1 mt-jit30 mt-exit mt-jitnoopt mt-noopt mt-stress mt-jitstress spec btest spec-jit rbexp refuzz tfuzz-spin tfuzz tfuzz-modes tfuzz-chk fuzz";;
   lang)  STAGES="static build cargo checksum cext mt-plain mt-noopt spec btest rbexp refuzz fuzz";;
   *) usage;;
 esac
 # quick runs rubyharness only for a --cat
 if [ "$LEVEL" = quick ] && [ -z "$CAT" ]; then STAGES=${STAGES/ mt-plain mt-jit30/}; fi
-if [ -n "$NEW" ]; then STAGES=${STAGES/ build cargo/}; STAGES=${STAGES/ gcbuild gcmodes/}; fi
+if [ -n "$NEW" ]; then STAGES=${STAGES/ build cargo/}; STAGES=${STAGES/ gcbuild gcmodes/}; STAGES=${STAGES/ tfuzz-chk/}; fi
 if [ -n "$ONLY" ]; then
   for s in ${ONLY//,/ }; do case " $STAGES " in *" $s "*) ;; *) echo "no stage $s in $LEVEL: $STAGES" >&2; echo "GATE-END rc=2"; exit 2;; esac; done
   STAGES=${ONLY//,/ }
@@ -93,7 +93,7 @@ st_build() {
 st_cargo() {
   local f=$D/out/cargo-test.txt rc ok bad
   (cd "$T" && cap 8G 5400 cargo test --release) > "$f" 2>&1; rc=$?
-  ok=$(grep -cE '^test result: ok' "$f"); bad=$(grep -cE '^test .*FAILED' "$f")
+  ok=$(grep -cE '^test result: ok' "$f"); bad=$(grep -cE '^test .* \.\.\. FAILED' "$f")
   echo "exit $rc, $ok suites ok, $bad tests failed, warnings $(grep -cE '^warning' "$f")"
   [ $rc = 0 ] && [ "$ok" -gt 0 ] && [ "$(grep -cE '^warning' "$f")" = 0 ]
 }
@@ -293,6 +293,20 @@ st_refuzz() {
   echo "$line"
   [ $r = 0 ]
 }
+# random programs of Threads (tools/threadfuzz) against CRuby.  Time matters in them: few at once.
+# tfuzz NAME BIN LIMIT FIRST COUNT ARGS..   TFUZZ=N: N programs at most in each stage (to try the stages)
+tfuzz() {
+  local n=$1 b=$2 l=$3 from=$4 count=$5 rc x; shift 5
+  [ -n "${TFUZZ:-}" ] && [ "$TFUZZ" -lt "$count" ] && count=$TFUZZ
+  LIMIT=$l cap 8G 10800 "$RUBY" "$T/tools/threadfuzz/run.rb" --garuby "$b" --out "$D/out/$n" --jobs $((JOBS < 6 ? JOBS : 6)) "$@" "$from" $((from + count - 1)) > "$D/out/$n.txt" 2>&1; rc=$?
+  x=$(grep '^threadfuzz: ' "$D/out/$n.txt") || { echo "no summary (exit $rc): out/$n.txt"; return 1; }
+  echo "${x#threadfuzz: }; CRuby itself failed: $(grep -c 'CRuby itself failed' "$D/out/$n.txt"); $(sed -n 's/^\(left out.*: [0-9]*\).*/\1/p' "$D/out/$n.txt")"
+  [ $rc = 0 ]
+}
+st_tfuzz-spin()  { tfuzz tfuzz-spin "$G" 100 10000 1050 --modes plain --spin; }
+st_tfuzz()       { tfuzz tfuzz "$G" 100 12000 1050 --modes plain; }
+st_tfuzz-modes() { tfuzz tfuzz-modes "$G" 150 15000 60 --spin; }
+st_tfuzz-chk()   { [ -x "$D/garuby-chk" ] || { echo "no garuby-chk (stage gcbuild)"; return 1; }; tfuzz tfuzz-chk "$D/garuby-chk" 600 14000 40 --modes calls,jit-calls,gc,jit30; }
 st_fuzz() {
   local a b o=$D/out/fuzz rc x
   a=${SEEDS%-*} b=${SEEDS#*-}
@@ -308,7 +322,7 @@ R=$D/results.tsv; touch "$R"; RC=0
 for s in $STAGES; do
   d=$D/done/$s; [ $s = fuzz ] && d=$d-$SEEDS   # quick's seeds do not stand for jit's
   if [ -f "$d" ]; then echo "-- $s: passed before"; continue; fi
-  case $s in checksum|rbcheck|gcmodes|cext|mt-*|spec|btest|spec-jit|fuzz) [ -x "$G" ] || { echo "-- $s: no garuby-new (stage build)"; printf '%s\tFAIL\t0\tno garuby-new\n' "$s" >> "$R"; RC=1; continue; };; esac
+  case $s in checksum|rbcheck|gcmodes|cext|mt-*|tfuzz*|spec|btest|spec-jit|fuzz) [ -x "$G" ] || { echo "-- $s: no garuby-new (stage build)"; printf '%s\tFAIL\t0\tno garuby-new\n' "$s" >> "$R"; RC=1; continue; };; esac
   echo "-- $s ($(date +%H:%M:%S))"
   t0=$SECONDS
   msg=$("st_$s"); rc=$?

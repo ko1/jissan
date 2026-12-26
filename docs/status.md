@@ -12,7 +12,7 @@ garuby の、いまの性能・互換性・大きさと、これからの課題�
 - **速い**: 小さいメソッド・ループ・数値・ivar・`each` / `map`。`--jit` は、目標にしてきた 13 本すべてで YJIT と ZJIT より速い。起動は CRuby の約 1/10
 - **遅い**: `define_method`・`respond_to?`・`Struct`・組み込みへのブロック・何種類もの class が来る場所・大きいプログラムの `--jit`
 - **動く**: 言語のほぼ全部、C 拡張（json・openssl・sqlite3・nokogiri・socket ほか、CRuby の C のソースのまま）、Optcarrot。待っている束を合わせると、手を加えない railsbench も
-- **無い**: `Thread`・`Marshal`・rubygems / bundler（待っている束にある）、`Ractor`・`TracePoint`・`fork`・`Encoding::Converter`
+- **無い**: `Marshal`・rubygems / bundler（待っている束にある）、`Ractor`・`TracePoint`・`fork`・`Encoding::Converter`
 
 ## 性能
 
@@ -40,7 +40,7 @@ garuby の、いまの性能・互換性・大きさと、これからの課題�
 - `--jit` は YJIT・ZJIT のどちらよりも全部で速い。monoruby に負けるのは Optcarrot だけ
 - `--jit` 無しで CRuby のインタプリタより遅いのは binary_trees だけ
 - 12-24 の表（ce1fe7c。後に String ごとの encoding・割り込みの検査・正規表現・C 拡張が入った）と比べて、`--jit` は fib・tak・alloc_small が約 2 % 遅く、loop が 31 % 速い。素は tak +3.4 %、fib +2.2 %、yield +3.0 %、alloc_small +2.8 % 遅く、binary_trees は 9.4 % 速い。素の loop（+17 %）と `--jit` の mandelbrot（+20 %）はばらつき（12 %・41 %）と区別できない。原因は調べていない
-- garuby には Thread が無く、GVL と切り替えの費用が無い（Thread を入れた版の命令数は、この 13 本で ±0.011 % 以内。binary_trees の `--jit` は −0.20 %）
+- 計った版（8772c90）には Thread が無く、GVL と切り替えの費用が無い（Thread を入れた後の命令数は、この 13 本で ±0.011 % 以内。binary_trees の `--jit` は −0.20 %）
 
 ### ruby-bench（目標にしていないプログラム。gem 無しで動く 42 項目、1 回の ms、3 回の中央値）
 
@@ -123,9 +123,9 @@ rubyharness の不一致は、無い機能で止まると、その file の残�
 
 ### 無いもの・違うもの（主なもの）
 
-- 待っている束にある: Thread・Queue・ConditionVariable・Marshal・rubygems / bundler・時刻の TZ
+- 待っている束にある: Marshal・rubygems / bundler・時刻の TZ
 - 無い: Ractor（main だけ）・TracePoint・`fork`・`Encoding::Converter` と EUC-JP / Shift_JIS の変換・`DATA`・`__callee__`・`require` なしの `pp`・`-W0`〜`-W2`・program を標準入力から読む形・`ObjectSpace.each_object`（Class / Module 以外）
-- 違う: 名前解決の間は、ほかの Thread も止まる（thr1 と socket）。`#{}` の中の細かい警告、backtrace の内部の行
+- 違う: 名前解決の間は、ほかの Thread も止まる。`#{}` の中の細かい警告、backtrace の内部の行
 
 ## 大きさと安全性
 
@@ -137,7 +137,6 @@ rubyharness の不一致は、無い機能で止まると、その file の残�
 
 | branch | 中身 | 状態 |
 |---|---|---|
-| thr1 | Thread・Queue・Mutex・ConditionVariable・Timeout（docs/threads.md） | sp3 の関門の途中（全体テスト 3 mode で退行 0 行） |
 | boot2 | Marshal・rubygems / bundler・Time と TZ・unpack・Struct の名前・伸びる JIT の表・require の索引 | 関門の順番待ち |
 | file1 | `File.read`・`stat` などを Rust に、gem の誤り 2 つ、`Range#bsearch` ほか | sp2 の関門の途中 |
 | jitbi | 組み込みを機械語から安く呼ぶ | review ずみ。boot2 の後 |

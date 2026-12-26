@@ -1204,9 +1204,16 @@ void  rb_thread_register_exiting(void);
 VALUE rb_fiber_scheduler_current(void);
 VALUE rb_fiber_scheduler_address_resolve(VALUE scheduler, VALUE hostname);
 VALUE rb_mutex_new(void);
+VALUE rb_mutex_lock(VALUE mutex);
+VALUE rb_mutex_unlock(VALUE mutex);
+VALUE rb_mutex_trylock(VALUE mutex);
+VALUE rb_mutex_locked_p(VALUE mutex);
+VALUE rb_mutex_sleep(VALUE mutex, VALUE timeout);
 VALUE rb_mutex_synchronize(VALUE mutex, VALUE (*func)(VALUE arg), VALUE arg);
 void  rb_thread_check_ints(void);
 VALUE rb_thread_current(void);
+VALUE rb_thread_create(VALUE (*func)(void *), void *arg);
+void  rb_thread_wait_for(struct timeval time);
 void  rb_thread_schedule(void);
 
 #define rb_intern_str(s) rb_to_id(s)

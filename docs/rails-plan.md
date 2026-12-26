@@ -26,7 +26,7 @@ master 単独では、束が入るまで動かない。1 リクエストの命�
 | 4b | 段 2: sqlite3・bigdecimal・digest・psych・date・openssl・`cgi/escape`・`erb/escape` | L | いいえ | 4a、文字列の中身は 2、openssl は 1D の IO | ActiveRecord の 1 query、暗号化 cookie を CRuby と相互に読める |
 | 4c | 段 3: nokogiri・etc・zlib・io/console・io/nonblock・socket | M〜L | いいえ | 4b、1D | `require "rails"` が骨組みなしで通る |
 | 5 | Pathname（CRuby のものも大半が Ruby）。**できた**（path-1、2026-12-25: `pathname_builtin.rb` は CRuby の file そのまま + C の部分を Ruby で、`explore/shim-path1.rb` で shimgate が一致） | S | いいえ | 1D | `repro` に足す |
-| 6 | Thread（Fiber の上に 1 本ずつ、blop の scheduler）・Queue・thread variable・Fiber storage、WeakKeyMap と finalizer | L | はい | int-1 | concurrent-ruby、見回りの Thread が実際に回る |
+| 6 | Thread（Fiber の上に 1 本ずつ、blop の scheduler）・Queue・thread variable・Fiber storage、WeakKeyMap と finalizer。**できた**（thr-1、docs/threads.md） | L | はい | int-1 | concurrent-ruby、見回りの Thread が実際に回る |
 | 7 | つなぐ: 当て木を全部外す、rubygems / bundler、prism の gem、Marshal | M〜L | いいえ | 全部 | 手を加えない `benchmark.rb` |
 
 - 並べられるもの: 1D・3・4b の拡張どうし・5 は互いに別の file。4a は 2 が入る前でも、ASCII の範囲で始められる

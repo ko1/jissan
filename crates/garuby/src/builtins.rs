@@ -296,8 +296,9 @@ fn kernel(vm: &mut Vm) {
         }
         // (as CRuby's: what `p` prints is out when it returns)
         if a.argc > 0 && let Some(at) = plain_stdout(vm) {
-            let r = vm.io_flush(crate::io::At::Root(at), a.top());
-            vm.ec.roots.truncate(at);
+            let at = crate::io::At::Root(at);
+            let r = if vm.threads.quiet() { vm.io_flush(at, a.top()) } else { vm.uninterrupted(|vm| vm.io_flush(at, a.top())) };
+            vm.ec.roots.truncate(vm.ec.roots.len() - 1);
             r?;
         }
         match a.argc {
@@ -345,67 +346,11 @@ fn kernel(vm: &mut Vm) {
         vm.missing_error_named(vm.recv(&a), name, vm.ec.missing_reason, a.top())
     });
     vm.def_private(kernel, "raise", -1, |vm, a| {
-        let mut argc = a.argc;
-        let mut has_cause = false;
-        if a.kw && argc > 0 {
-            let pairs: Vec<(Value, Value)> = vm.hash(vm.arg(&a, argc - 1)).map(|h| h.pairs().collect()).unwrap_or_default();
-            if pairs.iter().any(|&(k, _)| k != Value::symbol(cause_sym())) {
-                return err(ClassId::NOT_IMPLEMENTED_ERROR, "raise with keyword arguments other than cause:");
-            }
-            has_cause = !pairs.is_empty();
-            argc -= 1;
+        // (`$!` again)
+        if a.argc == 0 && vm.errinfo() != Value::NIL {
+            return Err(vm.error_from(vm.errinfo()));
         }
-        if argc == 0 && has_cause {
-            return raise_caused(vm, ClassId::ARGUMENT_ERROR, "only cause is given with no arguments", a.top());
-        }
-        let e = match argc {
-            // `$!` again, or a RuntimeError ("unhandled exception", whose message CRuby leaves empty).
-            0 if vm.errinfo() != Value::NIL => return Err(vm.error_from(vm.errinfo())),
-            0 => return err(ClassId::RUNTIME_ERROR, ""),
-            1 if vm.string_bytes(vm.arg(&a, 0)).is_some() => vm.send(Value::class(ClassId::RUNTIME_ERROR), intern("new"), &[vm.arg(&a, 0)], a.top())?,
-            // What `exception` of the core does: `new` of a class, the object itself.
-            1 | 2 if raises_by_new(vm, vm.arg(&a, 0)) => {
-                let args: Vec<Value> = (1..argc).map(|i| vm.arg(&a, i)).collect();
-                vm.send(vm.arg(&a, 0), intern("new"), &args, a.top())?
-            }
-            1 if vm.heap.is_a(vm.arg(&a, 0), HeapKind::Exception) && !vm.program_defines(vm.arg(&a, 0), intern("exception")) => vm.arg(&a, 0),
-            1 | 2 => {
-                let e = if argc == 1 { check_funcall_arg(vm, &a, 0, "exception", |_| [])? } else { check_funcall_arg(vm, &a, 0, "exception", |vm| [vm.arg(&a, 1)])? };
-                match e {
-                    None => return raise_caused(vm, ClassId::TYPE_ERROR, "exception class/object expected", a.top()),
-                    Some(e) if !vm.heap.is_a(e, HeapKind::Exception) => return raise_caused(vm, ClassId::TYPE_ERROR, "exception object expected", a.top()),
-                    Some(e) => e,
-                }
-            }
-            3 => {
-                let Some(e) = check_funcall_arg(vm, &a, 0, "exception", |vm| [vm.arg(&a, 1)])? else {
-                    return raise_caused(vm, ClassId::TYPE_ERROR, "exception class/object expected", a.top());
-                };
-                if !vm.heap.is_a(e, HeapKind::Exception) {
-                    return raise_caused(vm, ClassId::TYPE_ERROR, "exception object expected", a.top());
-                }
-                let bt = vm.arg(&a, 2);
-                vm.push_root(e);
-                let result = vm.send(e, intern("set_backtrace"), &[bt], a.top());
-                let e = vm.pop_root();
-                result?;
-                if vm.arg(&a, 2) == Value::NIL && vm.get_ivar(e, backtrace_sym()) == Value::NIL {
-                    // An explicit nil asks the raise to capture fresh frames.
-                    vm.remove_ivar(e, backtrace_sym());
-                    vm.remove_ivar(e, intern("__backtrace_locations"));
-                    vm.heap.external_mut::<ExceptionData>(e).unwrap().backtrace.clear();
-                }
-                e
-            }
-            _ => return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {argc}, expected 0..3)")),
-        };
-        if vm.heap.is_a(e, HeapKind::Exception) {
-            // Read after the `new` above: a collection moves the objects.
-            let cause = if has_cause { vm.hash(vm.arg(&a, argc)).and_then(|h| h.pairs().next()).map(|(_, v)| v) } else { None };
-            if let Err((class, msg)) = set_cause(vm, e, cause) {
-                return raise_caused(vm, class, msg, a.top());
-            }
-        }
+        let e = raise_makes(vm, a)?;
         Err(vm.error_from(e))
     });
     // rb_equal: the same object, or `==`.
@@ -553,16 +498,8 @@ fn kernel(vm: &mut Vm) {
         let h = if vm.array(vm.recv(&a)).is_some() { vm.array_hash(vm.recv(&a), a.top())? } else { vm.key_hash_as::<true>(vm.recv(&a), a.top())? };
         Ok(Value::fixnum((h >> 2) as i64).unwrap())
     });
-    let object_id: Builtin = |vm, a| {
-        let s = vm.recv(&a);
-        Ok(vm.new_integer_i128(match s.kind() {
-            Kind::Fixnum => 2 * s.as_fixnum() as i128 + 1,
-            Kind::Object => 8 * vm.heap.identity(s) as i128,
-            _ => (s.raw() as i64 >> 1) as i128,
-        }))
-    };
-    vm.def(kernel, "object_id", 0, object_id);
-    vm.def(ClassId::BASIC_OBJECT, "__id__", 0, object_id);
+    vm.def(kernel, "object_id", 0, |vm, a| Ok(object_id(vm, vm.recv(&a))));
+    vm.def(ClassId::BASIC_OBJECT, "__id__", 0, |vm, a| Ok(object_id(vm, vm.recv(&a))));
     vm.def_private(kernel, "loop", 0, |vm, a| {
         if a.blk == NO_BLOCK {
             let inf = vm.new_float(f64::INFINITY);
@@ -1229,7 +1166,7 @@ pub(crate) fn class_allocate(vm: &mut Vm, a: Args) -> Result {
     }
     // Binding: `vm.binding_class` is OBJECT until its first `binding` call.
     let binding = vm.binding_class != ClassId::OBJECT && vm.subclass_of(c, vm.binding_class);
-    let Some(kind) = class_alloc_kind(vm, c).filter(|_| !vm.subclass_of(c, ClassId::PROC) && !binding) else {
+    let Some(kind) = class_alloc_kind(vm, c).filter(|_| !vm.subclass_of(c, ClassId::PROC) && !binding && !vm.subclass_of(c, vm.threads.class)) else {
         return err(ClassId::TYPE_ERROR, format!("allocator undefined for {}", vm.class_name(c)));
     };
     Ok(new_of_kind(vm, c, kind))
@@ -1498,6 +1435,15 @@ fn integer(vm: &mut Vm) {
 }
 
 /// `Kernel#dup` with the hook `initialize_dup`; `__copy0` (None) installs the singleton class before late.rb calls initialize_clone.
+/// `v.object_id`.
+pub(crate) fn object_id(vm: &mut Vm, v: Value) -> Value {
+    vm.new_integer_i128(match v.kind() {
+        Kind::Fixnum => 2 * v.as_fixnum() as i128 + 1,
+        Kind::Object => 8 * vm.heap.identity(v) as i128,
+        _ => (v.raw() as i64 >> 1) as i128,
+    })
+}
+
 fn dup_with(vm: &mut Vm, a: Args, hook: Option<Sym>) -> Result {
     let r = vm.recv(&a);
     if !r.is_object() {
@@ -1551,6 +1497,8 @@ fn dup_with(vm: &mut Vm, a: Args, hook: Option<Sym>) -> Result {
         },
     };
     vm.heap.copy_slots(vm.recv(&a), copy);
+    vm.copy_finalizers(vm.recv(&a), copy);
+    vm.lock_copied(copy);
     let copy = match hook {
         // The builtins change nothing more: they are not called.
         Some(_) if vm.copies_plainly(class) => copy,
@@ -2254,6 +2202,102 @@ pub(crate) fn set_cause(vm: &mut Vm, e: Value, given: Option<Value>) -> std::res
 /// `v` is an exception class whose `exception` the program did not define: `raise` calls `new`.
 fn raises_by_new(vm: &Vm, v: Value) -> bool { matches!(v.kind(), Kind::Class(c) if vm.subclass_of(c, ClassId::EXCEPTION)) && !vm.program_defines(v, intern("exception")) }
 
+/// The exception that `raise` with the arguments `a` raises.  Err: they are wrong, or making it raised.
+pub(crate) fn raise_makes(vm: &mut Vm, a: Args) -> Result {
+    let mut argc = a.argc;
+    // (`cause:`; other keywords are a Hash like any other argument, as in CRuby)
+    let (mut cause, mut root) = (None, None);
+    if a.kw && argc > 0 {
+        let h = vm.hash(vm.arg(&a, argc - 1)).expect("the keywords");
+        cause = h.pairs().find(|p| p.0 == Value::symbol(cause_sym())).map(|p| p.1);
+        match cause {
+            Some(_) if h.len() == 1 => argc -= 1,
+            None if h.len() == 0 => argc -= 1,
+            None => {}
+            Some(c) => {
+                root = Some(vm.push_root(c));
+                let h = vm.new_hash();
+                let at = vm.push_root(h);
+                for i in 0..vm.hash(vm.arg(&a, argc - 1)).expect("as above").len() {
+                    let (k, v) = vm.hash(vm.arg(&a, argc - 1)).expect("as above").pairs().nth(i).expect("nobody changes it");
+                    if k != Value::symbol(cause_sym()) {
+                        vm.hash_set(vm.root(at), k, v, a.top())?;
+                    }
+                }
+                let h = vm.pop_root();
+                vm.set_arg(&a, argc - 1, h);
+            }
+        }
+    }
+    let r = raise_made(vm, a, argc, cause.is_some(), root);
+    if let Some(at) = root {
+        vm.ec.roots.truncate(at);
+    }
+    r
+}
+
+/// `raise_makes` without its keywords; the cause is in the keywords still, or in `root`.
+fn raise_made(vm: &mut Vm, a: Args, argc: usize, has_cause: bool, root: Option<usize>) -> Result {
+    if argc == 0 && has_cause {
+        return raise_caused(vm, ClassId::ARGUMENT_ERROR, "only cause is given with no arguments", a.top());
+    }
+    let e = match argc {
+        // ("unhandled exception", whose message CRuby leaves empty)
+        0 => {
+            let m = vm.new_string(Vec::new());
+            vm.send(Value::class(ClassId::RUNTIME_ERROR), intern("new"), &[m], a.top())?
+        }
+        1 if vm.string_bytes(vm.arg(&a, 0)).is_some() => vm.send(Value::class(ClassId::RUNTIME_ERROR), intern("new"), &[vm.arg(&a, 0)], a.top())?,
+        // What `exception` of the core does: `new` of a class, the object itself.
+        1 | 2 if raises_by_new(vm, vm.arg(&a, 0)) => {
+            let args: Vec<Value> = (1..argc).map(|i| vm.arg(&a, i)).collect();
+            vm.send(vm.arg(&a, 0), intern("new"), &args, a.top())?
+        }
+        1 if vm.heap.is_a(vm.arg(&a, 0), HeapKind::Exception) && !vm.program_defines(vm.arg(&a, 0), intern("exception")) => vm.arg(&a, 0),
+        1 | 2 => {
+            let e = if argc == 1 { check_funcall_arg(vm, &a, 0, "exception", |_| [])? } else { check_funcall_arg(vm, &a, 0, "exception", |vm| [vm.arg(&a, 1)])? };
+            match e {
+                None => return raise_caused(vm, ClassId::TYPE_ERROR, "exception class/object expected", a.top()),
+                Some(e) if !vm.heap.is_a(e, HeapKind::Exception) => return raise_caused(vm, ClassId::TYPE_ERROR, "exception object expected", a.top()),
+                Some(e) => e,
+            }
+        }
+        3 => {
+            let Some(e) = check_funcall_arg(vm, &a, 0, "exception", |vm| [vm.arg(&a, 1)])? else {
+                return raise_caused(vm, ClassId::TYPE_ERROR, "exception class/object expected", a.top());
+            };
+            if !vm.heap.is_a(e, HeapKind::Exception) {
+                return raise_caused(vm, ClassId::TYPE_ERROR, "exception object expected", a.top());
+            }
+            let bt = vm.arg(&a, 2);
+            vm.push_root(e);
+            let result = vm.send(e, intern("set_backtrace"), &[bt], a.top());
+            let e = vm.pop_root();
+            result?;
+            if vm.arg(&a, 2) == Value::NIL && vm.get_ivar(e, backtrace_sym()) == Value::NIL {
+                // An explicit nil asks the raise to capture fresh frames.
+                vm.remove_ivar(e, backtrace_sym());
+                vm.remove_ivar(e, intern("__backtrace_locations"));
+                vm.heap.external_mut::<ExceptionData>(e).unwrap().backtrace.clear();
+            }
+            e
+        }
+        _ => return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {argc}, expected 0..3)")),
+    };
+    if vm.heap.is_a(e, HeapKind::Exception) {
+        // Read after the `new` above: a collection moves the objects.
+        let cause = match root {
+            Some(at) => Some(vm.root(at)),
+            None if has_cause => vm.hash(vm.arg(&a, argc)).and_then(|h| h.pairs().next()).map(|(_, v)| v),
+            None => None,
+        };
+        if let Err((class, msg)) = set_cause(vm, e, cause) {
+            return raise_caused(vm, class, msg, a.top());
+        }
+    }
+    Ok(e)
+}
+
 /// Raises an error made by `raise` itself: it has `$!` as its cause too.
 fn raise_caused(vm: &mut Vm, class: ClassId, msg: &str, top: usize) -> Result {
     let m = vm.new_string(msg.as_bytes().to_vec());
@@ -2312,13 +2356,7 @@ pub(crate) fn exc_backtrace_locations(vm: &mut Vm, exc: Value) -> Value {
 
 /// An Array of `Thread::Backtrace::Location` for (file, line, label).
 fn new_locations(vm: &mut Vm, parts: Vec<(String, u32, String)>) -> Value {
-    let find = |vm: &Vm, under: ClassId, n: &str| match vm.classes[under.0 as usize].constants.get(&intern(n)).map(|v| v.kind()) {
-        Some(Kind::Class(c)) => Some(c),
-        _ => None,
-    };
-    let Some(class) = find(vm, ClassId::OBJECT, "Thread").and_then(|t| find(vm, t, "Backtrace")).and_then(|b| find(vm, b, "Location")) else {
-        return Value::NIL;
-    };
+    let class = vm.threads.location;
     let [path_s, lineno_s, label_s] = loc_syms();
     let arr = vm.new_array(Vec::with_capacity(parts.len()));
     let ra = vm.push_root(arr);
@@ -2391,6 +2429,11 @@ fn caller_range(vm: &Vm, a: &Args, n: usize) -> std::result::Result<Option<(usiz
 /// `caller` / `caller_locations`: the frames of the calling code, `locations` or Strings.
 fn caller(vm: &mut Vm, a: &Args, locations: bool) -> Result {
     let places = vm.frame_places(true);
+    places_value(vm, a, places, locations)
+}
+
+/// Those of `places` that the arguments choose, as `caller` gives them.
+pub(crate) fn places_value(vm: &mut Vm, a: &Args, places: Vec<crate::heap::Place>, locations: bool) -> Result {
     match caller_range(vm, a, places.len()) {
         Err(m) => err(ClassId::ARGUMENT_ERROR, m),
         Ok(None) => Ok(Value::NIL),
@@ -2435,60 +2478,14 @@ fn base_label(label: &str) -> &str {
     }
 }
 
-thread_local! { static REPORT_ON_EXCEPTION: std::cell::Cell<bool> = const { std::cell::Cell::new(true) }; }
-
 /// `Thread::Backtrace::Location`: made only by `backtrace_locations`.
 fn backtrace_location(vm: &mut Vm) {
     let thread = vm.new_class(ClassId::OBJECT, intern("Thread"), Some(ClassId::OBJECT), false);
-    // No threads here: only the setting is kept (a user-visible flag, as the default of new threads).
-    let tsc = vm.classes[thread.0 as usize].meta.expect("Thread's singleton class");
-    vm.def(tsc, "report_on_exception", 0, |_vm, _a| Ok(Value::bool(REPORT_ON_EXCEPTION.with(|c| c.get()))));
-    vm.def(tsc, "report_on_exception=", 1, |vm, a| {
-        let v = vm.arg(&a, 0);
-        REPORT_ON_EXCEPTION.with(|c| c.set(v.truthy()));
-        Ok(v)
-    });
-    for name in ["new", "start", "fork"] {
-        vm.def(tsc, name, -1, |vm, a| {
-            if a.blk == NO_BLOCK {
-                let class = Value::class(const_class(vm, ClassId::OBJECT, "ThreadError").unwrap_or(ClassId::STANDARD_ERROR));
-                let msg = vm.new_string(b"must be called with a block".to_vec());
-                let e = vm.send(class, intern("new"), &[msg], a.top())?;
-                return Err(vm.error_from(e));
-            }
-            err(ClassId::NOT_IMPLEMENTED_ERROR, "threads are not supported")
-        });
-    }
-    // `Thread.current[:k]`: fiber-local storage of the one (main) thread, in a Hash kept in a global.
-    vm.def(tsc, "current", 0, |vm, a| {
-        let Kind::Class(thread) = vm.recv(&a).kind() else { unreachable!() };
-        let [cur, locals] = vm.thread_syms;
-        let t = vm.global(cur);
-        if t != Value::NIL {
-            return Ok(t);
-        }
-        let t = vm.new_object(thread);
-        // Rooted (as a global) before the Hash is allocated.
-        vm.set_global(cur, t);
-        // The collector moves objects: `t` is read again from the global after the allocation.
-        let h = vm.new_hash();
-        let t = vm.global(cur);
-        vm.set_ivar(t, locals, h)?;
-        Ok(t)
-    });
-    vm.def(thread, "[]", 1, |vm, a| {
-        let k = Value::symbol(vm.name_arg(&a, 0)?);
-        let h = vm.get_ivar(vm.recv(&a), vm.thread_syms[1]);
-        Ok(vm.hash_get(h, k, a.top())?.unwrap_or(Value::NIL))
-    });
-    vm.def(thread, "[]=", 2, |vm, a| {
-        let k = Value::symbol(vm.name_arg(&a, 0)?);
-        let (v, h) = (vm.arg(&a, 1), vm.get_ivar(vm.recv(&a), vm.thread_syms[1]));
-        vm.hash_set(h, k, v, a.top())?;
-        Ok(vm.arg(&a, 1))
-    });
+    // The constant and the methods come at the first reference (thread.rs `make`).
+    vm.classes[ClassId::OBJECT.0 as usize].constants.remove(&intern("Thread"));
     let bt = vm.new_class(thread, intern("Backtrace"), Some(ClassId::OBJECT), false);
     let loc = vm.new_class(bt, intern("Location"), Some(ClassId::OBJECT), false);
+    (vm.threads.class, vm.threads.location) = (thread, loc);
     let meta = vm.classes[loc.0 as usize].meta.expect("Location's singleton class");
     vm.set_method(meta, intern("new"), Method::Undef, Visibility::Public);
     vm.def_private(ClassId::KERNEL, "caller", -1, |vm, a| caller(vm, &a, false));
@@ -2833,6 +2830,13 @@ fn module_const_defined(vm: &mut Vm) {
             return err(ClassId::ARGUMENT_ERROR, format!("wrong number of arguments (given {}, expected 0..1)", a.argc));
         }
         let Kind::Class(c) = vm.recv(&a).kind() else { unreachable!() };
+        if vm.class_name(c) == "Process" {
+            // (made at the first reference to one of them)
+            crate::stdio::load_io(vm, a.top())?;
+            if !vm.classes[c.0 as usize].constants.contains_key(&intern("CLOCK_REALTIME")) {
+                vm.lazy_file_const(c, intern("CLOCK_REALTIME"), a.top())?;
+            }
+        }
         let inherit = a.argc == 0 || vm.arg(&a, 0).truthy();
         let chain = if inherit { vm.const_order(c, true) } else { vec![c] };
         let mut seen = std::collections::HashSet::new();
@@ -2840,6 +2844,10 @@ fn module_const_defined(vm: &mut Vm) {
         for k in chain {
             if k == ClassId::OBJECT && c != ClassId::OBJECT && inherit {
                 break;
+            }
+            if k == ClassId::OBJECT && !vm.threads.made() {
+                // (made at the first reference)
+                names.extend(crate::vm::thread::NAMES.iter().map(|n| Value::symbol(intern(n))));
             }
             for &n in vm.classes[k.0 as usize].constants.names() {
                 // (a private one hides the ones after it)
@@ -4280,8 +4288,10 @@ pub(crate) fn warning_cat_warn(vm: &mut Vm, text: Vec<u8>, cat: Option<usize>, t
 fn gc_module(vm: &mut Vm) {
     let gc = vm.new_class(ClassId::OBJECT, intern("GC"), None, true);
     let meta = vm.classes[gc.0 as usize].meta.expect("GC's singleton class");
-    vm.def(meta, "start", -1, |vm, _| {
+    vm.def(meta, "start", -1, |vm, a| {
         vm.start_collection();
+        // (as CRuby's, which runs the finalizers before it returns)
+        vm.run_finalizers(a.top())?;
         Ok(Value::NIL)
     });
     vm.def(meta, "count", 0, |vm, _| Ok(Value::fixnum(vm.heap.stats().collections as i64).unwrap()));
@@ -4584,7 +4594,7 @@ fn lazy_const_in(vm: &mut Vm, c: ClassId, name: Sym, inherit: bool, first: bool,
     if let Some(v) = vm.lazy_file_const(c, name, top)? {
         return Ok(Some(v));
     }
-    let made = (c == ClassId::OBJECT || inherit && first || vm.class_name(c) == "Thread") && vm.lazy_object_const(name, top)?;
+    let made = (c == ClassId::OBJECT || inherit && first ) && vm.lazy_object_const(name, top)?;
     Ok(if made { const_lookup(vm, c, name, inherit, first) } else { None })
 }
 
@@ -5151,7 +5161,7 @@ pub(crate) fn addr_to_s(vm: &Vm, v: Value) -> String {
 /// Kernel#inspect: `#<Foo:0x...>`, or `#<Foo:0x... @a=1, @b=2>` with its instance variables.
 fn object_inspect(vm: &mut Vm, v: Value, top: usize) -> Result<String> {
     let names: Vec<Sym> = match v.kind() {
-        Kind::Object => vm.all_ivar_names(v),
+        Kind::Object => vm.ivar_names(v),
         _ => Vec::new(),
     };
     if names.is_empty() {

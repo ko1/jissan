@@ -1,0 +1,12 @@
+true
+true
+true
+Errno::EPERM
+signaled
+Errno::ESRCH
+1
+[TypeError, "can't convert B into Integer (B#to_int gives String)"]
+[TypeError, "no implicit conversion of String into Integer"]
+[TypeError, "no implicit conversion of nil into Integer"]
+[RangeError, "bignum too big to convert into 'long'"]
+2

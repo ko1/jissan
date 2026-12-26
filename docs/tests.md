@@ -66,6 +66,8 @@ garuby は同じプログラムを何通りもの動かし方（JIT 有り無し
 | ruby/spec・btest | CRuby 自身のテスト。ファイルごとの基準（`tools/upstream/baseline/`）より悪くなったら落とす | CRuby の木から | 関門の段 `spec`・`btest`・`spec-jit`（閾値 30） | spec 3 分・btest 40 秒・spec-jit 3 分（load 10〜17、並列 2） | 組み込み・compiler・言語を触ったら（`lang`）。`full` にも入っている |
 | tests/rb の `.expected` | 期待値が今の CRuby とまだ同じ | 自作の点検 | 関門の段 `rbexp`（`ruby tools/rb_expected_check.rb`） | 25 秒 | `lang`・`full` |
 | docs の点検 | todo の付け忘れ、命令の表の抜け | 自作 | `ruby tools/check_todo.rb`・`ruby tools/check_bassan_doc.rb` | 1 秒未満 | 毎回 |
+| threadfuzz | Thread をどこで切り替えても成り立つこと（更新・起こされること・`ensure` を失わない、全部終わる）が CRuby と同じ | 自作の生成器 | `ruby tools/threadfuzz/run.rb --garuby BIN --out DIR 1 100`（10 mode。検査 build なら `--modes calls,jit-calls`） | 未計測 | `thread.rs`・`blop.rs`・`fiber.rs`・`interrupt.rs`・`io.rs` の待つ所を触ったら |
+| CRuby の `test/ruby/test_thread*.rb` ほか | 同じ | CRuby の木から | `BIN tools/upstream/mini_unit.rb TEST.rb [/名前/]`（test/unit の小さい代わり） | 未計測 | 同上 |
 | 命令数 | 遅くなっていない（試験ではないが、出力も確かめる） | 自作のベンチ 12 本 + Optcarrot | `tools/bench_counts.sh --dir DIR OLD NEW` | 約 4 分（2 つの binary、load 22） | 性能・呼び出しを触ったら |
 
 ## 比べる相手の CRuby と、テストの置き場
@@ -410,6 +412,8 @@ tools/gate.sh --list full                                # 段の一覧
 | `GARUBY_JIT_STATS=1`（`=2`） | 何を機械語にし、何回抜けたか。**JIT が本当に動いたかはこれで見る** |
 | `GARUBY_NO_OPT=1` | `opt_*` 命令を使わず、全部メソッド呼び出しにする |
 | `GARUBY_INT_STRESS=N` | N 回に 1 回、signal（63 番）が来たことにする。`trap(63)` があればそれを呼び、無ければ 1 回おきに GC。効いたかは `GARUBY_JIT_STATS=1` の `interrupts` の行で見る（docs/interrupts.md 7） |
+| `GARUBY_THREAD_STRESS=<seed>` | 割り込みの検査の所ごとに、3 回に 1 回、乱数で選んだ走れる Thread に切り替える（docs/threads.md 11）。検査はいつも遅い道を通る。機械語の loop は `GARUBY_INT_STRESS` を併せて指定したときだけ検査に来る |
+| `GARUBY_THREAD_WATCH=1` | Thread の番犬: 誰も見ない印・済んだのに眠る Thread・切り替わらない時間切れを見つけたら、様子を全部書いて status 99 で終わる（docs/threads.md 10）。検査 build ではいつも。`tools/threadfuzz` はいつも付ける |
 | `GARUBY_GC_STRESS=N` | N 回の割り当てごとに GC |
 | `GARUBY_GC_STRESS_CALLS=1` | 呼び出しの入口などでも GC（検査 build だけ。ほかの build は断る） |
 | `GARUBY_GC_BACKING=fresh-ranges` | 古い場所を読めなくする |

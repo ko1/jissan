@@ -1,0 +1,32 @@
+4
+4
+false
+false
+:done
+[0, 1, 2, 3, 4]
+1000
+[0, 1, 2, 3, 4, 4, 3, 2, 1, 0]
+true
+"sleep"
+:ensure
+true
+false
+nil
+#<RuntimeError: x>
+nil
+#<RuntimeError: x>
+[:got, ArgumentError, "hey"]
+#<ThreadError: Target thread must not be current thread>
+#<ThreadError: Target thread must not be main thread>
+true
+fatal
+"No live threads left. Deadlock?\n"
+[0, 1, 2, 3, 4, 5]
+:woke
+nil
+Timeout::Error
+"execution expired"
+Timeout::Error
+"execution expired"
+:ok
+end ensure

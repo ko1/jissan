@@ -35,7 +35,9 @@ class Ractor
 
     def store_if_absent(key)
       key = key.to_sym
-      @storage.key?(key) ? @storage[key] : (@storage[key] = yield(key))
+      return @storage[key] if @storage.key?(key)
+      # (as CRuby: one Thread at a time, so that the block runs once)
+      (@lock ||= Thread::Mutex.new).synchronize { @storage.key?(key) ? @storage[key] : (@storage[key] = yield(key)) }
     end
 
     def shareable?(obj) = __shareable?(obj, {}.compare_by_identity)

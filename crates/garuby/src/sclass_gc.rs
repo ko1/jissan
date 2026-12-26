@@ -147,7 +147,7 @@ impl Vm<'_> {
         let mut scanned = None;
         loop {
             c.drain();
-            if self.fibers.trace_reached(c, &mut traced) {
+            if self.weak.as_mut().is_some_and(|w| w.trace_reached(c)) || self.fibers.trace_reached(c, &mut traced) {
                 continue;
             }
             let mut marks = std::mem::take(&mut c.class_marks);

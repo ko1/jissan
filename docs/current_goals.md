@@ -19,7 +19,7 @@ user から直接頼まれたことは、todo に「user 依頼（日付・原�
 **ruby-bench の railsbench が、手を加えずに、CRuby と同じ応答で動く**（user 2026-12-24「じゃあよろしく　railsbench 行けるまでがんばりましょう」）。
 試しに合わせた木では達した（12-25）。master で達するまでと、その先:
 
-1. **待っている束を master に入れる**: socket（sock1）・Thread（thr1）・Time と Struct と require と Marshal（boot2）・File（file1）。1 本ずつ、関門を通して
+1. **待っている束を master に入れる**: Time と Struct と require と Marshal（boot2）・File（file1）。1 本ずつ、関門を通して
 2. **master そのもので railsbench を流す**。当て木は stackprof の骨組みだけ
 3. **sp4 で時間を測る**: 下の「フェアな比べ方」。railsbench と、ruby-bench の動くもの全部
 4. **ランタイムの操作を軽くする**（user 2026-12-26「色々ランタイムの最適化が足りてなさそう。koruby を参考にしてください」。todo の先頭）

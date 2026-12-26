@@ -49,44 +49,6 @@ module Process
     def inspect = "#<Process::Status: #{to_s}>"
   end
 
-  # What `detach` gives.  (No Thread waits: the child is waited for when it is asked, and at the end of others.)
-  class Waiter
-    attr_reader :pid
-
-    def initialize(pid) = @pid = pid
-
-    def value
-      return @value if @done
-      r = Process.__send__(:__wait, @pid, 0)
-      @done = true
-      @value = Array === r ? Status.__make(*r) : nil
-    end
-
-    def join(limit = nil)
-      if limit
-        t = Process.clock_gettime(CLOCK_MONOTONIC) + limit
-        while alive?
-          return nil if Process.clock_gettime(CLOCK_MONOTONIC) >= t
-          sleep 0.001
-        end
-      end
-      value
-      self
-    end
-
-    def alive?
-      return false if @done
-      r = Process.__send__(:__wait, @pid, WNOHANG)
-      return true if r.nil?
-      @done = true
-      @value = Array === r ? Status.__make(*r) : nil
-      false
-    end
-
-    def status = alive? ? "sleep" : false
-    def [](k) = k == :pid ? @pid : nil
-  end
-
   # The arguments of a command (CRuby's rb_execarg): what `__spawn` takes.
   class Spec__ # :nodoc:
     META = "*?{}[]<>()~&|\\$;'`\"\n#=%"
@@ -361,8 +323,18 @@ module Process
     def getpgid(pid) = __stat_of(pid)[2].to_i
     def getpgrp = getpgid(0)
     def getsid(pid = 0) = __stat_of(pid)[3].to_i
+    def setsid = __setsid
 
-    def detach(pid) = Waiter.new(IO.__int(pid))
+    def detach(pid)
+      pid = IO.__int(pid)
+      Thread
+      t = Waiter.start do
+        r = Process.__send__(:__wait, pid, 0)
+        Array === r ? Status.__make(*r) : nil
+      end
+      t[:pid] = pid
+      t
+    end
     def last_status = $?
   end
 end

@@ -212,6 +212,11 @@ pub fn define(vm: &mut Vm) {
         });
         vm.def(class, "arity", 0, |vm, a| {
             let d = data(vm, &a);
+            if let Some(s) = sync_signature(vm, &d) {
+                let l = parameter_list(s);
+                let n = l.iter().filter(|p| p.0 == "req").count();
+                return Ok(Value::fixnum(if n == l.len() { n as i64 } else { -1 - n as i64 }).unwrap());
+            }
             let n = entry_arity(vm, d.entry);
             Ok(Value::fixnum(if n < 0 && shown_as_c(vm, &d) { -1 } else { n }).unwrap())
         });
@@ -246,6 +251,7 @@ pub fn define(vm: &mut Vm) {
                 },
                 Method::Func(id, ..) => parameter_list(vm.sigs.get(&id.0).map_or("", |s| &s.0)),
                 Method::Proc(i, ..) => crate::proc::proc_parameter_list(vm, vm.proc_data(vm.bmethods[i as usize]).unwrap(), true),
+                Method::Builtin(..) if sync_signature(vm, &d).is_some() => parameter_list(sync_signature(vm, &d).unwrap_or("")),
                 Method::Builtin(_, n, ..) if n >= 0 => (0..n).map(|_| ("req", String::new())).collect(),
                 Method::AttrWriter(_) => vec![("req", String::new())],
                 Method::AttrReader(_) => Vec::new(),
@@ -277,8 +283,25 @@ fn shown_as_c(vm: &Vm, d: &MethodData) -> bool {
         (ClassId::STRING, "unpack" | "unpack1") => true,
         _ => false,
     };
-    // (those of Queue, Mutex and ConditionVariable are Ruby there: thread_sync.rb)
-    !ruby_there && vm.internal_func(id) && !vm.func_file(id).ends_with(":sync>")
+    // (thread.rb has Monitor::ConditionVariable, which is Ruby there: monitor.rb)
+    !ruby_there && vm.internal_func(id) && !(vm.func_file(id).ends_with(":thread>") && vm.class_name(owner).ends_with("Monitor::ConditionVariable"))
+}
+
+/// The parameters of a builtin that is Ruby in CRuby (thread_sync.rb), as `Vm::sigs` has them.
+fn sync_signature(vm: &Vm, d: &MethodData) -> Option<&'static str> {
+    let Method::Builtin(..) = d.entry else { return None };
+    let class = vm.class_name(d.owner);
+    Some(match (class.rsplit("::").next()?, &*d.mid.name()) {
+        ("Queue" | "SizedQueue", "pop" | "shift" | "deq") => "non_block=..., timeout: ...",
+        ("Queue", "push" | "enq" | "<<") => "object",
+        ("SizedQueue", "push" | "enq" | "<<") => "object, non_block=..., timeout: ...",
+        ("SizedQueue", "max=" | "initialize") => "vmax",
+        ("Queue", "initialize") => "enumerable=...",
+        ("Mutex", "sleep") => "timeout=...",
+        ("ConditionVariable", "wait") => "mutex, timeout=...",
+        ("Monitor", "wait_for_cond") => "cond, timeout",
+        _ => return None,
+    })
 }
 
 /// `Method#arity` of a method entry.

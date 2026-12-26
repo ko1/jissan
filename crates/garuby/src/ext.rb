@@ -52,6 +52,7 @@ module Process
   def self.getpgid(...) = (__load_io; getpgid(...))
   def self.getpgrp(...) = (__load_io; getpgrp(...))
   def self.getsid(...) = (__load_io; getsid(...))
+  def self.setsid = (__load_io; setsid)
 
   # Public module functions (Kernel's own are private).
   def self.exit(*args) = Kernel.exit(*args)
@@ -1669,13 +1670,6 @@ end
 
 class Array
   def to_ary = self
-end
-
-class Thread
-  def self.each_caller_location
-    caller_locations(2).each { |l| yield l }
-    nil
-  end
 end
 
 class Fiber

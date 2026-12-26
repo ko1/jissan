@@ -208,6 +208,11 @@ impl Vm<'_> {
         }
         match self.autoloads.loading.iter().find(|l| l.0 == feature).map(|l| l.1) {
             Some(f) if f == self.fibers.current() => return Ok(()),
+            // Another Thread loads it: what it finds then may be another entry, or none.
+            Some(f) if self.fibers.thread_of(f) != self.threads.current() => {
+                self.wait_for_load(top)?;
+                return self.autoload_load(c, name, top);
+            }
             Some(_) => return self.thread_error("deadlock; lock already owned by another fiber belonging to the same thread", top),
             None => {}
         }
@@ -217,6 +222,7 @@ impl Vm<'_> {
         self.autoloads.loading.push((feature.clone(), fiber));
         let r = self.load_pending(&feature, top);
         self.autoloads.loading.retain(|l| *l != (feature.clone(), fiber));
+        self.load_ended();
         // (a value kept in an entry was seen by this fiber)
         const_changed();
         r?;
@@ -268,11 +274,7 @@ impl Vm<'_> {
 
     fn thread_error<T>(&mut self, msg: &str, top: usize) -> Result<T> {
         self.lazy_lib_const(intern("Mutex"), top).transpose()?;
-        let class = match self.classes[ClassId::OBJECT.0 as usize].constants.get(&intern("ThreadError")).map(|v| v.kind()) {
-            Some(Kind::Class(c)) => c,
-            _ => ClassId::STANDARD_ERROR,
-        };
-        err(class, msg)
+        self.thread_err(msg)
     }
 
     /// Loads the entry of `name` in `c`, if there is one; whether `c` has the constant then.

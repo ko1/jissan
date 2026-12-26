@@ -233,6 +233,7 @@ fn define_methods(vm: &mut Vm, io: ClassId) {
         if a.argc == 0 {
             crate::io::open_io(vm, vm.recv(&a), crate::io::WRITABLE)?;
         }
+        write_point(vm, a.top())?;
         let mut total = 0;
         for i in 0..a.argc {
             total += vm.io_write_value(a.recv_at(), vm.arg(&a, i), a.top())?;
@@ -275,8 +276,13 @@ fn own_write(vm: &mut Vm, a: &Args) -> bool {
     !plain_io(vm, o) && !matches!(vm.lookup(vm.class_of(o), intern("write")), Some(Method::Builtin(..)))
 }
 
+/// CRuby waits in `write`, `print` and `puts`, or could: what `handle_interrupt` holds until then comes before anything is
+/// written.  (Not in `p`.)
+fn write_point(vm: &mut Vm, top: usize) -> Result<()> { if vm.int_waits() { vm.check_ints_blocking(top) } else { Ok(()) } }
+
 /// `print` to the IO at `io`, as rb_io_print: no argument prints `$_`; `$,` goes between, `$\` after.
 pub(crate) fn print(vm: &mut Vm, io: At, a: &Args) -> Result<()> {
+    write_point(vm, a.top())?;
     let (fs, rs) = (intern("$,"), intern("$\\"));
     for i in 0..a.argc.max(1) {
         if i > 0 && vm.global(fs) != Value::NIL {
@@ -293,6 +299,7 @@ pub(crate) fn print(vm: &mut Vm, io: At, a: &Args) -> Result<()> {
 
 /// `puts` to the IO at `io`, as rb_io_puts.
 pub(crate) fn puts(vm: &mut Vm, io: At, a: &Args) -> Result<()> {
+    write_point(vm, a.top())?;
     if a.argc == 0 {
         return vm.io_write(io, b"\n", a.top());
     }

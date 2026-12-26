@@ -1,33 +1,26 @@
-# ObjectSpace::WeakMap only (weakref.rb); entries are held strongly, so nothing is ever recycled. Loaded at the first reference.
+# ObjectSpace: finalizers and the weak maps (weak.rs has what the collector looks at).  Loaded at the first reference.
 module ObjectSpace
-  # A finalizer runs at the end of the program (not when its object is collected).
   def self.define_finalizer(obj, callable = nil, &blk)
     callable ||= blk
     raise ArgumentError, "wrong type argument #{callable.class} (should be callable)" unless callable.respond_to?(:call)
     raise ArgumentError, "cannot define finalizer for #{obj.class}" if Integer === obj || Symbol === obj || Float === obj || obj.nil? || obj == true || obj == false
     raise FrozenError, "can't modify frozen #{obj.class}: #{obj.inspect}" if obj.frozen?
-    unless @finalizers
-      @finalizers = {}
-      at_exit { ObjectSpace.__send__(:__finalize) }
-    end
-    (@finalizers[obj.__id__] ||= []) << callable
-    [0, callable]
+    old = __finalizers(obj).find { |f| f == callable }
+    __finalizer(obj, obj.__id__, callable) unless old
+    [0, old || callable].freeze
   end
 
   def self.undefine_finalizer(obj)
-    @finalizers&.delete(obj.__id__)
+    raise FrozenError, "can't modify frozen #{obj.class}: #{obj.inspect}" if obj.frozen?
+    __finalizer(obj, nil, nil)
     obj
   end
 
-  def self.__finalize
-    until @finalizers.empty?
-      id, list = @finalizers.shift
-      list.each do |f|
-        f.call(id)
-      rescue StandardError
-        nil
-      end
-    end
+  # What the VM calls for an object that died, at a check or at the end of the program.
+  def self.__finalize(callable, id)
+    callable.call(id)
+  rescue Exception => e
+    warn "warning: Exception in finalizer #{callable.inspect}\n#{e.full_message(highlight: false)}" unless $VERBOSE.nil?
   end
   private_class_method :__finalize
 
@@ -52,77 +45,107 @@ module ObjectSpace
     nil
   end
 
+  # Keys and values are held weakly, and compared by identity.
   class WeakMap
     include Enumerable
-    def initialize
-      @h = {}.compare_by_identity
-    end
+    NONE__ = Object.new
+    private_constant :NONE__
+
+    # (the entries are made at the first use, so also without `super` here)
+    private def initialize = nil
+    private def initialize_copy(o) = nil
 
     def []=(k, v)
-      @h[k] = v
+      __weak_set(self, nil, k, v)
     end
-
-    def [](k)
-      @h[k]
-    end
-
-    def key?(k)
-      @h.key?(k)
-    end
+    def [](k) = __weak_get(self, nil, k, nil)
+    def key?(k) = !NONE__.equal?(__weak_get(self, nil, k, NONE__))
     alias include? key?
     alias member? key?
 
     def delete(k)
-      if @h.key?(k)
-        @h.delete(k)
-      elsif block_given?
-        yield k
-      end
-    end
-
-    def size
-      @h.size
-    end
-    alias length size
-
-    def keys
-      @h.keys
-    end
-
-    def values
-      @h.values
-    end
-
-    def each(&b)
-      @h.each(&b)
-      self
-    end
-    alias each_pair each
-  end
-
-  # Entries are held strongly (as WeakMap above); keys compare with eql? / hash, not identity.
-  class WeakKeyMap
-    def initialize
-      @h = {}
-    end
-
-    def []=(k, v)
-      raise ArgumentError, "WeakKeyMap keys must be garbage collectable" if k.is_a?(Integer) || k.is_a?(Symbol) || k.nil? || k == true || k == false || k.is_a?(Float)
-      @h.delete(k)
-      @h[k] = [k, v]
-      v
-    end
-
-    def [](k) = @h[k]&.last
-    def key?(k) = @h.key?(k)
-    def getkey(k) = @h[k]&.first
-
-    def delete(k)
-      return @h.delete(k).last if @h.key?(k)
+      v = __weak_delete(self, nil, k, NONE__)
+      return v unless NONE__.equal?(v)
       yield k if block_given?
     end
 
-    def clear = (@h.clear; self)
-    def inspect = "#<ObjectSpace::WeakKeyMap:0x#{object_id.to_s(16).rjust(16, "0")} size=#{@h.size}>"
+    def size = __weak_size(self)
+    alias length size
+    def keys = __weak_keys(self, nil)
+    def values = keys.map { |k| self[k] }
+
+    # (one that the block deletes is not met any more)
+    def each_key
+      raise LocalJumpError, "no block given" unless block_given? || size == 0
+      keys.each { |k| yield k if key?(k) }
+      self
+    end
+
+    def each_value
+      raise LocalJumpError, "no block given" unless block_given? || size == 0
+      keys.each { |k| yield self[k] if key?(k) }
+      self
+    end
+
+    def each
+      raise LocalJumpError, "no block given" unless block_given? || size == 0
+      keys.each { |k| yield k, self[k] if key?(k) }
+      self
+    end
+    alias each_pair each
+
+    def inspect
+      s = Kernel.instance_method(:to_s).bind_call(self)
+      return s if size == 0
+      show = lambda do |x|
+        case x
+        when nil, true, false, Integer, Float, Symbol, Module then x.inspect
+        else Kernel.instance_method(:to_s).bind_call(x)
+        end
+      end
+      "#{s.chop}: #{keys.map { |k| "#{show[k]} => #{show[self[k]]}" }.join(", ")}>"
+    end
+  end
+
+  # Keys are held weakly and compared with eql? / hash; the values are held.
+  class WeakKeyMap
+    NONE__ = Object.new
+    private_constant :NONE__
+
+    # (the entries are made at the first use, so also without `super` here)
+    private def initialize = nil
+    private def initialize_copy(o) = nil
+
+    # (a small number, also of a `hash` that is not one)
+    private def __hash_of(k) = Array.new(1, k.__send__(:hash)).pack("q").unpack1("q") & 0xfff_ffff_ffff_ffff
+
+    private def __find(k, h) = __weak_keys(self, h).each { |x| return x if k.equal?(x) || k.eql?(x) }.then { NONE__ }
+
+    def []=(k, v)
+      case k
+      when nil, true, false, Integer, Symbol, Float then raise ArgumentError, "WeakKeyMap keys must be garbage collectable"
+      end
+      h = __hash_of(k)
+      x = __find(k, h)
+      # (`eql?` may have deleted it)
+      __weak_set(self, h, NONE__.equal?(x) || NONE__.equal?(__weak_get(self, h, x, NONE__)) ? k : x, v)
+    end
+
+    def [](k) = __weak_get(self, h = __hash_of(k), __find(k, h), nil)
+    def key?(k) = !NONE__.equal?(__find(k, __hash_of(k)))
+    def getkey(k) = NONE__.equal?(x = __find(k, __hash_of(k))) ? nil : x
+
+    def delete(k)
+      h = __hash_of(k)
+      x = __find(k, h)
+      return __weak_delete(self, h, x, nil) unless NONE__.equal?(x)
+      yield k if block_given?
+    end
+
+    def clear
+      __weak_clear(self)
+      self
+    end
+    def inspect = "#{Kernel.instance_method(:to_s).bind_call(self).chop} size=#{__weak_size(self)}>"
   end
 end

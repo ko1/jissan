@@ -49,7 +49,8 @@ impl Worker {
                     }
                 }
             })
-        })?;
+        })
+        .inspect_err(|_| signal_os::free_kick())?;
         Ok(Worker { thread: Some(thread), end: r.into_raw_fd(), stop, undo })
     }
 
@@ -82,6 +83,7 @@ impl Drop for Worker {
             (self.undo)(v);
         }
         let _ = sys::close_fd(self.end);
+        signal_os::free_kick();
     }
 }
 
@@ -164,8 +166,16 @@ enum Slot {
 
 #[derive(Default)]
 pub struct Slab {
-    slots: Vec<(u32, Slot)>,
+    /// (generation, the operation, the Thread that waits)
+    slots: Vec<(u32, Slot, u32)>,
     free: Vec<u32>,
+    /// The Threads whose operations ended since the scheduler looked.
+    pub(crate) woken: Vec<u32>,
+    /// Of the pending ones: how many wait for a descriptor, how many have a deadline, and the first of those
+    /// (None with some: not known, `first_deadline` looks).
+    fds: usize,
+    timed: usize,
+    first: Option<Instant>,
 }
 
 /// One descriptor of an operation is ready (engine -> slab).
@@ -176,13 +186,18 @@ pub struct Ready {
 }
 
 impl Slab {
-    fn insert(&mut self, op: Op, deadline: Option<Instant>) -> Id {
+    fn insert(&mut self, op: Op, deadline: Option<Instant>, thread: u32) -> Id {
+        self.fds += op.interest().next().is_some() as usize;
+        if let Some(d) = deadline {
+            self.first = if self.timed == 0 { Some(d) } else { self.first.map(|f| f.min(d)) };
+            self.timed += 1;
+        }
         let index = self.free.pop().unwrap_or_else(|| {
-            self.slots.push((0, Slot::Free));
+            self.slots.push((0, Slot::Free, 0));
             self.slots.len() as u32 - 1
         });
         let s = &mut self.slots[index as usize];
-        s.1 = Slot::Pending(op, deadline);
+        (s.1, s.2) = (Slot::Pending(op, deadline), thread);
         Id { index, generation: s.0 }
     }
 
@@ -190,13 +205,33 @@ impl Slab {
 
     fn done(&mut self, id: Id) -> bool { !matches!(self.slot(id), Some(Slot::Pending(..))) }
 
+    /// A pending operation is one no longer.
+    fn ended(&mut self, op: &Op, deadline: Option<Instant>) {
+        self.fds -= op.interest().next().is_some() as usize;
+        if deadline.is_some() {
+            self.timed -= 1;
+            if self.first == deadline {
+                self.first = None;
+            }
+        }
+    }
+
+    fn first_deadline(&mut self) -> Option<Instant> {
+        if self.timed != 0 && self.first.is_none() {
+            self.first = self.pending().filter_map(|p| p.2).min();
+        }
+        self.first.filter(|_| self.timed != 0)
+    }
+
     /// (koruby's post) The result of a pending operation; a second one is dropped: the first to end it wins.
     pub fn complete(&mut self, id: Id, r: Res) {
         if let Some(s) = self.slot(id)
             && let Slot::Pending(..) = s
-            && let Slot::Pending(op, _) = std::mem::replace(s, Slot::Free)
+            && let Slot::Pending(op, deadline) = std::mem::replace(s, Slot::Free)
         {
-            *s = Slot::Done(op, r);
+            self.ended(&op, deadline);
+            self.slots[id.index as usize].1 = Slot::Done(op, r);
+            self.woken.push(self.slots[id.index as usize].2);
         }
     }
 
@@ -208,13 +243,16 @@ impl Slab {
         self.free.push(id.index);
         match s {
             Slot::Done(op, r) => (op, r),
-            Slot::Pending(op, _) => (op, Err(ECANCELED)),
+            Slot::Pending(op, deadline) => {
+                self.ended(&op, deadline);
+                (op, Err(ECANCELED))
+            }
             Slot::Free => unreachable!("a slot of this generation is not free"),
         }
     }
 
     pub fn pending(&self) -> impl Iterator<Item = (Id, &Op, Option<Instant>)> {
-        self.slots.iter().enumerate().filter_map(|(i, (generation, s))| match s {
+        self.slots.iter().enumerate().filter_map(|(i, (generation, s, _))| match s {
             Slot::Pending(op, d) => Some((Id { index: i as u32, generation: *generation }, op, *d)),
             _ => None,
         })
@@ -227,7 +265,7 @@ impl Slab {
     }
 
     fn expire(&mut self) {
-        if self.pending().any(|p| p.2.is_some()) {
+        if self.first_deadline().is_some_and(|d| d <= Instant::now()) {
             let now = Instant::now();
             let due: Vec<(Id, bool)> = self.pending().filter(|p| p.2.is_some_and(|d| d <= now)).map(|p| (p.0, matches!(p.1, Op::Poll(_) | Op::Timer))).collect();
             due.iter().for_each(|&(id, none)| self.complete(id, if none { Ok(0) } else { Err(ETIMEDOUT) }));
@@ -305,9 +343,28 @@ impl Default for Blop {
 }
 
 impl Blop {
+    /// Something here can end by itself: a descriptor, a deadline.
+    pub(crate) fn has_hope(&self) -> bool { self.slab.fds != 0 || self.slab.timed != 0 }
+    pub(crate) fn has_fds(&self) -> bool { self.slab.fds != 0 }
+    pub(crate) fn next_deadline(&mut self) -> Option<Instant> { self.slab.first_deadline() }
+    /// (for the watchdog)
+    pub(crate) fn finished(&self, id: Id) -> bool { !self.slab.pending().any(|p| p.0 == id) }
+    /// `id` waits, and its time ends.
+    pub(crate) fn ends(&self, id: Id) -> bool { self.slab.pending().any(|p| p.0 == id && p.2.is_some()) }
+    pub(crate) fn complete(&mut self, id: Id, r: Res) { self.slab.complete(id, r); }
+    pub(crate) fn woken(&mut self) -> &mut Vec<u32> { &mut self.slab.woken }
+
+    /// What is ready now, without sleeping: for a Thread that computes while others wait.
+    pub(crate) fn look(&mut self) {
+        let mut ready = Vec::new();
+        self.engine.pump(&mut self.slab, Some(Duration::ZERO), &mut ready);
+        self.slab.apply(&ready);
+        self.slab.expire();
+    }
+
     /// Sleeps until an operation can go on; its results are in the slab then.
-    fn pump(&mut self) {
-        let next = self.slab.pending().filter_map(|p| p.2).min();
+    pub(crate) fn pump(&mut self) {
+        let next = self.slab.first_deadline();
         let mut ready = Vec::new();
         self.engine.pump(&mut self.slab, next.map(|d| d.saturating_duration_since(Instant::now())), &mut ready);
         self.slab.apply(&ready);
@@ -329,27 +386,34 @@ impl Vm<'_> {
     /// gone), but for a `Read` or a `Write`: EINTR.  So it is a GC point.
     pub(crate) fn blop_wait(&mut self, op: Op, deadline: Option<Instant>, top: usize) -> Result<(Op, Res)> {
         let moves = matches!(op, Op::Read { .. } | Op::Write { .. });
-        self.blop_wait_or(op, deadline, moves, top)
+        self.blop_wait_or(op, deadline, moves, None, top)
     }
 
-    /// `moves`: no handler runs here, whatever the operation is: EINTR.
-    fn blop_wait_or(&mut self, mut op: Op, deadline: Option<Instant>, moves: bool, top: usize) -> Result<(Op, Res)> {
-        if interrupt::came() {
+    /// `moves`: no handler runs here, whatever the operation is: EINTR.  `waiter`: the entry of `Threads::waiters` that
+    /// another Thread ends it by.
+    pub(crate) fn blop_wait_or(&mut self, mut op: Op, deadline: Option<Instant>, moves: bool, waiter: Option<u64>, top: usize) -> Result<(Op, Res)> {
+        // Nothing is lost if an interrupt comes before a result that is there too.
+        let first = matches!(op, Op::Timer | Op::Poll(_));
+        let hard = self.wait_is_hard();
+        if !hard && (interrupt::came() || self.int_waits()) {
             if moves {
                 return Ok((op, Err(sys::EINTR)));
             }
-            self.check_ints_at(top)?;
+            self.check_ints_blocking(top)?;
         }
         if let Some(r) = op.attempt() {
             return Ok((op, r));
         }
         let b = self.blop.get_or_insert_default();
-        let id = b.slab.insert(op, deadline);
+        let id = b.slab.insert(op, deadline, self.threads.current() as u32);
         let Blop { slab, engine } = &mut **b;
         if let Some(Slot::Pending(op, _)) = slab.slot(id) {
             engine.submit(id, op);
         }
-        let r = self.park(id, moves, top);
+        if let Some(w) = waiter {
+            self.wait_by(w, id);
+        }
+        let r = self.park(id, moves, hard, first, top);
         let Blop { slab, engine } = &mut **self.blop.as_mut().expect("made above");
         let (op, res) = slab.take(id);
         engine.retire(id, &op);
@@ -362,26 +426,29 @@ impl Vm<'_> {
         Ok((op, if moves && res == Err(ECANCELED) { Err(sys::EINTR) } else { res }))
     }
 
-    /// Until `id` is done, or (`moves`) a signal came.  One thread waits, so it pumps itself.  A scheduler of Threads goes
-    /// here (docs/interrupts.md 6): switch to another that can run, and pump when none can.
-    fn park(&mut self, id: Id, moves: bool, top: usize) -> Result<()> {
+    /// Until `id` is done, or (`moves`) an interrupt came; `hard`: no interrupt is looked at.  What is done wins over an
+    /// interrupt that came too, which is seen at the next check; but not of a wait that moved nothing (`first`).
+    fn park(&mut self, id: Id, moves: bool, hard: bool, first: bool, top: usize) -> Result<()> {
         loop {
-            if interrupt::came() {
+            if first && !hard && !moves && self.int_waits() {
+                self.check_ints_blocking(top)?;
+            }
+            if self.blop.as_mut().expect("an operation is in it").slab.done(id) {
+                return Ok(());
+            }
+            if !hard && (interrupt::came() || self.int_waits()) {
                 if moves {
                     return Ok(());
                 }
-                self.check_ints_at(top)?;
+                self.check_ints_blocking(top)?;
+                // (a handler, or another Thread, may have ended it)
+                continue;
             }
-            let b = self.blop.as_mut().expect("an operation is in it");
-            if b.slab.done(id) {
-                return Ok(());
-            }
-            b.pump();
+            let outer = self.threads.park(Some(id));
+            self.thread_block();
+            self.threads.park(outer);
         }
     }
-
-    /// `time` (None: for ever), the handlers of signals meanwhile.
-    pub(crate) fn blop_sleep(&mut self, time: Option<Duration>, top: usize) -> Result<()> { self.blop_wait(Op::Timer, time.map(|t| Instant::now() + t), top).map(|_| ()) }
 
     /// Until `f` gives something: it is asked when `fd` is readable, or without one again and again, with longer and
     /// longer pauses (1 to 20 ms).  After a signal it is asked before the handlers run, which may take what it is for
@@ -392,14 +459,14 @@ impl Vm<'_> {
             if let Some(r) = f(self)? {
                 return Ok(r);
             }
-            if interrupt::came() {
-                self.check_ints_at(top)?;
+            if interrupt::came() || self.int_waits() {
+                self.check_ints_blocking(top)?;
                 continue;
             }
             match fd {
-                Some(fd) => _ = self.blop_wait_or(Op::poll1(fd, POLLIN), None, true, top)?,
+                Some(fd) => _ = self.blop_wait_or(Op::poll1(fd, POLLIN), None, true, None, top)?,
                 None => {
-                    _ = self.blop_wait_or(Op::Timer, Some(Instant::now() + Duration::from_millis(pause)), true, top)?;
+                    _ = self.blop_wait_or(Op::Timer, Some(Instant::now() + Duration::from_millis(pause)), true, None, top)?;
                     pause = (pause * 2).min(20);
                 }
             }

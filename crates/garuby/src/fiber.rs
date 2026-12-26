@@ -51,6 +51,22 @@ struct Fiber<'p> {
     block: Value,
     /// Its storage (`Fiber[]`): a Hash of its own, or nil (none yet).
     storage: Value,
+    /// The Thread it belongs to (thread.rs), and its number: never given again (what owns a Mutex).
+    thread: u32,
+    /// The number of that Thread (its first fiber's; the index is given again when it ended).
+    of: i64,
+    serial: i64,
+    /// A Thread runs on it (`Threads`), and the fiber that a Thread not running goes on in: roots.
+    root: bool,
+    parked: bool,
+    /// `Thread#[]` of a fiber that is not its Thread's first: a Hash, or nil.
+    locals: Value,
+}
+
+impl Fiber<'_> {
+    fn new(state: State, block: Value) -> Self {
+        Fiber { ec: Ctx::default(), stack: None, state, yielding: false, prev: None, resuming: None, obj: Value::NIL, block, storage: Value::NIL, thread: 0, of: 0, serial: 0, root: false, parked: false, locals: Value::NIL }
+    }
 }
 
 pub(crate) struct Fibers<'p> {
@@ -69,13 +85,15 @@ pub(crate) struct Fibers<'p> {
     xfer_ended: bool,
     /// The entries of `list` that are `State::Free`, for the next `Fiber.new`.
     free: Vec<usize>,
+    /// The last `Fiber::serial`.
+    serial: i64,
 }
 
 impl Fibers<'_> {
     pub(crate) fn new() -> Self {
         // The root's context is `Vm::ec` while it runs; this one only takes its place.
-        let root = Fiber { ec: Ctx::default(), stack: Some(Stack::thread()), state: State::Resumed, yielding: false, prev: None, resuming: None, obj: Value::NIL, block: Value::NIL, storage: Value::NIL };
-        Fibers { list: vec![root], cur: 0, zombie: None, xfer: Vec::new(), xfer_kw: false, xfer_err: None, xfer_ended: false, free: Vec::new() }
+        let root = Fiber { stack: Some(Stack::thread()), serial: 1, root: true, ..Fiber::new(State::Resumed, Value::NIL) };
+        Fibers { list: vec![root], cur: 0, zombie: None, xfer: Vec::new(), xfer_kw: false, xfer_err: None, xfer_ended: false, free: Vec::new(), serial: 1 }
     }
 
     /// Drops every fiber but the root (which must be running): their suspended code never runs.
@@ -93,12 +111,25 @@ impl Fibers<'_> {
     /// The index of the fiber running.
     pub(crate) fn current(&self) -> usize { self.cur }
 
+    /// The number of the fiber running.
+    pub(crate) fn serial(&self) -> i64 { self.list[self.cur].serial }
+    pub(crate) fn last_serial(&self) -> i64 { self.serial }
+    /// The Thread of the fiber `i`.
+    pub(crate) fn thread_of(&self, i: usize) -> usize { self.list[i].thread as usize }
+    /// `Thread#[]` of the fiber `i`; None: it is its Thread's first, whose are in the Thread object.
+    pub(crate) fn locals(&mut self, i: usize) -> Option<&mut Value> { Some(&mut self.list[i]).filter(|f| !f.root).map(|f| &mut f.locals) }
+    pub(crate) fn storage(&self, i: usize) -> Value { self.list[i].storage }
+    pub(crate) fn set_storage(&mut self, i: usize, v: Value) { self.list[i].storage = v; }
+    /// A context that does not run.
+    pub(crate) fn context(&mut self, i: usize) -> &mut Ctx { &mut self.list[i].ec }
+
     /// The entry `i` has a fiber (a Fiber object may refer to it).
     pub(crate) fn is_live(&self, i: usize) -> bool { self.list[i].state != State::Free }
 
     /// A new entry (Created) for a fiber with the block `block`; its object is set after.
     fn add(&mut self, block: Value) -> usize {
-        let f = Fiber { ec: Ctx::default(), stack: None, state: State::Created, yielding: false, prev: None, resuming: None, obj: Value::NIL, block, storage: Value::NIL };
+        self.serial += 1;
+        let f = Fiber { thread: self.list[self.cur].thread, of: self.list[self.cur].of, serial: self.serial, ..Fiber::new(State::Created, block) };
         match self.free.pop() {
             Some(i) => {
                 self.list[i] = f;
@@ -116,7 +147,7 @@ impl Fibers<'_> {
     /// switches back to it without its object), and one whose object is not allocated yet.
     fn is_root(&self, i: usize) -> bool {
         let f = &self.list[i];
-        i == 0 || i == self.cur || f.prev.is_some() || f.resuming.is_some() || (f.obj == Value::NIL && f.state != State::Free)
+        f.root || f.parked || i == self.cur || f.prev.is_some() || f.resuming.is_some() || (f.obj == Value::NIL && f.state != State::Free)
     }
 
     // The GC's last step before `Heap::finish`, after every other root is forwarded: traces the
@@ -160,7 +191,7 @@ impl Fibers<'_> {
             if !t && f.state != State::Free {
                 debug_assert!(self.zombie != Some(i), "a fiber released before its stack was");
                 // Its native stack goes back to the pool; the Rust values on it are not dropped.
-                *f = Fiber { ec: Ctx::default(), stack: None, state: State::Free, yielding: false, prev: None, resuming: None, obj: Value::NIL, block: Value::NIL, storage: Value::NIL };
+                *f = Fiber::new(State::Free, Value::NIL);
                 self.free.push(i);
                 freed = true;
             }
@@ -186,6 +217,7 @@ impl Fibers<'_> {
         c.forward(&mut f.obj);
         c.forward(&mut f.block);
         c.forward(&mut f.storage);
+        c.forward(&mut f.locals);
     }
 }
 
@@ -197,6 +229,9 @@ impl<'p> Host for Vm<'p> {
     fn fiber_main(&mut self) -> ! {
         self.fiber_reap();
         let me = self.fibers.cur;
+        if self.fibers.list[me].root {
+            self.thread_main()
+        }
         debug_assert!(self.fibers.xfer_err.is_none(), "an exception passed to a fiber that has not run");
         // Nothing that owns memory is left in this frame at the last switch: it never returns.
         let r = {
@@ -208,8 +243,9 @@ impl<'p> Host for Vm<'p> {
             self.call_proc_with(self.fibers.list[me].block, &args, kw, NO_BLOCK, 0)
         };
         let r = match r {
-            // `break` or `return` out of the block: there is nothing to leave.
-            Err(e) if e.jump.is_some() => err(ClassId::LOCAL_JUMP_ERROR, e.msg),
+            Err(e) if e.jump.is_some_and(|j| j.kind == crate::heap::JumpKind::Kill && j.tag == self.fibers.list[me].serial as usize) => Ok(Value::NIL),
+            // `break` or `return` out of the block: there is nothing to leave.  (A kill ends its Thread: it goes on.)
+            Err(e) if e.jump.is_some_and(|j| j.kind != crate::heap::JumpKind::Kill) => err(ClassId::LOCAL_JUMP_ERROR, e.msg),
             r => r,
         };
         let f = &mut self.fibers.list[me];
@@ -223,7 +259,7 @@ impl<'p> Host for Vm<'p> {
                 prev
             }
             None => {
-                let mut to = 0;
+                let mut to = self.thread_root();
                 while let Some(r) = self.fibers.list[to].resuming {
                     to = r;
                 }
@@ -246,7 +282,52 @@ impl Vm<'_> {
         if let Some(z) = self.fibers.zombie.take() {
             let f = &mut self.fibers.list[z];
             (f.stack, f.ec) = (None, Ctx::default());
+            // (a Thread's: no object may be there that would release it)
+            (f.root, f.parked) = (false, false);
+            if f.obj == Value::NIL {
+                *f = Fiber::new(State::Free, Value::NIL);
+                self.fibers.free.push(z);
+            }
         }
+    }
+
+    /// The fiber of a new Thread `t` that runs `block`, with a stack.  None: no memory for one.
+    pub(crate) fn fiber_for_thread(&mut self, t: usize, block: Value) -> Option<usize> {
+        let i = self.fibers.add(block);
+        let f = &mut self.fibers.list[i];
+        (f.root, f.thread, f.of) = (true, t as u32, f.serial);
+        if self.fiber_start(i).is_err() {
+            self.fibers.list[i] = Fiber::new(State::Free, Value::NIL);
+            self.fibers.free.push(i);
+            return None;
+        }
+        Some(i)
+    }
+
+    /// The fiber of the Thread that ends, on it: its stack goes when another runs.
+    pub(crate) fn fiber_end_thread(&mut self) {
+        let me = self.fibers.cur;
+        let f = &mut self.fibers.list[me];
+        (f.state, f.block, f.locals) = (State::Terminated, Value::NIL, Value::NIL);
+        self.fibers.zombie = Some(me);
+    }
+
+    pub(crate) fn fiber_block(&self) -> Value { self.fibers.list[self.fibers.cur].block }
+
+    /// Another Thread goes on, in its fiber `to`: the states of the fibers stay (a fiber that runs in its Thread is
+    /// `Resumed` while another Thread runs).  It returns when a Thread switches back.
+    pub(crate) fn fiber_switch_thread(&mut self, to: usize) {
+        let from = self.fibers.cur;
+        self.fibers.list[from].parked = true;
+        let f = &mut self.fibers.list[to];
+        (f.parked, f.state) = (false, State::Resumed);
+        // Machine code of `from` goes on with the addresses it has (docs/jit.md 3.2).
+        #[cfg(any(debug_assertions, feature = "gc_check"))]
+        let stacks = self.ec.stacks();
+        self.fiber_trade(from, to);
+        #[cfg(any(debug_assertions, feature = "gc_check"))]
+        assert!(stacks == self.ec.stacks(), "the stacks of a context moved while another Thread ran");
+        self.fiber_reap();
     }
 
     /// Gives the fiber `i` a native stack, if it has not run yet.
@@ -269,6 +350,11 @@ impl Vm<'_> {
             f.state = State::Suspended;
         }
         self.fibers.list[to].state = State::Resumed;
+        self.fiber_trade(from, to);
+    }
+
+    /// The contexts and the native stacks trade places.
+    fn fiber_trade(&mut self, from: usize, to: usize) {
         self.signals_leave_context();
         let next = std::mem::take(&mut self.fibers.list[to].ec);
         self.fibers.list[from].ec = std::mem::replace(&mut self.ec, next);
@@ -327,6 +413,7 @@ impl Vm<'_> {
         if let Some(msg) = refused {
             return err(ClassId::FIBER_ERROR, msg);
         }
+        self.fiber_of_this_thread(i)?;
         self.fiber_start(i)?;
         let f = &mut self.fibers.list[i];
         (f.prev, f.yielding) = (Some(cur), false);
@@ -341,6 +428,10 @@ impl Vm<'_> {
         self.fibers.list[prev].resuming = None;
         self.fibers.list[cur].yielding = true;
         self.fiber_switch(prev, args, None)
+    }
+
+    fn fiber_of_this_thread(&self, i: usize) -> Result<()> {
+        if self.fibers.list[i].of == self.fibers.list[self.fibers.cur].of { Ok(()) } else { err(ClassId::FIBER_ERROR, "fiber called across threads") }
     }
 
     /// `Fiber#transfer` (CRuby's fiber_transfer_kw).
@@ -365,6 +456,7 @@ impl Vm<'_> {
         if f.state == State::Terminated {
             return err(ClassId::FIBER_ERROR, "dead fiber called");
         }
+        self.fiber_of_this_thread(i)?;
         self.fiber_start(i)?;
         self.fiber_switch(i, args, exc)
     }
@@ -482,15 +574,25 @@ pub fn define(vm: &mut Vm) {
         r
     });
     vm.def(class, "alive?", 0, |vm, a| Ok(Value::bool(vm.fibers.list[vm.fiber_index(vm.recv(&a))].state != State::Terminated)));
+    // It ends: its `ensure`s run.
+    vm.def(class, "kill", 0, |vm, a| {
+        let i = vm.fiber_index(vm.recv(&a));
+        let f = &mut vm.fibers.list[i];
+        match f.state {
+            // (as CRuby)
+            State::Terminated => return Ok(Value::FALSE),
+            State::Created => (f.state, f.block) = (State::Terminated, Value::NIL),
+            _ => {
+                let tag = f.serial as usize;
+                vm.fiber_raise(i, crate::vm::kill_fiber(tag))?;
+            }
+        }
+        Ok(vm.recv(&a))
+    });
     // The exception is what Kernel#raise makes of the arguments; its backtrace is where the
     // fiber is suspended.
     vm.def(class, "raise", -1, |vm, a| {
-        let args: Vec<Value> = (0..a.argc).map(|i| vm.arg(&a, i)).collect();
-        let mut e = match vm.send(vm.main, intern("raise"), &args, a.top()) {
-            Err(e) => e,
-            Ok(_) => unreachable!("Kernel#raise returned"),
-        };
-        e.clear_backtrace();
+        let e = crate::vm::thread::raised(vm, &a)?;
         vm.fiber_raise(vm.fiber_index(vm.recv(&a)), e)
     });
 }

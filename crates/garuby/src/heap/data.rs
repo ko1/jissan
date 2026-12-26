@@ -34,6 +34,8 @@ pub enum JumpKind {
     Return,
     /// `Kernel#throw`: the number of the `catch` (`Ctx::catches`), which returns `value`.
     Throw,
+    /// `Thread#kill`: to the end of the Thread (thread.rs); `Fiber#kill` (the fiber's number): of the fiber.
+    Kill,
 }
 
 /// `break` / `return` out of a block, or a `throw`, passing through the frames between.

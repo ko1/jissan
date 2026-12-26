@@ -287,7 +287,9 @@ fn run(vm: &mut Vm, a: Args, method: u32, m: CMethod, argv: &mut [Word], this: W
     // (what a C function below handles is `rb_errinfo` here too, if no `rescue` came between)
     let errinfo = if vm.ec.cext.frames.last().is_some_and(|f| f.errinfo == outer) { outer } else { Value::NIL };
     vm.ec.cext.frames.push(CFrame { a, method, kw: a.kw, break_tag: 0, buffers: None, argv: (argv.as_ptr().expose_provenance(), argv.len()), outer, errinfo });
+    crate::signal_os::enter_c();
     let r = ffi::enter(vm, m.f, m.arity, argv, this);
+    crate::signal_os::leave_c();
     let outer = vm.ec.cext.frames.pop().expect("the frame pushed").outer;
     vm.set_errinfo(outer);
     match r {
