@@ -227,6 +227,10 @@ struct BindingData {
 
 ## 7. user への問い
 
+**決定（user 2026-12-26「あ、飲む、です」）: 問い 1 と 2 は、いまの動きを CRuby との違いとして受け入れる。** `send(:binding)`・別名や `method(:eval)` で来た eval と、
+ブロックが使っていない変数を読む `Proc#binding` は、レジスタの変数に触れると `NotImplementedError` のまま（問い 1 は (a)、問い 2 は (b)。`PROC_BINDING_ALL_LOCALS` は false）。
+理由: 直接書いた `binding` / `eval` は動き、黙って違う値は返さず、ほかのコードが遅くならない。問い 3 と 4 は既定で作ったまま、返事はまだ。
+
 1. **別の道（`send(:eval)`・`alias`・`method(:eval)`）で来た eval が、印の無い関数のレジスタにある局所変数に触れたとき、`NotImplementedError` にしてよいか**（はい / いいえ）。
    - 何が起きるか: 印は呼び出し位置の名前で付けるので、名前の違う呼び出しでは呼び出し元の変数の一部がレジスタにあり、eval から読み書きできない。t/hand では最大 9 本。
    - 選択肢: (a) 変数名を出して `NotImplementedError`（走らせる前に止まる。rescue されれば次へ進む）/ (b) saruby のように見えないことにする（`NameError` か、書き込みが黙って消える＝間違った結果）/ (c) 定数表に `:eval` がある（Symbol を含む）ファイルの、`send` 系を呼ぶ関数も全部印にする（そのファイルだけ遅くなる、`send` は多いので広く効く）。

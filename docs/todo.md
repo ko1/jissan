@@ -309,7 +309,7 @@
 ## 後で決めること
 
 - [ ] `[P2][M]` 要旨: rooting を静的に検査する lint（MIR の hazard analysis）を作るか。A: 作る（別 crate 約 1,000 行、nightly と `rustc-dev` の導入が要る、実行時の変更 0）。B: 動的な検査だけで行く（いまの STRESS_CALLS と fresh-ranges）。C: `Value<'gc>` に作り直す（642 関数の署名）。おすすめは A（docs/gc.md「Preventing it by construction」）。user の返事待ちで、その間は B（旧 L517）。
-- [ ] `[P3][S]` 要旨: eval の問い 4 つ（docs/eval.md 7 章）は既定で作った。変えるなら `PROC_BINDING_ALL_LOCALS` / `TOPLEVEL_BINDING_ALWAYS`、違う文字列の eval のコードの漏れ（問い 4 の (a)）（旧 L18・L25 (7)）。
+- [ ] `[P3][S]` 要旨: eval の問い 3 と 4（docs/eval.md 7 章）は既定で作ったまま、返事はまだ: `TOPLEVEL_BINDING` はその名前を持つ主のスクリプトだけ（変えるなら `TOPLEVEL_BINDING_ALWAYS`）、違う文字列の eval のコードの漏れ（問い 4 の (a)）。問い 1 と 2 は「違いとして受け入れる」に決まった（user 2026-12-26）（旧 L18・L25 (7)）。
 - [ ] `[P3][S]` 要旨: `Did you mean?` と error_highlight を出すか。いまは出さず、テストの期待値は `--disable-error_highlight` で作る（旧 L453）。
 - [ ] `[P3][S]` 要旨: `cargo test --release` と debug のどちらを関門にするか。両方を流す回と片方の回がある（旧 L118）。
 - [ ] `[P3][L]` 要旨: 後にすると決めたもの: arm64（user 2026-12-22「いいよ」）、`--jit` を既定で入れること（「そうね」= 既定 off）、世代別 GC、Ractor（docs/current_goals.md）。TracePoint を入れるときは、ivar の転送（docs/ivar.md「Forwarding」）を止める仕組みが要る（旧 L484）。

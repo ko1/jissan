@@ -125,6 +125,7 @@ rubyharness の不一致は、無い機能で止まると、その file の残�
 
 - 待っている束にある: Marshal・rubygems / bundler・時刻の TZ
 - 無い: Ractor（main だけ）・TracePoint・`fork`・`Encoding::Converter` と EUC-JP / Shift_JIS の変換・`DATA`・`__callee__`・`require` なしの `pp`・`-W0`〜`-W2`・program を標準入力から読む形・`ObjectSpace.each_object`（Class / Module 以外）
+- 受け入れた違い（user 2026-12-26）: `send(:binding)`・別名の `eval`・ブロックが使っていない変数を読む `Proc#binding` は、レジスタにある変数に触れると `NotImplementedError`（[eval.md](eval.md) 7）
 - 違う: 名前解決の間は、ほかの Thread も止まる。`#{}` の中の細かい警告、backtrace の内部の行
 
 ## 大きさと安全性
