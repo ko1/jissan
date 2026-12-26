@@ -293,6 +293,7 @@
 - [ ] `[P3][S]` 要旨: 深い再帰は GC stress で遅い（`deep(300)` のブロックで数分）。JIT と無関係。debug の `cargo test` の `string_more.rb`（STRESS）は 60 秒の上限を超えることがある（旧 L62 (6)・L122・L425）。
 - [ ] `[P3][S]` 要旨: debug build の `cargo test` で `fiber_deep_nest.rb` が SEGV（2026-12-16）。Fiber のスタックの下限の見積もりを疑う。その後の debug の `cargo test` は全部通っているので、直っている見込み。流していない（旧 L237 (4)）。
 - [ ] `[P3][S]` 要旨: 数字の揺れ。PASS が回ごとに 1 行動く（乱数のテスト）、`p 0` の命令数が script の path で ±50K 動く（起動の関門は `-e 'p 1'`）、`make test` の間に rubyharness の corpus が変わる（旧 L72・L73・L99）。
+- [ ] `[P2][S]` 要旨: 関門の重さ。GC stress と JIT を合わせた段（mt-jitstress、上限 120 秒、sp3 で 12 並列）で、単独なら 20〜70 秒の `cov_*` が、run ごとに違う数本だけ時間切れになり、PASS → FAIL に見える（thr-1 2026-12-26。`cov_fsl352`・`cov_implconv349`・`cov_fsmut334`・`cov_fn221`・`cov_fn295`、`cov_unorm335` は毎回）。並べると 4 倍以上かかる理由は測っていない。案: 時間切れだけを単独で流し直す（infra-1 の `mt_cmp.rb` の形）。mt-stress の `finalizer_gc_1123f`・`weakmap_gc_1123o` の 1 行目は、CRuby の `GC.stress` とも違う期待値なので、いつも不一致。
 - [ ] `[P3][S]` 要旨: `docs/bassan.html` の古い記述: 「例外オブジェクトとクラスはまだヒープに無く…`raise "msg"` は書けません」（321 行目）と 9 章「まだ無い命令」。直したら artifact を republish する。`check_bassan_doc.rb` は 67 / 67（確認 12-24）（旧 L7 (9)・L333）。
 - [ ] `[P3][S]` 要旨: vendor の prism に手を入れた（`errors_format.c`、synerr-1 2026-12-16）。saruby から写し直すと消える。prism を 2.3.0 以降に上げるときにこの差分を捨てる（旧 L505）。
 - [ ] `[P3][S]` 要旨: この機械では Bash の sandbox が動かない（nested user namespace の制限）。作業は sandbox の外で行う（確認 12-24）（旧 L506）。

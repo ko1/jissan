@@ -66,8 +66,8 @@ These are the programs the work was aimed at, not a sample of Ruby programs.  Of
 ruby-bench that need no gems, which it was not aimed at, garuby `--jit` is slower than YJIT on 17:
 by 120 times on calls of `define_method`'s methods and 80 times on `respond_to?`, by 29 times on
 `Struct.new`, and by 1.05 to 15 times on the rest.  It is faster on 24, and one cannot be compared.
-Without `--jit`, garuby is slower than CRuby's interpreter on 21 of the 42.  garuby also does less than
-the others: it has no threads.
+Without `--jit`, garuby is slower than CRuby's interpreter on 21 of the 42.  When these were measured garuby
+had no threads; the instruction counts of the 13 benchmarks are the same with them.
 
 Memory (max RSS): 8 MB for `puts 1` (CRuby 16), but 1.7 to 2 times CRuby's where many objects are
 live (Optcarrot 95 MB against 53), as the collector copies between two spaces.
